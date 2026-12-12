@@ -3604,8 +3604,12 @@ static int tcp_connect_host_excluding(const char *host, const char *port,
     }
 
     errno = last_error;
-    log_red("Upstream TCP connection failed to %s:%s after %lld ms; final error: %s (%d)",
-            host, port, now_ms() - total_started, strerror(last_error), last_error);
+    char failure_detail[512];
+    snprintf(failure_detail, sizeof(failure_detail),
+             "Upstream TCP connection failed to %s:%s after %lld ms; final error: %s (%d)",
+             host, port, now_ms() - total_started,
+             strerror(last_error), last_error);
+    write_marker(NEED_RESTART_FILE, failure_detail);
     return -1;
 }
 
@@ -6450,8 +6454,6 @@ static int core_worker_run(int argc, char **argv) {
         dial_host, dial_port, NULL, 0, tls_connect_deadline_ms,
         upstream_address, sizeof(upstream_address));
     if (upstream_fd < 0) {
-        log_red("Upstream TCP connection failed to %s:%s", dial_host, dial_port);
-        write_marker(NEED_RESTART_FILE, "TCP connect failed");
         free(raw_payload);
         return 1;
     }
