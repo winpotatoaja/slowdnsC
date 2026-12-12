@@ -303,4 +303,12 @@ require("char startup_error_detail[256];" in tls and
         "handshake_detail" in core,
         "TLS handshake failure detail is not preserved from the TLS owner thread")
 
-print("PASS: fifteen SSH-Core regression guard groups")
+# 16. HTTP payload detection accepts extension methods such as BMOVE.
+http_method_detector = section(core, "static int is_http_token_char",
+                               "static int starts_with_head_request")
+require("while (is_http_token_char((unsigned char)*p))" in http_method_detector and
+        'strncasecmp(p, "HTTP/1.1", 8)' in http_method_detector and
+        "BMOVE" in http_method_detector,
+        "HTTP payload detection still rejects extension methods such as BMOVE")
+
+print("PASS: sixteen SSH-Core regression guard groups")
