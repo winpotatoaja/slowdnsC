@@ -1926,13 +1926,23 @@ static int starts_with_http_request(const char *s) {
     if (p == target || *p != ' ') return 0;
 
     while (*p == ' ') p++;
+    size_t protocol_len = 8U;
     int http10 = strncasecmp(p, "HTTP/1.0", 8) == 0;
     int http11 = strncasecmp(p, "HTTP/1.1", 8) == 0;
-    if (!http10 && !http11) return 0;
+    int protocol_macro = strncasecmp(p, "[protocol]", 10) == 0;
+    if (protocol_macro) {
+        protocol_len = 10U;
+    } else if (!http10 && !http11) {
+        return 0;
+    }
 
-    /* '[' is accepted because raw profiles still contain [crlf] macros here. */
-    return p[8] == '\0' || p[8] == '\r' || p[8] == '\n' ||
-           p[8] == ' ' || p[8] == '[';
+    /*
+     * This check runs before payload macros are expanded, so accept [crlf]
+     * and literal escaped line endings after HTTP/1.x or [protocol].
+     */
+    unsigned char delimiter = (unsigned char)p[protocol_len];
+    return delimiter == '\0' || delimiter == '\r' || delimiter == '\n' ||
+           delimiter == ' ' || delimiter == '[' || delimiter == 0x5c;
 }
 
 static int starts_with_connect_request(const char *s) {
@@ -7970,13 +7980,23 @@ static int starts_with_http_request(const char *s) {
     if (p == target || *p != ' ') return 0;
 
     while (*p == ' ') p++;
+    size_t protocol_len = 8U;
     int http10 = strncasecmp(p, "HTTP/1.0", 8) == 0;
     int http11 = strncasecmp(p, "HTTP/1.1", 8) == 0;
-    if (!http10 && !http11) return 0;
+    int protocol_macro = strncasecmp(p, "[protocol]", 10) == 0;
+    if (protocol_macro) {
+        protocol_len = 10U;
+    } else if (!http10 && !http11) {
+        return 0;
+    }
 
-    /* '[' is accepted because raw profiles still contain [crlf] macros here. */
-    return p[8] == '\0' || p[8] == '\r' || p[8] == '\n' ||
-           p[8] == ' ' || p[8] == '[';
+    /*
+     * This check runs before payload macros are expanded, so accept [crlf]
+     * and literal escaped line endings after HTTP/1.x or [protocol].
+     */
+    unsigned char delimiter = (unsigned char)p[protocol_len];
+    return delimiter == '\0' || delimiter == '\r' || delimiter == '\n' ||
+           delimiter == ' ' || delimiter == '[' || delimiter == 0x5c;
 }
 
 static int starts_with_connect_request(const char *s) {
