@@ -324,6 +324,7 @@ typedef struct {
     uint64_t rx_seq;
     size_t   skip_ssh_banner_bytes;
     int      expect_connect_resp;
+    int      expect_head_response;
     int      tunnel_established;
     int      last_http_code;
     char     last_status[128];
@@ -1910,6 +1911,11 @@ static int starts_with_connect_request(const char *s) {
     return strncasecmp(s, "CONNECT ", 8) == 0;
 }
 
+static int starts_with_head_request(const char *s) {
+    while (*s == '\r' || *s == '\n' || *s == ' ') s++;
+    return strncasecmp(s, "HEAD ", 5) == 0;
+}
+
 /* ============================================================
  * SSH HOST KEY DIAGNOSTICS & OPTIONAL SHA-256 PINNING
  * ============================================================ */
@@ -3042,6 +3048,16 @@ static int consume_one_http_response(upstream_ctx_t *u,int allow_non_tunnel) {
         }
         if(has_te&&has_cl)return -1;
         if(code==101){if(!upgrade||!connection_upgrade)return -1;u->tunnel_established=1;return 0;}
+        /*
+         * A response to HEAD has no message body. Content-Length or
+         * Transfer-Encoding may describe the corresponding GET response,
+         * but no body bytes follow this header block. Consume only the
+         * response header and leave any following response bytes untouched.
+         */
+        if (u->expect_head_response && code >= 200) {
+            u->expect_head_response = 0;
+            return 0;
+        }
         if((code>=100&&code<200)||code==204||code==304)return 0;
 
         /* Legacy payloads may use a non-CONNECT 200 as the tunnel marker.
@@ -6583,6 +6599,9 @@ static int core_worker_run(int argc, char **argv) {
             if (tls_engine_wait_ready(engine) == 0) break;
             int retryable = tls_engine_start_retryable(engine);
             int handshake_error = errno ? errno : EIO;
+            char handshake_detail[256] = {0};
+            (void)tls_engine_copy_start_error_detail(
+                engine, handshake_detail, sizeof(handshake_detail));
             (void)tls_engine_join(engine);
             tls_engine_destroy(engine);
             uctx.tls = NULL;
@@ -6590,10 +6609,17 @@ static int core_worker_run(int argc, char **argv) {
             if (!retryable ||
                 tls_attempt + 1 >= TLS_CONNECT_MAX_ADDR_ATTEMPTS ||
                 now_ms() >= tls_connect_deadline_ms) {
-                log_red("[TLS] upstream TLS failed after %zu address attempt(s) in %lld ms: %s",
-                        tls_attempt + 1,
-                        now_ms() - tls_connect_started_ms,
-                        strerror(handshake_error));
+                if (handshake_detail[0]) {
+                    log_red("[TLS] upstream TLS failed after %zu address attempt(s) in %lld ms: %s (%s)",
+                            tls_attempt + 1,
+                            now_ms() - tls_connect_started_ms,
+                            strerror(handshake_error), handshake_detail);
+                } else {
+                    log_red("[TLS] upstream TLS failed after %zu address attempt(s) in %lld ms: %s",
+                            tls_attempt + 1,
+                            now_ms() - tls_connect_started_ms,
+                            strerror(handshake_error));
+                }
                 write_marker(NEED_RESTART_FILE, "TLS handshake failed");
                 goto fail_cleanup;
             }
@@ -6660,6 +6686,8 @@ static int core_worker_run(int argc, char **argv) {
         log_blue("[HTTP-UPGRADE-DIAG] request_bytes=%zu first_bytes_hex=%s",
                  request_len, request_hex);
     }
+
+    uctx.expect_head_response = starts_with_head_request(translated);
 
     char *split_ds = strstr(translated, "[delay_split]");
     char *split_s = strstr(translated, "[split]");
