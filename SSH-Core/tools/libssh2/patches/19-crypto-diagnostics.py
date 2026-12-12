@@ -13,6 +13,13 @@ def once(source: str, old: str, new: str, label: str) -> str:
     return source.replace(old, new, 1)
 
 
+def both_variants(source: str, old: str, new: str, label: str) -> str:
+    count = source.count(old)
+    if count != 2:
+        raise RuntimeError(f"{label}: expected two exact anchors, found {count}")
+    return source.replace(old, new)
+
+
 def patch_layout(root: Path, project: Path) -> None:
     private_fields = (
         "        unsigned long long ctr_rx_evp_ns;\n"
@@ -393,7 +400,7 @@ def patch_core(project: Path) -> None:
         "            libssh2_diag.mac_sha256_setup_calls);\n\n"
         "    memset(&g_perf_stats, 0, sizeof(g_perf_stats));"
     )
-    source = once(source, old, new, "add R65-A compact PERF records")
+    source = both_variants(source, old, new, "add R65-A compact PERF records")
     core.write_text(source)
 
 
