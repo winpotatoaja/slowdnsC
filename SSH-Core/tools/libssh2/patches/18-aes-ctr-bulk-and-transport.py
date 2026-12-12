@@ -13,6 +13,13 @@ def once(source: str, old: str, new: str, label: str) -> str:
     return source.replace(old, new, 1)
 
 
+def both_variants(source: str, old: str, new: str, label: str) -> str:
+    count = source.count(old)
+    if count != 2:
+        raise RuntimeError(f"{label}: expected two exact anchors, found {count}")
+    return source.replace(old, new)
+
+
 def function_bounds(source: str, signature: str):
     start = source.find(signature)
     if start < 0 or source.find(signature, start + 1) >= 0:
@@ -638,7 +645,7 @@ def patch_transport_bulk_and_diag(root: Path, project_root: Path) -> None:
 def patch_core(project_root: Path) -> None:
     core = project_root / "SSH-Core/ssh-core.c"
     source = core.read_text()
-    source = once(
+    source = both_variants(
         source,
         "    int fatal = (err == LIBSSH2_ERROR_DECRYPT ||\n"
         "                 err == LIBSSH2_ERROR_OUT_OF_BOUNDARY ||\n"
@@ -649,7 +656,7 @@ def patch_core(project_root: Path) -> None:
         "                 err == LIBSSH2_ERROR_ENCRYPT);",
         "treat an upstream encryption failure as terminal"
     )
-    source = once(
+    source = both_variants(
         source,
         "    const char *ssh_cipher_pref =\n"
         "        \"chacha20-poly1305@openssh.com,aes128-gcm@openssh.com,aes128-ctr,aes256-ctr\";\n"
@@ -675,7 +682,7 @@ def patch_core(project_root: Path) -> None:
         "        session, LIBSSH2_METHOD_CRYPT_SC, ssh_cipher_pref);",
         "add opt-in AES-CTR cipher profile without preference status logging"
     )
-    source = once(
+    source = both_variants(
         source,
         "    {\n"
         "        const char *cp = libssh2_session_methods(session, LIBSSH2_METHOD_CRYPT_SC);\n"
@@ -697,7 +704,7 @@ def patch_core(project_root: Path) -> None:
         "    }\n",
         "log negotiated cipher and MAC in both directions"
     )
-    source = once(
+    source = both_variants(
         source,
         "            (unsigned long long)libssh2_diag.chacha20_profile_packets);\n\n"
         "    memset(&g_perf_stats, 0, sizeof(g_perf_stats));",
