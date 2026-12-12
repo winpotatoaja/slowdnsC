@@ -272,8 +272,8 @@ require('log_red("[TLS] TLS Engine handshake failed error=' not in core,
         "per-address TLS handshake failure details still flood the main log")
 
 # 13. Raw TLS/no-payload profiles must not advertise HTTP/1.1 ALPN.
-# ssh-core.c keeps two architecture/build variants of the client startup path;
-# both must detect the payload before their own TLS setup and gate HTTP ALPN.
+# ssh-core.c is one translation unit with one production TLS startup path;
+# the payload test must precede TLS setup and gate HTTP ALPN.
 payload_detection_positions = [
     match.start() for match in re.finditer(
         r"int payload_starts_http_request =", core
@@ -284,16 +284,16 @@ alpn_setup_positions = [
         r"static const unsigned char alpn_http11", core
     )
 ]
-require(len(payload_detection_positions) == 2 and
-        len(alpn_setup_positions) == 2 and
+require(len(payload_detection_positions) == 1 and
+        len(alpn_setup_positions) == 1 and
         all(payload_pos < alpn_pos for payload_pos, alpn_pos in
             zip(payload_detection_positions, alpn_setup_positions)) and
         len(re.findall(
             r"if \(payload_starts_http_request &&\s*"
             r"SSL_CTX_set_alpn_protos\(ssl_ctx, alpn_http11",
             core,
-        )) == 2,
-        "HTTP payload detection/ALPN gating is not present in both TLS startup variants")
+        )) == 1,
+        "HTTP payload detection/ALPN gating is not present in the production TLS startup path")
 
 # 14. HEAD payload responses are bodyless even when framing headers exist.
 head_helper = section(core, "static int starts_with_head_request",
@@ -334,8 +334,8 @@ split_continue_loops = re.findall(
     r"uctx\.last_http_code != 100\);",
     core,
 )
-require(len(split_continue_loops) == 2,
-        "both SSH-Core build variants must stop split waiting on HTTP 100 Continue")
+require(len(split_continue_loops) == 1,
+        "production SSH-Core split path must stop waiting on HTTP 100 Continue")
 
 # 18. HTTP payload detection runs before macro expansion, so [protocol] and
 # escaped line-ending delimiters must still identify the initial HTTP request.
@@ -343,8 +343,16 @@ http_method_variants = re.findall(
     r"int protocol_macro = strncasecmp\(p, \"\[protocol\]\", 10\) == 0;",
     core,
 )
-require(len(http_method_variants) == 2 and
-        core.count("delimiter == 0x5c") == 2,
-        "both SSH-Core build variants must detect [protocol] before expansion")
+require(len(http_method_variants) == 1 and
+        core.count("delimiter == 0x5c") == 1,
+        "production SSH-Core payload detection must recognize [protocol] before expansion")
 
-print("PASS: eighteen SSH-Core regression guard groups")
+# 19. ssh-core.c must remain one complete translation unit. This catches
+# accidental duplicate source appended after the parser-test guard.
+require(core.rstrip().endswith("#endif /* SSH_CORE_PARSER_TEST */") and
+        len(re.findall(r"(?m)^int main\\(", core)) == 1 and
+        len(re.findall(r"(?m)^static int b64_val\\(", core)) == 1 and
+        len(re.findall(r"(?m)^static void perf_log_interval\\(", core)) == 1,
+        "ssh-core.c contains a trailing duplicate or partial source block")
+
+print("PASS: nineteen SSH-Core regression guard groups")
