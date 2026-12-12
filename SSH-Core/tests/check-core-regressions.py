@@ -289,8 +289,8 @@ require(len(payload_detection_positions) == 2 and
         all(payload_pos < alpn_pos for payload_pos, alpn_pos in
             zip(payload_detection_positions, alpn_setup_positions)) and
         len(re.findall(
-            r"if \\(payload_starts_http_request &&\\s*"
-            r"SSL_CTX_set_alpn_protos\\(ssl_ctx, alpn_http11",
+            r"if \(payload_starts_http_request &&\s*"
+            r"SSL_CTX_set_alpn_protos\(ssl_ctx, alpn_http11",
             core,
         )) == 2,
         "HTTP payload detection/ALPN gating is not present in both TLS startup variants")
