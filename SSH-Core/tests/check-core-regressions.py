@@ -176,9 +176,15 @@ require("#define SSH_CORE_DIRECT_TCPIP_OPEN_MAX 16U" in core and
         "#define SSH_CORE_DIRECT_TCPIP_OPEN_PER_TARGET_MAX 8U" in core,
         "SSH-Core global/per-target OPEN limits are missing")
 
-# Local FIFO admission time must not consume the libssh2 OPEN response budget.
-require(core.count("c->open_started_ms = now_ms();") == 1 and
-        "if (c->open_request) {\n            /*\n             * This request has entered libssh2's OPEN pipeline." in core,
+# Both architecture-specific SSH-Core variants must start the OPEN response
+# budget only after libssh2 has accepted a request token. Local FIFO wait is free.
+open_admission_guard = (
+    "if (c->open_request) {\n"
+    "            /*\n"
+    "             * This request has entered libssh2's OPEN pipeline."
+)
+require(core.count("c->open_started_ms = now_ms();") == 2 and
+        core.count(open_admission_guard) == 2,
         "OPEN timeout starts before a queued request is admitted by libssh2")
 require("MAX_INFLIGHT = 16" in patch23 and
         "#define LIBSSH2_DIRECT_TCPIP_OPEN_MAX    16U" in patch23,
