@@ -6,6 +6,7 @@ import re
 ROOT = Path(__file__).resolve().parents[1]
 core = (ROOT / "ssh-core.c").read_text()
 tls = (ROOT / "tls_engine.c").read_text()
+tls_header = (ROOT / "tls_engine.h").read_text()
 patch15 = (ROOT / "tools/libssh2/patches/15-channel-window-control.py").read_text()
 patch22 = (ROOT / "tools/libssh2/patches/22-session-idle-pump-keepalive-ack.py").read_text()
 patch23 = (ROOT / "tools/libssh2/patches/23-pipelined-direct-tcpip-open.py").read_text()
@@ -279,4 +280,27 @@ require("if (payload_starts_http_request &&" in tls_setup and
         "SSL_CTX_set_alpn_protos(ssl_ctx, alpn_http11" in tls_setup,
         "HTTP/1.1 ALPN is not restricted to profiles with an HTTP request payload")
 
-print("PASS: thirteen SSH-Core regression guard groups")
+# 14. HEAD payload responses are bodyless even when framing headers exist.
+head_helper = section(core, "static int starts_with_head_request",
+                      "/* ============================================================")
+require('strncasecmp(s, "HEAD ", 5) == 0' in head_helper and
+        "uctx.expect_head_response = starts_with_head_request(translated);" in core,
+        "HEAD payload is not detected before the split-send path")
+http_response = section(core, "static int consume_one_http_response",
+                        "static ssize_t mark_upstream_rx_terminal")
+head_check = http_response.find("if (u->expect_head_response && code >= 200)")
+require(head_check >= 0 and
+        head_check < http_response.find("int legacy_200_tunnel") and
+        head_check < http_response.find("if(chunked)") and
+        "u->expect_head_response = 0;" in http_response,
+        "HEAD response framing can still wait for a body or become a false 200 tunnel")
+
+# 15. TLS handshake failures retain OpenSSL's alert/error reason for the log.
+require("char startup_error_detail[256];" in tls and
+        "ERR_error_string_n(code, openssl_detail" in tls and
+        "tls_engine_copy_start_error_detail" in tls_header and
+        "tls_engine_copy_start_error_detail(" in core and
+        "handshake_detail" in core,
+        "TLS handshake failure detail is not preserved from the TLS owner thread")
+
+print("PASS: fifteen SSH-Core regression guard groups")
