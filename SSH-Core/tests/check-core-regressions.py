@@ -349,10 +349,11 @@ require(len(http_method_variants) == 1 and
 
 # 19. ssh-core.c must remain one complete translation unit. This catches
 # accidental duplicate source appended after the parser-test guard.
+source_lines = core.splitlines()
 require(core.rstrip().endswith("#endif /* SSH_CORE_PARSER_TEST */") and
-        core.count("\\nint main(") == 1 and
-        core.count("\\nstatic int b64_val(") == 1 and
-        core.count("\\nstatic void perf_log_interval(") == 1,
+        sum(line.startswith("int main(") for line in source_lines) == 1 and
+        sum(line.startswith("static int b64_val(") for line in source_lines) == 1 and
+        sum(line.startswith("static void perf_log_interval(") for line in source_lines) == 1,
         "ssh-core.c contains a trailing duplicate or partial source block")
 
 print("PASS: nineteen SSH-Core regression guard groups")
