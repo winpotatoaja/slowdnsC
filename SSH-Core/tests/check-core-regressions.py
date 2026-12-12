@@ -311,4 +311,15 @@ require("while (is_http_token_char((unsigned char)*p))" in http_method_detector 
         "BMOVE" in http_method_detector,
         "HTTP payload detection still rejects extension methods such as BMOVE")
 
-print("PASS: sixteen SSH-Core regression guard groups")
+# 17. A split payload must send its continuation after HTTP 100 Continue,
+# rather than waiting for a final response before sending the body/next segment.
+split_continue_loops = re.findall(
+    r"\} while \(split_rc == 0 && !uctx\.tunnel_established &&\s*"
+    r"uctx\.last_http_code >= 100 && uctx\.last_http_code < 200 &&\s*"
+    r"uctx\.last_http_code != 100\);",
+    core,
+)
+require(len(split_continue_loops) == 2,
+        "both SSH-Core build variants must stop split waiting on HTTP 100 Continue")
+
+print("PASS: seventeen SSH-Core regression guard groups")
