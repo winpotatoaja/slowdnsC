@@ -29,6 +29,8 @@ int tls_engine_start(tls_engine_t *engine, SSL_CTX *ctx, int fd,
 int tls_engine_wait_ready(tls_engine_t *engine);
 int tls_engine_start_error(const tls_engine_t *engine);
 int tls_engine_start_retryable(const tls_engine_t *engine);
+int tls_engine_copy_start_error_detail(tls_engine_t *engine,
+                                       char *detail, size_t detail_size);
 int tls_engine_copy_negotiated(tls_engine_t *engine,
                                char *version, size_t version_size,
                                char *cipher, size_t cipher_size);
