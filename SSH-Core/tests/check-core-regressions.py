@@ -272,19 +272,25 @@ require('log_red("[TLS] TLS Engine handshake failed error=' not in core,
         "per-address TLS handshake failure details still flood the main log")
 
 # 13. Raw TLS/no-payload profiles must not advertise HTTP/1.1 ALPN.
-payload_detection = core.find("int payload_starts_http_request =")
-alpn_setup_start = core.find("static const unsigned char alpn_http11")
-require(payload_detection >= 0 and alpn_setup_start > payload_detection and
-        core.count("int payload_starts_http_request =") == 1,
-        "HTTP payload detection is not available before TLS setup")
-tls_setup = section(
-    core,
-    "static const unsigned char alpn_http11",
-    "if (cfg.verify_tls)",
-)
-require("if (payload_starts_http_request &&" in tls_setup and
-        "SSL_CTX_set_alpn_protos(ssl_ctx, alpn_http11" in tls_setup,
-        "HTTP/1.1 ALPN is not restricted to profiles with an HTTP request payload")
+# ssh-core.c keeps two architecture/build variants of the client startup path;
+# both must detect the payload before their own TLS setup and gate HTTP ALPN.
+payload_detection_positions = [
+    match.start() for match in re.finditer(
+        r"int payload_starts_http_request =", core
+    )
+]
+alpn_setup_positions = [
+    match.start() for match in re.finditer(
+        r"static const unsigned char alpn_http11", core
+    )
+]
+require(len(payload_detection_positions) == 2 and
+        len(alpn_setup_positions) == 2 and
+        all(payload_pos < alpn_pos for payload_pos, alpn_pos in
+            zip(payload_detection_positions, alpn_setup_positions)) and
+        core.count("if (payload_starts_http_request &&") == 2 and
+        core.count("SSL_CTX_set_alpn_protos(ssl_ctx, alpn_http11") == 2,
+        "HTTP payload detection/ALPN gating is not present in both TLS startup variants")
 
 # 14. HEAD payload responses are bodyless even when framing headers exist.
 head_helper = section(core, "static int starts_with_head_request",
