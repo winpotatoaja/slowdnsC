@@ -264,4 +264,21 @@ require("#define TLS_CONNECT_TOTAL_TIMEOUT_MS 25000" in core and
 require('log_red("[TLS] TLS Engine handshake failed error=' not in core,
         "per-address TLS handshake failure details still flood the main log")
 
-print("PASS: twelve SSH-Core regression guard groups")
+# 13. Raw TLS/no-payload profiles must not advertise HTTP/1.1 ALPN.
+payload_detection = core.find("int payload_starts_http_request =")
+tls_setup_start = core.find(
+    "if (is_tls) {\\n        static const unsigned char alpn_http11"
+)
+require(payload_detection >= 0 and tls_setup_start > payload_detection and
+        core.count("int payload_starts_http_request =") == 1,
+        "HTTP payload detection is not available before TLS setup")
+tls_setup = section(
+    core,
+    "if (is_tls) {\\n        static const unsigned char alpn_http11",
+    "if (cfg.verify_tls)",
+)
+require("if (payload_starts_http_request &&" in tls_setup and
+        "SSL_CTX_set_alpn_protos(ssl_ctx, alpn_http11" in tls_setup,
+        "HTTP/1.1 ALPN is not restricted to profiles with an HTTP request payload")
+
+print("PASS: thirteen SSH-Core regression guard groups")
