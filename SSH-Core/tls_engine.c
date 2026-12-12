@@ -45,6 +45,7 @@ struct tls_engine {
     int startup_ok;
     int startup_error;
     int startup_retryable;
+    char startup_error_detail[256];
     int verify_peer;
     int handshake_timeout_ms;
     int stop_timeout_ms;
@@ -268,6 +269,26 @@ static int tls_handshake(tls_engine_t *engine, SSL **ssl_out,
         else if (error == SSL_ERROR_WANT_WRITE) events = POLLOUT;
         else {
             int mapped = ssl_error_to_errno(error, saved_errno);
+            if (error == SSL_ERROR_SSL) {
+                unsigned long code = ERR_peek_last_error();
+                if (code != 0UL) {
+                    char openssl_detail[192];
+                    ERR_error_string_n(code, openssl_detail,
+                                       sizeof(openssl_detail));
+                    snprintf(engine->startup_error_detail,
+                             sizeof(engine->startup_error_detail),
+                             "OpenSSL: %s", openssl_detail);
+                } else {
+                    snprintf(engine->startup_error_detail,
+                             sizeof(engine->startup_error_detail),
+                             "SSL_ERROR_SSL (OpenSSL error queue empty)");
+                }
+            } else {
+                snprintf(engine->startup_error_detail,
+                         sizeof(engine->startup_error_detail),
+                         "TLS handshake error=%d errno=%d",
+                         error, saved_errno);
+            }
             if ((error == SSL_ERROR_SYSCALL ||
                  error == SSL_ERROR_ZERO_RETURN) &&
                 saved_errno != EBADF && saved_errno != EINVAL) {
@@ -1193,6 +1214,24 @@ int tls_engine_start_retryable(const tls_engine_t *engine)
 {
     if (!engine) return 0;
     return __atomic_load_n(&engine->startup_retryable, __ATOMIC_ACQUIRE);
+}
+
+int tls_engine_copy_start_error_detail(tls_engine_t *engine,
+                                       char *detail, size_t detail_size)
+{
+    if (!engine || !detail || detail_size == 0U) {
+        errno = EINVAL;
+        return -1;
+    }
+    pthread_mutex_lock(&engine->mutex);
+    if (!engine->startup_done || engine->startup_ok) {
+        pthread_mutex_unlock(&engine->mutex);
+        errno = EAGAIN;
+        return -1;
+    }
+    snprintf(detail, detail_size, "%s", engine->startup_error_detail);
+    pthread_mutex_unlock(&engine->mutex);
+    return detail[0] != '\0' ? 0 : 1;
 }
 
 int tls_engine_copy_negotiated(tls_engine_t *engine,
