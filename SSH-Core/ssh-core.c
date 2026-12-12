@@ -3023,7 +3023,8 @@ static int consume_one_http_response(upstream_ctx_t *u,int allow_non_tunnel) {
         /* Only accept syntactically valid HTTP/1.0 and HTTP/1.1 status lines. */
         if (strncmp(status, "HTTP/1.", 7) != 0 ||
             (status[7] != '0' && status[7] != '1') || status[8] != ' ') return -1;
-        if(strcmp(u->last_status,status)){snprintf(u->last_status, sizeof(u->last_status), "%.127s", status);log_yellow("%s",status);}
+        if (strcmp(u->last_status, status) != 0)
+            snprintf(u->last_status, sizeof(u->last_status), "%.127s", status);
         char *sp = status + 8;
         if (!isdigit((unsigned char)sp[1]) || !isdigit((unsigned char)sp[2]) ||
             !isdigit((unsigned char)sp[3]) || (sp[4] != '\0' && sp[4] != ' ')) return -1;
@@ -6741,8 +6742,6 @@ static int core_worker_run(int argc, char **argv) {
             }
             if (response_rc < 0 || upstream_http_response_rejected(&uctx)) {
                 if (upstream_http_response_rejected(&uctx)) {
-                    log_red("HTTP/Proxy Rejected (%d): %s",
-                            uctx.last_http_code, uctx.last_status);
                     write_marker(NEED_RESTART_FILE,
                                  uctx.last_status[0] ? uctx.last_status :
                                  "HTTP payload rejected before SSH handshake");
@@ -6847,7 +6846,6 @@ static int core_worker_run(int argc, char **argv) {
                            prefix_hex[0] ? prefix_hex : "none");
             libssh2_session_last_error(session, &emsg, NULL, 0);
             if (upstream_http_response_rejected(&uctx)) {
-                log_red("HTTP/Proxy Rejected (%d): %s", uctx.last_http_code, uctx.last_status);
                 write_marker(NEED_RESTART_FILE, uctx.last_status[0] ? uctx.last_status : "http rejected");
             } else {
                 log_red("SSH Handshake/KEX Failed: %s", emsg ? emsg : "timeout/error");
