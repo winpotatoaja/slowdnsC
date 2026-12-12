@@ -322,4 +322,14 @@ split_continue_loops = re.findall(
 require(len(split_continue_loops) == 2,
         "both SSH-Core build variants must stop split waiting on HTTP 100 Continue")
 
-print("PASS: seventeen SSH-Core regression guard groups")
+# 18. HTTP payload detection runs before macro expansion, so [protocol] and
+# escaped line-ending delimiters must still identify the initial HTTP request.
+http_method_variants = re.findall(
+    r"int protocol_macro = strncasecmp\(p, \"\[protocol\]\", 10\) == 0;",
+    core,
+)
+require(len(http_method_variants) == 2 and
+        core.count("delimiter == 0x5c") == 2,
+        "both SSH-Core build variants must detect [protocol] before expansion")
+
+print("PASS: eighteen SSH-Core regression guard groups")
