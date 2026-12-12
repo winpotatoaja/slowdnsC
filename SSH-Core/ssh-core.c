@@ -6754,7 +6754,8 @@ static int core_worker_run(int argc, char **argv) {
                     }
                 }
             } while (split_rc == 0 && !uctx.tunnel_established &&
-                     uctx.last_http_code >= 100 && uctx.last_http_code < 200);
+                     uctx.last_http_code >= 100 && uctx.last_http_code < 200 &&
+                     uctx.last_http_code != 100);
             if (split_rc < 0) {
                 log_red("Failed to receive the split HTTP response"); write_marker(NEED_RESTART_FILE, "split wait"); free(translated); goto fail_cleanup;
             }
@@ -12797,7 +12798,8 @@ static int core_worker_run(int argc, char **argv) {
                     }
                 }
             } while (split_rc == 0 && !uctx.tunnel_established &&
-                     uctx.last_http_code >= 100 && uctx.last_http_code < 200);
+                     uctx.last_http_code >= 100 && uctx.last_http_code < 200 &&
+                     uctx.last_http_code != 100);
             if (split_rc < 0) {
                 log_red("Failed to receive the split HTTP response"); write_marker(NEED_RESTART_FILE, "split wait"); free(translated); goto fail_cleanup;
             }
