@@ -1898,7 +1898,42 @@ static char *translate_payload(const char *raw, const app_cfg_t *cfg, int is_tls
 static int is_http_token_char(unsigned char ch) {
     if (isalnum(ch)) return 1;
     switch (ch) {
-        case '!': case '#': case '
+        case '!': case '#': case '$': case '%': case '&': case 0x27:
+        case '*': case '+': case '-': case '.': case '^': case '_':
+        case 0x60: case '|': case '~':
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+/*
+ * HTTP permits extension methods (for example BMOVE), not just the common
+ * GET/POST list. Detect an HTTP/1.x request line by its token method and
+ * version so custom verbs are not mistaken for raw TLS/SSH payloads.
+ */
+static int starts_with_http_request(const char *s) {
+    if (!s) return 0;
+    while (*s == '\r' || *s == '\n' || *s == ' ') s++;
+
+    const char *p = s;
+    while (is_http_token_char((unsigned char)*p)) p++;
+    if (p == s || *p != ' ') return 0;
+
+    while (*p == ' ') p++;
+    const char *target = p;
+    while (*p && *p != ' ' && *p != '\r' && *p != '\n') p++;
+    if (p == target || *p != ' ') return 0;
+
+    while (*p == ' ') p++;
+    int http10 = strncasecmp(p, "HTTP/1.0", 8) == 0;
+    int http11 = strncasecmp(p, "HTTP/1.1", 8) == 0;
+    if (!http10 && !http11) return 0;
+
+    /* '[' is accepted because raw profiles still contain [crlf] macros here. */
+    return p[8] == '\0' || p[8] == '\r' || p[8] == '\n' ||
+           p[8] == ' ' || p[8] == '[';
+}
 
 static int starts_with_connect_request(const char *s) {
     while (*s == '\r' || *s == '\n' || *s == ' ') s++;
