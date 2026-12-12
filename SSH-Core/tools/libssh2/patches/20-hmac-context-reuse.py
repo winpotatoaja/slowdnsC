@@ -14,6 +14,13 @@ def once(src, old, new, label):
     return src.replace(old, new, 1)
 
 
+def both_variants(src, old, new, label):
+    n = src.count(old)
+    if n != 2:
+        raise RuntimeError(f"{label}: expected two exact anchors, found {n}")
+    return src.replace(old, new)
+
+
 def bounds(src, signature):
     start = src.find(signature)
     if start < 0 or src.find(signature, start + 1) >= 0:
@@ -409,7 +416,7 @@ def patch_perf(project):
         "            libssh2_diag.mac_sha256_reuse_resets,\n"
         "            libssh2_diag.mac_sha256_ctx_dups);"
     )
-    p.write_text(once(s, old, new, "extend PERF-MAC context lifecycle metrics"))
+    p.write_text(both_variants(s, old, new, "extend PERF-MAC context lifecycle metrics"))
 
 
 def patch(root, project):
