@@ -86,6 +86,7 @@ jobs:
           echo "Resolved SSH-Core package version from Makefile: $CORE_PACKAGE_VERSION"
           sh -n SSH-Core/tools/prepare-libssh2.sh
           python3 -m py_compile SSH-Core/tools/libssh2/patches/*.py
+          python3 SSH-Core/tests/check-core-regressions.py
           echo "PASS: SSH-Core source, package version $CORE_PACKAGE_VERSION and patch scripts."
 
       - name: Install host build dependencies
