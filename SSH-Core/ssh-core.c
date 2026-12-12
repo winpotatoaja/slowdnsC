@@ -6419,6 +6419,15 @@ static int core_worker_run(int argc, char **argv) {
     }
     if (!raw_payload) raw_payload = strdup("");
 
+    /*
+     * HTTP ALPN is only appropriate when the TLS stream begins with an HTTP
+     * request. A no-payload profile carries the SSH identification directly
+     * inside TLS, so advertising http/1.1 can make strict TLS frontends reject
+     * the handshake with a protocol/no_application_protocol alert.
+     */
+    int payload_starts_http_request =
+        raw_payload && starts_with_http_request(raw_payload);
+
     int is_tls = (strcasecmp(cfg.transport, "TLS") == 0);
     const char *dial_host = cfg.host;
     const char *dial_port = cfg.host_port;
@@ -6513,7 +6522,9 @@ static int core_worker_run(int argc, char **argv) {
             SSL_CTX_set_msg_callback_arg(ssl_ctx, &uctx);
             log_blue("TLS message tracing enabled (TLS_DIAG=1)");
         }
-        if (SSL_CTX_set_alpn_protos(ssl_ctx, alpn_http11, sizeof(alpn_http11)) != 0) {
+        if (payload_starts_http_request &&
+            SSL_CTX_set_alpn_protos(ssl_ctx, alpn_http11,
+                                    sizeof(alpn_http11)) != 0) {
             log_red("[TLS] failed to configure ALPN http/1.1");
             write_marker(NEED_RESTART_FILE, "TLS ALPN setup failed");
             goto fail_cleanup;
@@ -6620,8 +6631,6 @@ static int core_worker_run(int argc, char **argv) {
                  tls_version, tls_cipher, upstream_address, tls_attempt + 1);
     }
 
-    int payload_starts_http_request =
-        raw_payload && starts_with_http_request(raw_payload);
     int has_embedded_banner = 0;
     char *translated = translate_payload(raw_payload, &cfg, is_tls, &has_embedded_banner);
     free(raw_payload);
