@@ -118,6 +118,12 @@ handle_startup_events() {
     if [ -f "$NEED_RESTART_FILE" ]; then
         local DETAIL
         DETAIL="$(head -n 1 "$NEED_RESTART_FILE" 2>/dev/null)"
+        if [ "$DETAIL" = "TLS certificate verification failed" ]; then
+            echo "<font color=\"#FFA500\">[$(date '+%Y-%m-%d %H:%M:%S')] [FATAL] TLS certificate verification failed; automatic restart suppressed.</font>" >> "$LOG"
+            echo "<font color=\"#FFA500\">[$(date '+%Y-%m-%d %H:%M:%S')] Service stopped. Check router time, CA certificates, and SNI, or enable Allow Insecure only for diagnosis.</font>" >> "$LOG"
+            rm -f "$NEED_RESTART_FILE"
+            trigger_stop
+        fi
         [ -n "$DETAIL" ] && echo "<font color=\"#FFFF00\">[$(date '+%Y-%m-%d %H:%M:%S')] [FAILURE] $DETAIL</font>" >> "$LOG"
         rm -f "$NEED_RESTART_FILE"
         trigger_restart "Restarting Service..."
