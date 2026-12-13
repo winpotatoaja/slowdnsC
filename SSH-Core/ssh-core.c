@@ -6664,9 +6664,7 @@ static int core_worker_run(int argc, char **argv) {
                            "Certificate verification failed:") != NULL;
                 if (certificate_verification_failed) {
                     log_yellow("[TLS] Certificate validation failed. Check the router date/time, CA certificates, and SNI hostname.");
-                    log_yellow("[TLS] Automatic restart is disabled for this error; the watchdog will stop the service.");
-                    log_yellow("[TLS] Enable 'Allow Insecure' only for diagnosis, then manually restart the service.");
-                    log_yellow("[TLS] Allow Insecure bypasses certificate identity checks; do not leave it enabled unnecessarily.");
+                    log_yellow("[TLS] Enabling 'Allow Insecure' bypasses certificate identity checks; do not leave it enabled unnecessarily.");
                 }
                 write_marker(NEED_RESTART_FILE,
                              certificate_verification_failed
