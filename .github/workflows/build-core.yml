@@ -396,6 +396,14 @@ jobs:
           grep -aFq 'chacha20-poly1305@openssh.com' "$STAGING/usr/lib/libssh2.so"
           echo "PASS: patched libssh2 API and ChaCha20-Poly1305 support are staged."
 
+      - name: Build SSH core and SlowDNS C packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/sdk"
+          make package/passwall-ssh-core/compile -j"$(nproc)" V=s
+          make package/slowdns/compile -j"$(nproc)" V=s
+
       - name: Assemble Passwall-SSH, SlowDNS C and UDP-Custom runtimes
         shell: bash
         run: |
