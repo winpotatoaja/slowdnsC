@@ -1,6 +1,6 @@
 name: Build Passwall-SSH CORE (main -> CORE/)
 # Build the three runtime components and publish all 18 architecture outputs under CORE/ on main.
-# SlowDNS is built from the Go source in Slow-Dns/ only.
+# SlowDNS is cross-compiled from the native C implementation in Slow-Dns-C/.
 
 on:
   workflow_dispatch:
@@ -34,8 +34,33 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Runtime source version: $VERSION"
 
+  slowdns-c-tests:
+    name: SlowDNS C protocol and interoperability tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout runtime source for the selected branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Set up Go for C/Go interoperability test servers
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.4"
+          cache: true
+          cache-dependency-path: Slow-Dns/go.sum
+
+      - name: Install OpenSSL development headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libssl-dev
+
+      - name: Run SlowDNS C protocol, interoperability and integration tests
+        run: make -C Slow-Dns-C clean test
+
   build:
-    needs: setup
+    needs: [setup, slowdns-c-tests]
     name: OpenWrt ${{ matrix.owrt.version }} / ${{ matrix.arch_item.arch }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -52,90 +77,54 @@ jobs:
             cmake_processor: "mips"
             elf_class: "ELF32"
             elf_machine: "MIPS"
-            goarch: "mipsle"
-            gomips: "softfloat"
-            goarm: ""
-            go386: ""
           - target: "ath79"
             subtarget: "generic"
             arch: "mips_24kc"
             cmake_processor: "mips"
             elf_class: "ELF32"
             elf_machine: "MIPS"
-            goarch: "mips"
-            gomips: "softfloat"
-            goarm: ""
-            go386: ""
           - target: "sunxi"
             subtarget: "cortexa53"
             arch: "aarch64_cortex-a53"
             cmake_processor: "aarch64"
             elf_class: "ELF64"
             elf_machine: "AArch64"
-            goarch: "arm64"
-            gomips: ""
-            goarm: ""
-            go386: ""
           - target: "rockchip"
             subtarget: "armv8"
             arch: "aarch64_generic"
             cmake_processor: "aarch64"
             elf_class: "ELF64"
             elf_machine: "AArch64"
-            goarch: "arm64"
-            gomips: ""
-            goarm: ""
-            go386: ""
           - target: "sunxi"
             subtarget: "cortexa7"
             arch: "arm_cortex-a7"
             cmake_processor: "armv7-a"
             elf_class: "ELF32"
             elf_machine: "ARM"
-            goarch: "arm"
-            gomips: ""
-            goarm: "7"
-            go386: ""
           - target: "sunxi"
             subtarget: "cortexa7"
             arch: "arm_cortex-a7_neon-vfpv4"
             cmake_processor: "armv7-a"
             elf_class: "ELF32"
             elf_machine: "ARM"
-            goarch: "arm"
-            gomips: ""
-            goarm: "7"
-            go386: ""
           - target: "mvebu"
             subtarget: "cortexa9"
             arch: "arm_cortex-a9"
             cmake_processor: "armv7-a"
             elf_class: "ELF32"
             elf_machine: "ARM"
-            goarch: "arm"
-            gomips: ""
-            goarm: "7"
-            go386: ""
           - target: "x86"
             subtarget: "64"
             arch: "x86_64"
             cmake_processor: "x86_64"
             elf_class: "ELF64"
             elf_machine: "Advanced Micro Devices X86-64"
-            goarch: "amd64"
-            gomips: ""
-            goarm: ""
-            go386: ""
           - target: "x86"
             subtarget: "generic"
             arch: "i386_pentium4"
             cmake_processor: "i686"
             elf_class: "ELF32"
             elf_machine: "Intel 80386"
-            goarch: "386"
-            gomips: ""
-            goarm: ""
-            go386: "sse2"
 
     env:
       OPENWRT_VERSION: ${{ matrix.owrt.version }}
@@ -146,10 +135,6 @@ jobs:
       CMAKE_PROCESSOR: ${{ matrix.arch_item.cmake_processor }}
       EXPECTED_ELF_CLASS: ${{ matrix.arch_item.elf_class }}
       EXPECTED_MACHINE: ${{ matrix.arch_item.elf_machine }}
-      GOARCH: ${{ matrix.arch_item.goarch }}
-      GOMIPS: ${{ matrix.arch_item.gomips }}
-      GOARM: ${{ matrix.arch_item.goarm }}
-      GO386: ${{ matrix.arch_item.go386 }}
 
     steps:
       - name: Checkout runtime source for the selected branch
@@ -175,10 +160,26 @@ jobs:
           echo "PASS: SSH-Core source files"
 
           for source in \
-            Slow-Dns/go.mod \
-            Slow-Dns/go.sum \
-            Slow-Dns/slowdns/main.go \
-            Slow-Dns/slowdns/dns.go \
+            Slow-Dns-C/openwrt/Makefile \
+            Slow-Dns-C/src/main.c \
+            Slow-Dns-C/src/httpcustom.c \
+            Slow-Dns-C/src/httpcustom_udp.c \
+            Slow-Dns-C/src/kcp_tunnel.c \
+            Slow-Dns-C/src/blake2s.c \
+            Slow-Dns-C/src/noise.c \
+            Slow-Dns-C/src/noise_kcp.c \
+            Slow-Dns-C/src/smux_session.c \
+            Slow-Dns-C/src/smux_v2.c \
+            Slow-Dns-C/include/httpcustom.h \
+            Slow-Dns-C/include/httpcustom_udp.h \
+            Slow-Dns-C/include/kcp_tunnel.h \
+            Slow-Dns-C/include/blake2s.h \
+            Slow-Dns-C/include/noise.h \
+            Slow-Dns-C/include/noise_kcp.h \
+            Slow-Dns-C/include/smux_session.h \
+            Slow-Dns-C/include/smux_v2.h \
+            Slow-Dns-C/vendor/kcp/ikcp.c \
+            Slow-Dns-C/vendor/kcp/ikcp.h \
             SSH-Core/tools/prepare-libssh2.sh \
             SSH-Core/openwrt/Makefile \
             UDP-Custom/scripts/build-openwrt-matrix.sh \
@@ -189,7 +190,7 @@ jobs:
               exit 1
             fi
           done
-          echo "PASS: SlowDNS Go, libssh2 and UDP-Custom source files"
+          echo "PASS: SlowDNS C, libssh2 and UDP-Custom source files"
 
           if ! bash -n UDP-Custom/scripts/build-openwrt-matrix.sh; then
             echo "::error::UDP-Custom build script syntax failed"
@@ -228,13 +229,6 @@ jobs:
             build-essential clang flex bison gawk gettext git \
             libncurses-dev libssl-dev python3 rsync unzip wget zstd \
             curl ca-certificates binutils file cmake zlib1g-dev perl
-
-      - name: Set up Go for SlowDNS client
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.24.4"
-          cache: true
-          cache-dependency-path: Slow-Dns/go.sum
 
       - name: Download and verify target SDK
         shell: bash
@@ -301,6 +295,7 @@ jobs:
             echo "CONFIG_LIBSSH2_OPENSSL=y"
             echo "# CONFIG_LIBSSH2_MBEDTLS is not set"
             echo "CONFIG_PACKAGE_passwall-ssh-core=y"
+            echo "CONFIG_PACKAGE_slowdns=y"
             echo "# CONFIG_ALL is not set"
             echo "# CONFIG_ALL_KMODS is not set"
             echo "# CONFIG_ALL_NONSHARED is not set"
@@ -318,16 +313,24 @@ jobs:
           find "$GITHUB_WORKSPACE/SSH-Core" -maxdepth 1 -type f -name '*.c' -exec cp -t package/passwall-ssh-core/src/ {} +
           find "$GITHUB_WORKSPACE/SSH-Core" -maxdepth 1 -type f -name '*.h' -exec cp -t package/passwall-ssh-core/src/ {} +
 
+          mkdir -p package/slowdns
+          cp "$GITHUB_WORKSPACE/Slow-Dns-C/openwrt/Makefile" package/slowdns/Makefile
+          cp -a "$GITHUB_WORKSPACE/Slow-Dns-C/src" package/slowdns/src
+          cp -a "$GITHUB_WORKSPACE/Slow-Dns-C/include" package/slowdns/include
+          cp -a "$GITHUB_WORKSPACE/Slow-Dns-C/vendor" package/slowdns/vendor
+
           cat >> .config <<'PACKAGE_CONFIG'
           CONFIG_PACKAGE_libssh2=y
           CONFIG_LIBSSH2_OPENSSL=y
           CONFIG_PACKAGE_passwall-ssh-core=y
+          CONFIG_PACKAGE_slowdns=y
           PACKAGE_CONFIG
           make defconfig
 
           for symbol in \
             CONFIG_PACKAGE_libssh2=y \
-            CONFIG_PACKAGE_passwall-ssh-core=y; do
+            CONFIG_PACKAGE_passwall-ssh-core=y \
+            CONFIG_PACKAGE_slowdns=y; do
             if ! grep -Fxq "$symbol" .config; then
               echo "Required SDK package selection missing after defconfig: $symbol"
               exit 1
@@ -393,32 +396,7 @@ jobs:
           grep -aFq 'chacha20-poly1305@openssh.com' "$STAGING/usr/lib/libssh2.so"
           echo "PASS: patched libssh2 API and ChaCha20-Poly1305 support are staged."
 
-      - name: Build SlowDNS Go binary
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$GITHUB_WORKSPACE/Slow-Dns"
-          go version
-          go mod download
-          BIN="$GITHUB_WORKSPACE/slowdns-output/slowdns"
-          mkdir -p "$(dirname "$BIN")"
-          GOOS=linux GOARCH="$GOARCH" GOMIPS="$GOMIPS" GOARM="$GOARM" GO386="$GO386" \
-            CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" \
-            -o "$BIN" ./slowdns
-          test -s "$BIN"
-          chmod 0755 "$BIN"
-          file "$BIN"
-          readelf -h "$BIN" | grep -E 'Class:|Machine:'
-          sha256sum "$BIN"
-
-      - name: Build SSH core package
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$GITHUB_WORKSPACE/sdk"
-          make package/passwall-ssh-core/compile -j"$(nproc)" V=s
-
-      - name: Assemble Passwall-SSH, SlowDNS Go and UDP-Custom runtimes
+      - name: Assemble Passwall-SSH, SlowDNS C and UDP-Custom runtimes
         shell: bash
         run: |
           set -euo pipefail
@@ -433,20 +411,23 @@ jobs:
           trap 'rm -rf "$TMP"' EXIT HUP INT TERM
           CORE_ROOT="$TMP/core"
           LIBSSH2_ROOT="$TMP/libssh2"
+          SLOWDNS_ROOT="$TMP/slowdns"
           UDPC_ROOT="$GITHUB_WORKSPACE/core-output/$OPENWRT_VERSION/$OUTPUT_ARCH/usr"
           OUT="$GITHUB_WORKSPACE/CORE/openwrt/$OPENWRT_VERSION/$OUTPUT_ARCH"
-          mkdir -p "$CORE_ROOT" "$LIBSSH2_ROOT" \
+          mkdir -p "$CORE_ROOT" "$LIBSSH2_ROOT" "$SLOWDNS_ROOT" \
             "$OUT/usr/bin" "$OUT/usr/lib" "$OUT/usr/lib/passwall-ssh"
 
           if [[ "$OPENWRT_VERSION" == 24.* ]]; then
             CORE_PKG="$(find bin/packages -type f -name "passwall-ssh-core_1.0.1-r*_${PACKAGE_ARCH}*.ipk" -print -quit)"
             LIBSSH2_PKG="$(find bin/packages -type f -name "libssh2-1_1.11.1-r1_${PACKAGE_ARCH}*.ipk" -print -quit)"
+            SLOWDNS_PKG="$(find bin/packages -type f -name "slowdns_0.1.0-r*_${PACKAGE_ARCH}*.ipk" -print -quit)"
             test -n "$CORE_PKG"
             test -n "$LIBSSH2_PKG"
+            test -n "$SLOWDNS_PKG"
             echo "Selected Passwall-SSH-Core package: $CORE_PKG"
 
             SDK_PACKAGE_ARCH="$(basename "$(dirname "$(dirname "$CORE_PKG")")")"
-            for pkg in "$LIBSSH2_PKG"; do
+            for pkg in "$LIBSSH2_PKG" "$SLOWDNS_PKG"; do
               pkg_arch="$(basename "$(dirname "$(dirname "$pkg")")")"
               if [[ "$pkg_arch" != "$SDK_PACKAGE_ARCH" ]]; then
                 echo "Package architecture mismatch: core=$SDK_PACKAGE_ARCH other=$pkg_arch ($pkg)"
@@ -455,12 +436,13 @@ jobs:
             done
             echo "Selected OpenWrt 24.10 package architecture: $SDK_PACKAGE_ARCH"
 
-            for pair in "core:$CORE_PKG" "libssh2:$LIBSSH2_PKG"; do
+            for pair in "core:$CORE_PKG" "libssh2:$LIBSSH2_PKG" "slowdns:$SLOWDNS_PKG"; do
               name="${pair%%:*}"
               pkg="${pair#*:}"
               case "$name" in
                 core) dest="$CORE_ROOT" ;;
                 libssh2) dest="$LIBSSH2_ROOT" ;;
+                slowdns) dest="$SLOWDNS_ROOT" ;;
                 *) echo "Unexpected package component: $name"; exit 1 ;;
               esac
               mkdir -p "$TMP/$name-ipk"
@@ -479,11 +461,13 @@ jobs:
           elif [[ "$OPENWRT_VERSION" == 25.* ]]; then
             CORE_PKG="$(find bin/packages -type f -name "passwall-ssh-core-1.0.1-r*.apk" -print -quit)"
             LIBSSH2_PKG="$(find bin/packages -type f -name "libssh2-1-1.11.1-r1.apk" -print -quit)"
+            SLOWDNS_PKG="$(find bin/packages -type f -name "slowdns-*.apk" -print -quit)"
             test -n "$CORE_PKG"
             test -n "$LIBSSH2_PKG"
+            test -n "$SLOWDNS_PKG"
 
             SDK_PACKAGE_ARCH="$(basename "$(dirname "$(dirname "$CORE_PKG")")")"
-            for pkg in "$LIBSSH2_PKG"; do
+            for pkg in "$LIBSSH2_PKG" "$SLOWDNS_PKG"; do
               pkg_arch="$(basename "$(dirname "$(dirname "$pkg")")")"
               if [[ "$pkg_arch" != "$SDK_PACKAGE_ARCH" ]]; then
                 echo "Package architecture mismatch: core=$SDK_PACKAGE_ARCH other=$pkg_arch ($pkg)"
@@ -496,6 +480,7 @@ jobs:
             test -x "$APK_TOOL"
             "$APK_TOOL" extract --allow-untrusted --destination "$CORE_ROOT" "$CORE_PKG"
             "$APK_TOOL" extract --allow-untrusted --destination "$LIBSSH2_ROOT" "$LIBSSH2_PKG"
+            "$APK_TOOL" extract --allow-untrusted --destination "$SLOWDNS_ROOT" "$SLOWDNS_PKG"
           else
             echo "Unsupported OpenWrt release: $OPENWRT_VERSION"
             exit 1
@@ -503,13 +488,13 @@ jobs:
 
           test -x "$CORE_ROOT/usr/bin/passwall-ssh-core"
           test ! -e "$CORE_ROOT/usr/bin/passwall-ssh-udpgw-proxy"
-          test -x "$GITHUB_WORKSPACE/slowdns-output/slowdns"
+          test -x "$SLOWDNS_ROOT/usr/bin/slowdns"
           test -x "$UDPC_ROOT/bin/udp-custom"
           test -s "$UDPC_ROOT/lib/libngtcp2.so.16"
           test -s "$UDPC_ROOT/lib/libngtcp2_crypto_gnutls.so.8"
 
           install -m 0755 "$CORE_ROOT/usr/bin/passwall-ssh-core" "$OUT/usr/bin/passwall-ssh-core"
-          install -m 0755 "$GITHUB_WORKSPACE/slowdns-output/slowdns" "$OUT/usr/bin/slowdns"
+          install -m 0755 "$SLOWDNS_ROOT/usr/bin/slowdns" "$OUT/usr/bin/slowdns"
           install -m 0755 "$UDPC_ROOT/bin/udp-custom" "$OUT/usr/bin/udp-custom"
           cp -a "$UDPC_ROOT/lib/." "$OUT/usr/lib/"
 
@@ -527,6 +512,8 @@ jobs:
           CORE_DYNAMIC="$(readelf -d "$OUT/usr/bin/passwall-ssh-core")"
           printf '%s\n' "$CORE_DYNAMIC" | grep -Fq 'libssh2.so.1'
           printf '%s\n' "$CORE_DYNAMIC" | grep -Fq '/usr/lib/passwall-ssh'
+          SLOWDNS_DYNAMIC="$(readelf -d "$OUT/usr/bin/slowdns")"
+          printf '%s\n' "$SLOWDNS_DYNAMIC" | grep -Fq 'libcrypto.so'
           UDPC_DYNAMIC="$(readelf -d "$OUT/usr/bin/udp-custom")"
           printf '%s\n' "$UDPC_DYNAMIC" | grep -Fq 'libngtcp2.so.16'
           printf '%s\n' "$UDPC_DYNAMIC" | grep -Fq 'libngtcp2_crypto_gnutls.so.8'
@@ -538,7 +525,7 @@ jobs:
             readelf -h "$OUT/usr/bin/$bin" | grep -E 'Class:|Machine:'
           done
           test ! -e "$OUT/usr/bin/passwall-ssh-udpgw-proxy"
-          echo "PASS: Passwall-SSH core (integrated UDPGW), SlowDNS Go, UDP-Custom and required runtime libraries are ready."
+          echo "PASS: Passwall-SSH core (integrated UDPGW), SlowDNS C, UDP-Custom and required runtime libraries are ready."
 
       - name: Upload runtime artifact per architecture
         uses: actions/upload-artifact@v4
