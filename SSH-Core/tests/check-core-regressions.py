@@ -6,6 +6,7 @@ import re
 ROOT = Path(__file__).resolve().parents[1]
 core = (ROOT / "ssh-core.c").read_text()
 tls = (ROOT / "tls_engine.c").read_text()
+tls_header = (ROOT / "tls_engine.h").read_text()
 patch15 = (ROOT / "tools/libssh2/patches/15-channel-window-control.py").read_text()
 patch22 = (ROOT / "tools/libssh2/patches/22-session-idle-pump-keepalive-ack.py").read_text()
 patch23 = (ROOT / "tools/libssh2/patches/23-pipelined-direct-tcpip-open.py").read_text()
@@ -175,9 +176,16 @@ require("#define SSH_CORE_DIRECT_TCPIP_OPEN_MAX 16U" in core and
         "#define SSH_CORE_DIRECT_TCPIP_OPEN_PER_TARGET_MAX 8U" in core,
         "SSH-Core global/per-target OPEN limits are missing")
 
-# Local FIFO admission time must not consume the libssh2 OPEN response budget.
+# This is one C translation unit, so it must contain one OPEN admission
+# path. Local FIFO wait is free; the response budget starts only after
+# libssh2 has accepted the request token.
+open_admission_guard = (
+    "if (c->open_request) {\n"
+    "            /*\n"
+    "             * This request has entered libssh2's OPEN pipeline."
+)
 require(core.count("c->open_started_ms = now_ms();") == 1 and
-        "if (c->open_request) {\n            /*\n             * This request has entered libssh2's OPEN pipeline." in core,
+        core.count(open_admission_guard) == 1,
         "OPEN timeout starts before a queued request is admitted by libssh2")
 require("MAX_INFLIGHT = 16" in patch23 and
         "#define LIBSSH2_DIRECT_TCPIP_OPEN_MAX    16U" in patch23,
@@ -218,4 +226,135 @@ require(all(pos >= 0 for pos in order) and order == sorted(order),
 require("Local close_notify is sent" in tls,
         "TLS shutdown still waits for peer close_notify")
 
-print("PASS: nine SSH-Core regression guard groups")
+# 10. Upstream liveness is based on bytes received from the peer, not local TX.
+recv_cb = section(core, "static ssize_t ssh_recv_cb_impl",
+                  "/* Time the callback")
+require("long long last_peer_rx_ms;" in core and
+        ".last_peer_rx_ms = now_ms()" in core,
+        "peer-RX liveness timestamp is not declared and initialized")
+require(recv_cb.count("u->last_peer_rx_ms = received_at;") == 3 and
+        recv_cb.count("u->last_activity_ms = received_at;") == 3,
+        "one or more successful SSH receive paths do not refresh peer-RX time")
+keepalive_scheduler = section(core, "int keepalive_due =",
+                              "/* No zero-timeout epoll spin")
+require("now_msec - uctx.last_peer_rx_ms" in keepalive_scheduler and
+        "last_activity_ms" not in keepalive_scheduler,
+        "keepalive scheduling still lets local TX activity postpone peer probes")
+drain_helper = section(core, "static int settle_terminal_channel_read",
+                       "static long long keepalive_reply_timeout_ms")
+require("S2C drain forced: channel EOF" not in drain_helper and
+        "upstream_read_stalled = 1;" in drain_helper,
+        "per-channel forced-drain log spam remains")
+require('log_red("Upstream forced teardown:' in core and
+        "stalled_channels" in core and "incomplete_channels" in core,
+        "aggregate upstream teardown diagnostics are missing")
+
+# 11. Runtime uses 3-second SSH probes with a bounded 12-second reply timeout.
+apply_script = (ROOT.parent / "package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-apply.sh").read_text()
+timeout_helper = section(core, "static long long keepalive_reply_timeout_ms",
+                         "static void note_keepalive_probe_sent")
+require('write_env KEEPALIVE "3"' in apply_script,
+        "runtime SSH keepalive interval is not three seconds")
+require("interval * 3000LL" in timeout_helper and
+        "timeout_ms < 12000LL" in timeout_helper and
+        "timeout_ms = 12000LL" in timeout_helper,
+        "3-second keepalive reply timeout is not bounded at twelve seconds")
+
+# 12. TLS endpoint fallback covers the address pool with a bounded total budget.
+require("#define TCP_CONNECT_MAX_ADDRS 32" in core and
+        "#define TLS_CONNECT_MAX_ADDR_ATTEMPTS TCP_CONNECT_MAX_ADDRS" in core,
+        "TLS fallback does not cover the full TCP candidate address limit")
+require("#define TLS_CONNECT_TOTAL_TIMEOUT_MS 25000" in core and
+        "#define TLS_HANDSHAKE_ATTEMPT_TIMEOUT_MS 4000" in core and
+        "long long overall_deadline_ms" in core and
+        "tls_connect_deadline_ms" in core,
+        "TLS fallback lacks a shared deadline and bounded per-address handshake")
+require('log_red("[TLS] TLS Engine handshake failed error=' not in core,
+        "per-address TLS handshake failure details still flood the main log")
+
+# 13. Raw TLS/no-payload profiles must not advertise HTTP/1.1 ALPN.
+# ssh-core.c is one translation unit with one production TLS startup path;
+# the payload test must precede TLS setup and gate HTTP ALPN.
+payload_detection_positions = [
+    match.start() for match in re.finditer(
+        r"int payload_starts_http_request =", core
+    )
+]
+alpn_setup_positions = [
+    match.start() for match in re.finditer(
+        r"static const unsigned char alpn_http11", core
+    )
+]
+require(len(payload_detection_positions) == 1 and
+        len(alpn_setup_positions) == 1 and
+        all(payload_pos < alpn_pos for payload_pos, alpn_pos in
+            zip(payload_detection_positions, alpn_setup_positions)) and
+        len(re.findall(
+            r"if \(payload_starts_http_request &&\s*"
+            r"SSL_CTX_set_alpn_protos\(ssl_ctx, alpn_http11",
+            core,
+        )) == 1,
+        "HTTP payload detection/ALPN gating is not present in the production TLS startup path")
+
+# 14. HEAD payload responses are bodyless even when framing headers exist.
+head_helper = section(core, "static int starts_with_head_request",
+                      "/* ============================================================")
+require('strncasecmp(s, "HEAD ", 5) == 0' in head_helper and
+        "uctx.expect_head_response = starts_with_head_request(translated);" in core,
+        "HEAD payload is not detected before the split-send path")
+http_response = section(core, "static int consume_one_http_response",
+                        "static ssize_t mark_upstream_rx_terminal")
+head_check = http_response.find("if (u->expect_head_response && code >= 200)")
+require(head_check >= 0 and
+        head_check < http_response.find("int legacy_200_tunnel") and
+        head_check < http_response.find("if(chunked)") and
+        "u->expect_head_response = 0;" in http_response,
+        "HEAD response framing can still wait for a body or become a false 200 tunnel")
+
+# 15. TLS handshake failures retain OpenSSL's alert/error reason for the log.
+require("char startup_error_detail[256];" in tls and
+        "ERR_error_string_n(code, openssl_detail" in tls and
+        "tls_engine_copy_start_error_detail" in tls_header and
+        "tls_engine_copy_start_error_detail(" in core and
+        "handshake_detail" in core,
+        "TLS handshake failure detail is not preserved from the TLS owner thread")
+
+# 16. HTTP payload detection accepts extension methods such as BMOVE.
+http_method_detector = section(core, "static int is_http_token_char",
+                               "static int starts_with_head_request")
+require("while (is_http_token_char((unsigned char)*p))" in http_method_detector and
+        'strncasecmp(p, "HTTP/1.1", 8)' in http_method_detector and
+        "BMOVE" in http_method_detector,
+        "HTTP payload detection still rejects extension methods such as BMOVE")
+
+# 17. A split payload must send its continuation after HTTP 100 Continue,
+# rather than waiting for a final response before sending the body/next segment.
+split_continue_loops = re.findall(
+    r"\} while \(split_rc == 0 && !uctx\.tunnel_established &&\s*"
+    r"uctx\.last_http_code >= 100 && uctx\.last_http_code < 200 &&\s*"
+    r"uctx\.last_http_code != 100\);",
+    core,
+)
+require(len(split_continue_loops) == 1,
+        "production SSH-Core split path must stop waiting on HTTP 100 Continue")
+
+# 18. HTTP payload detection runs before macro expansion, so [protocol] and
+# escaped line-ending delimiters must still identify the initial HTTP request.
+http_method_variants = re.findall(
+    r"int protocol_macro = strncasecmp\(p, \"\[protocol\]\", 10\) == 0;",
+    core,
+)
+require(len(http_method_variants) == 1 and
+        core.count("delimiter == 0x5c") == 1,
+        "production SSH-Core payload detection must recognize [protocol] before expansion")
+
+# 19. ssh-core.c must remain one complete translation unit. This catches
+# accidental duplicate source appended after the parser-test guard.
+source_lines = core.splitlines()
+require(core.rstrip().endswith("#endif /* SSH_CORE_PARSER_TEST */") and
+        sum(line.startswith("int main(") for line in source_lines) == 1 and
+        sum(line.startswith("static int b64_val(") for line in source_lines) == 1 and
+        sum(line.startswith("static void perf_log_interval(") for line in source_lines) == 1,
+        "ssh-core.c contains a trailing duplicate or partial source block")
+
+print("PASS: nineteen SSH-Core regression guard groups")

@@ -5,7 +5,6 @@ ENV_FILE="/usr/share/passwall-ssh/passwall-ssh.env"
 PAYLOAD_FILE="/usr/share/passwall-ssh/passwall-ssh.payload"
 CORE_BIN="/usr/bin/passwall-ssh-core"
 CORE_PID_FILE="/var/run/passwall-ssh-core.pid"
-# Historical PID path; this now tracks the HEV tunnel process.
 TUN_ENGINE_PID="/var/run/passwall-ssh-tun2socks.pid"
 RETRY_FILE="/tmp/etc/passwall-ssh.retry"
 STATE_FILE="/tmp/etc/passwall-ssh.state"
@@ -42,7 +41,7 @@ log() {
 }
 
 trigger_stop() {
-    log "Service stopped by Watchdog."
+    [ "$1" = "quiet" ] || log "Service stopped by Watchdog."
     rm -f "$RETRY_FILE"
     /etc/init.d/passwall-ssh stop &
     exit 0
@@ -90,8 +89,8 @@ trigger_restart() {
 
         if [ "$RETRY_COUNT" -ge 30 ]; then
             log "$REASON"
-            echo "<font color=\"#FF0000\">[$(date '+%Y-%m-%d %H:%M:%S')] WARNING: Service has been forcefully stopped to prevent excessive CPU and RAM usage.</font>" >> "$LOG"
-            echo "<font color=\"#FF0000\">[$(date '+%Y-%m-%d %H:%M:%S')] Please check your network connection, upstream connectivity, server availability, and VPN/SSH configuration before restarting the service.</font>" >> "$LOG"
+            echo "<font color=\"#FFA500\">[$(date '+%Y-%m-%d %H:%M:%S')] WARNING: Service has been forcefully stopped to prevent excessive CPU and RAM usage.</font>" >> "$LOG"
+            echo "<font color=\"#FFA500\">[$(date '+%Y-%m-%d %H:%M:%S')] Please check your network connection, upstream connectivity, server availability, and VPN/SSH configuration before restarting the service.</font>" >> "$LOG"
             rm -f "$RETRY_FILE"
             trigger_stop
         fi
@@ -118,13 +117,17 @@ handle_startup_events() {
     if [ -f "$NEED_RESTART_FILE" ]; then
         local DETAIL
         DETAIL="$(head -n 1 "$NEED_RESTART_FILE" 2>/dev/null)"
+        if [ "$DETAIL" = "TLS certificate verification failed" ]; then
+            rm -f "$NEED_RESTART_FILE"
+            trigger_stop quiet
+        fi
         [ -n "$DETAIL" ] && echo "<font color=\"#FFFF00\">[$(date '+%Y-%m-%d %H:%M:%S')] [FAILURE] $DETAIL</font>" >> "$LOG"
         rm -f "$NEED_RESTART_FILE"
         trigger_restart "Restarting Service..."
     fi
 
     if [ -f "$AUTH_FAILED_FILE" ]; then
-        echo "<font color=\"#FF0000\">[$(date '+%Y-%m-%d %H:%M:%S')] FAILED: Check Username/Password</font>" >> "$LOG"
+        echo "<font color=\"#FFA500\">[$(date '+%Y-%m-%d %H:%M:%S')] [FAILED] Check Username/Password</font>" >> "$LOG"
         rm -f "$AUTH_FAILED_FILE"
         trigger_stop
     fi
@@ -146,8 +149,8 @@ check_ipv6() {
     HAS_IPV6_ROUTE=$(ip -6 route show default dev "$UPSTREAM_IF" 2>/dev/null)
 
     if [ -n "$HAS_IPV6_IP" ] || [ -n "$HAS_IPV6_ROUTE" ]; then
-        echo "<font color=\"#FF0000\">[$(date '+%Y-%m-%d %H:%M:%S')] FATAL: Public IPv6 detected on ($UPSTREAM_IF)!</font>" >> "$LOG"
-        echo "<font color=\"#FF0000\">[$(date '+%Y-%m-%d %H:%M:%S')] Service stopped. Please Disable IPv6!</font>" >> "$LOG"
+        echo "<font color=\"#FFA500\">[$(date '+%Y-%m-%d %H:%M:%S')] [FATAL] Public IPv6 detected on ($UPSTREAM_IF)!</font>" >> "$LOG"
+        echo "<font color=\"#FFA500\">[$(date '+%Y-%m-%d %H:%M:%S')] Service stopped. Please Disable IPv6!</font>" >> "$LOG"
         trigger_stop
     fi
 }
@@ -228,16 +231,16 @@ while true; do
     if [ -f "$CORE_PID_FILE" ]; then
         CORE_PID="$(cat "$CORE_PID_FILE" 2>/dev/null)"
         if ! pid_is_running "$CORE_PID"; then
-            trigger_restart "FATAL: passwall-ssh-core crashed or died!"
+            trigger_restart "[FATAL] passwall-ssh-core crashed or died!"
         fi
     else
-        trigger_restart "FATAL: passwall-ssh-core PID file disappeared!"
+        trigger_restart "[FATAL] passwall-ssh-core PID file disappeared!"
     fi
 
     if [ -f "$TUN_ENGINE_PID" ]; then
         TUN_PID="$(cat "$TUN_ENGINE_PID" 2>/dev/null)"
         if ! pid_is_running "$TUN_PID"; then
-            trigger_restart "FATAL: HEV TUN engine crashed or died!"
+            trigger_restart "[FATAL] HEV TUN engine crashed or died!"
         fi
     fi
 

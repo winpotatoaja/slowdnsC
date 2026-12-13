@@ -13,7 +13,7 @@ get_uci() {
 
 log_error() {
     mkdir -p /tmp/etc
-    printf '<font color="#FF0000">[%s] %s</font>\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE"
+    printf '<font color="#FFA500">[%s] %s</font>\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE"
 }
 
 SELECTED="$(get_uci passwall-ssh.main.selected_profile)"
@@ -129,7 +129,7 @@ write_env DNS_PROTO "$DNS_PROTO"
 write_env DNS_SERVER "$DNS_SERVER"
 write_env VERIFY_TLS "$VERIFY_TLS"
 write_env TLS_DIAG "0"
-write_env KEEPALIVE "15"
+write_env KEEPALIVE "3"
 write_env FIX_CRLF "1"
 write_env ALLOW_REMOTE_SOCKS "0"
 write_env HTTP_200_TUNNEL "1"

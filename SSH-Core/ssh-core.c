@@ -89,7 +89,9 @@ extern void udpgw_bridge_stop(void);
 #define HANDSHAKE_TIMEOUT_MS   15000
 #define TCP_CONNECT_FAMILY_TIMEOUT_MS 4000
 #define TCP_CONNECT_MAX_ADDRS 32
-#define TLS_CONNECT_MAX_ADDR_ATTEMPTS 4
+#define TLS_CONNECT_MAX_ADDR_ATTEMPTS TCP_CONNECT_MAX_ADDRS
+#define TLS_CONNECT_TOTAL_TIMEOUT_MS 25000
+#define TLS_HANDSHAKE_ATTEMPT_TIMEOUT_MS 4000
 
 static __thread int (*g_tcp_getaddrinfo)(const char *, const char *, const struct addrinfo *, struct addrinfo **) = getaddrinfo;
 static __thread int g_tcp_dial_debug = 0;
@@ -322,6 +324,7 @@ typedef struct {
     uint64_t rx_seq;
     size_t   skip_ssh_banner_bytes;
     int      expect_connect_resp;
+    int      expect_head_response;
     int      tunnel_established;
     int      last_http_code;
     char     last_status[128];
@@ -337,6 +340,7 @@ typedef struct {
     size_t   http_chunk_rem;
     size_t   http_chunk_total;
     long long last_activity_ms;
+    long long last_peer_rx_ms; /* Last bytes actually received from the SSH peer. */
     int      keepalive_interval_sec;
     int      keepalive_waiting_reply;
     long long keepalive_reply_deadline_ms;
@@ -891,7 +895,7 @@ static void log_red(const char *fmt, ...) {
     vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
     fmt_now(ts, sizeof(ts));
-    log_raw("<font color=\"#FF0000\">[%s] %s</font>", ts, msg);
+    log_raw("<font color=\"#FFA500\">[%s] %s</font>", ts, msg);
     classify_watchdog_log_event(msg);
 }
 
@@ -1242,7 +1246,7 @@ static void write_marker(const char *path, const char *msg) {
  * The old passwall-ssh-client.sh parsed verbose OpenSSH output and raised
  * auth_failed/kex_failed/need_restart for watchdog.sh. SSH now runs inside
  * this process via libssh2, so classify the core diagnostics when emitted.
- * Every red diagnostic is fatal except per-address candidates and retryable
+ * Every orange error diagnostic is fatal except per-address candidates and retryable
  * TLS handshakes where another resolved address may still work.
  */
 static void classify_watchdog_log_event(const char *message) {
@@ -1287,7 +1291,7 @@ static void classify_watchdog_log_event(const char *message) {
 
     /*
      * Match only connection/session failures that formerly appeared as
-     * OpenSSH transport diagnostics. Do not treat every red core log as a
+     * OpenSSH transport diagnostics. Do not treat every orange core log as a
      * session failure: some errors are isolated to one local SOCKS client or
      * an individual I/O task. Other fatal core paths publish markers at their
      * decision point or are handled by the watchdog's core-PID supervision.
@@ -1891,20 +1895,64 @@ static char *translate_payload(const char *raw, const app_cfg_t *cfg, int is_tls
     return cur;
 }
 
-static int starts_with_http_request(const char *s) {
-    while (*s == '\r' || *s == '\n' || *s == ' ') s++;
-    static const char *methods[] = {
-        "GET ", "POST ", "CONNECT ", "HEAD ", "PUT ", "DELETE ", "OPTIONS ", "PATCH ", NULL
-    };
-    for (int i = 0; methods[i]; i++) {
-        if (strncasecmp(s, methods[i], strlen(methods[i])) == 0) return 1;
+static int is_http_token_char(unsigned char ch) {
+    if (isalnum(ch)) return 1;
+    switch (ch) {
+        case '!': case '#': case '$': case '%': case '&': case 0x27:
+        case '*': case '+': case '-': case '.': case '^': case '_':
+        case 0x60: case '|': case '~':
+            return 1;
+        default:
+            return 0;
     }
-    return 0;
+}
+
+/*
+ * HTTP permits extension methods (for example BMOVE), not just the common
+ * GET/POST list. Detect an HTTP/1.x request line by its token method and
+ * version so custom verbs are not mistaken for raw TLS/SSH payloads.
+ */
+static int starts_with_http_request(const char *s) {
+    if (!s) return 0;
+    while (*s == '\r' || *s == '\n' || *s == ' ') s++;
+
+    const char *p = s;
+    while (is_http_token_char((unsigned char)*p)) p++;
+    if (p == s || *p != ' ') return 0;
+
+    while (*p == ' ') p++;
+    const char *target = p;
+    while (*p && *p != ' ' && *p != '\r' && *p != '\n') p++;
+    if (p == target || *p != ' ') return 0;
+
+    while (*p == ' ') p++;
+    size_t protocol_len = 8U;
+    int http10 = strncasecmp(p, "HTTP/1.0", 8) == 0;
+    int http11 = strncasecmp(p, "HTTP/1.1", 8) == 0;
+    int protocol_macro = strncasecmp(p, "[protocol]", 10) == 0;
+    if (protocol_macro) {
+        protocol_len = 10U;
+    } else if (!http10 && !http11) {
+        return 0;
+    }
+
+    /*
+     * This check runs before payload macros are expanded, so accept [crlf]
+     * and literal escaped line endings after HTTP/1.x or [protocol].
+     */
+    unsigned char delimiter = (unsigned char)p[protocol_len];
+    return delimiter == '\0' || delimiter == '\r' || delimiter == '\n' ||
+           delimiter == ' ' || delimiter == '[' || delimiter == 0x5c;
 }
 
 static int starts_with_connect_request(const char *s) {
     while (*s == '\r' || *s == '\n' || *s == ' ') s++;
     return strncasecmp(s, "CONNECT ", 8) == 0;
+}
+
+static int starts_with_head_request(const char *s) {
+    while (*s == '\r' || *s == '\n' || *s == ' ') s++;
+    return strncasecmp(s, "HEAD ", 5) == 0;
 }
 
 /* ============================================================
@@ -3020,7 +3068,8 @@ static int consume_one_http_response(upstream_ctx_t *u,int allow_non_tunnel) {
         /* Only accept syntactically valid HTTP/1.0 and HTTP/1.1 status lines. */
         if (strncmp(status, "HTTP/1.", 7) != 0 ||
             (status[7] != '0' && status[7] != '1') || status[8] != ' ') return -1;
-        if(strcmp(u->last_status,status)){snprintf(u->last_status, sizeof(u->last_status), "%.127s", status);log_yellow("%s",status);}
+        if (strcmp(u->last_status, status) != 0)
+            snprintf(u->last_status, sizeof(u->last_status), "%.127s", status);
         char *sp = status + 8;
         if (!isdigit((unsigned char)sp[1]) || !isdigit((unsigned char)sp[2]) ||
             !isdigit((unsigned char)sp[3]) || (sp[4] != '\0' && sp[4] != ' ')) return -1;
@@ -3038,6 +3087,16 @@ static int consume_one_http_response(upstream_ctx_t *u,int allow_non_tunnel) {
         }
         if(has_te&&has_cl)return -1;
         if(code==101){if(!upgrade||!connection_upgrade)return -1;u->tunnel_established=1;return 0;}
+        /*
+         * A response to HEAD has no message body. Content-Length or
+         * Transfer-Encoding may describe the corresponding GET response,
+         * but no body bytes follow this header block. Consume only the
+         * response header and leave any following response bytes untouched.
+         */
+        if (u->expect_head_response && code >= 200) {
+            u->expect_head_response = 0;
+            return 0;
+        }
         if((code>=100&&code<200)||code==204||code==304)return 0;
 
         /* Legacy payloads may use a non-CONNECT 200 as the tunnel marker.
@@ -3102,7 +3161,9 @@ static ssize_t ssh_recv_cb_impl(libssh2_socket_t sock, void *buffer, size_t leng
         observe_handshake_rx(u, buffer, take);
         u->pre_off += take;
         if (u->pre_off == u->pre_len) { u->pre_off = 0; u->pre_len = 0; }
-        u->last_activity_ms = now_ms();
+        long long received_at = now_ms();
+        u->last_activity_ms = received_at;
+        u->last_peer_rx_ms = received_at;
         u->rx_seq++;
         return (ssize_t)take;
     }
@@ -3120,7 +3181,9 @@ static ssize_t ssh_recv_cb_impl(libssh2_socket_t sock, void *buffer, size_t leng
                 g_perf_stats.tls_rx_bytes += (uint64_t)r;
                 g_perf_stats.ssh_rx_bytes += (uint64_t)r;
             }
-            u->last_activity_ms = now_ms();
+            long long received_at = now_ms();
+        u->last_activity_ms = received_at;
+        u->last_peer_rx_ms = received_at;
             u->rx_seq++;
             return r;
         }
@@ -3156,7 +3219,9 @@ static ssize_t ssh_recv_cb_impl(libssh2_socket_t sock, void *buffer, size_t leng
     if (r > 0) {
         observe_handshake_rx(u, buffer, (size_t)r);
         if (g_log_perf) g_perf_stats.ssh_rx_bytes += (uint64_t)r;
-        u->last_activity_ms = now_ms();
+        long long received_at = now_ms();
+        u->last_activity_ms = received_at;
+        u->last_peer_rx_ms = received_at;
         u->rx_seq++;
         return r;
     }
@@ -3523,6 +3588,7 @@ static int tcp_connect_addrinfo_list(const struct addrinfo *res, int family,
 static int tcp_connect_host_excluding(const char *host, const char *port,
                                       const char *const *excluded_addresses,
                                       size_t excluded_count,
+                                      long long overall_deadline_ms,
                                       char *connected_address_out,
                                       size_t connected_address_out_size) {
     const int families[] = {AF_INET, AF_INET6};
@@ -3534,6 +3600,10 @@ static int tcp_connect_host_excluding(const char *host, const char *port,
         connected_address_out[0] = '\0';
 
     for (size_t family_index = 0; family_index < 2 && !stop_requested(); family_index++) {
+        if (overall_deadline_ms > 0 && now_ms() >= overall_deadline_ms) {
+            last_error = ETIMEDOUT;
+            break;
+        }
         int family = families[family_index];
         struct addrinfo hints = {0}, *res = NULL;
         hints.ai_family = family;
@@ -3552,11 +3622,22 @@ static int tcp_connect_host_excluding(const char *host, const char *port,
             continue;
         }
 
+        if (overall_deadline_ms > 0 && now_ms() >= overall_deadline_ms) {
+            freeaddrinfo(res);
+            last_error = ETIMEDOUT;
+            break;
+        }
+
         char family_connected_address[INET6_ADDRSTRLEN + 24] = {0};
         int family_error = 0;
         long long connect_started = now_ms();
+        long long family_deadline_ms =
+            connect_started + TCP_CONNECT_FAMILY_TIMEOUT_MS;
+        if (overall_deadline_ms > 0 &&
+            overall_deadline_ms < family_deadline_ms)
+            family_deadline_ms = overall_deadline_ms;
         int fd = tcp_connect_addrinfo_list(
-            res, family, connect_started + TCP_CONNECT_FAMILY_TIMEOUT_MS,
+            res, family, family_deadline_ms,
             excluded_addresses, excluded_count,
             family_connected_address, sizeof(family_connected_address), &family_error);
         long long connect_elapsed = now_ms() - connect_started;
@@ -3578,13 +3659,17 @@ static int tcp_connect_host_excluding(const char *host, const char *port,
     }
 
     errno = last_error;
-    log_red("Upstream TCP connection failed to %s:%s after %lld ms; final error: %s (%d)",
-            host, port, now_ms() - total_started, strerror(last_error), last_error);
+    char failure_detail[512];
+    snprintf(failure_detail, sizeof(failure_detail),
+             "Upstream TCP connection failed to %s:%s after %lld ms; final error: %s (%d)",
+             host, port, now_ms() - total_started,
+             strerror(last_error), last_error);
+    write_marker(NEED_RESTART_FILE, failure_detail);
     return -1;
 }
 
 static int tcp_connect_host(const char *host, const char *port) {
-    return tcp_connect_host_excluding(host, port, NULL, 0, NULL, 0);
+    return tcp_connect_host_excluding(host, port, NULL, 0, 0, NULL, 0);
 }
 
 /* ============================================================
@@ -4886,10 +4971,7 @@ static int settle_terminal_channel_read(client_conn_t *c,
         return 1;
     }
     if (u && u->hup_seen) {
-        if (!c->upstream_read_stalled) {
-            log_yellow("S2C drain forced: channel EOF=%d libssh2 queued=%lu bytes",
-                       channel_eof, read_avail);
-        }
+        /* Per-channel drain failures are summarized once by upstream_drain_status(). */
         c->upstream_read_stalled = 1;
         return -1;
     }
@@ -4899,7 +4981,9 @@ static int settle_terminal_channel_read(client_conn_t *c,
 static long long keepalive_reply_timeout_ms(const upstream_ctx_t *u) {
     int interval = u ? u->keepalive_interval_sec : 0;
     long long timeout_ms = (long long)interval * 3000LL;
-    if (timeout_ms < 30000LL) timeout_ms = 30000LL;
+    /* Three-second probes need a shorter floor than the legacy 30 seconds.
+     * Keep a 12-second minimum to tolerate ordinary jitter and packet loss. */
+    if (timeout_ms < 12000LL) timeout_ms = 12000LL;
     return timeout_ms;
 }
 
@@ -6390,6 +6474,15 @@ static int core_worker_run(int argc, char **argv) {
     }
     if (!raw_payload) raw_payload = strdup("");
 
+    /*
+     * HTTP ALPN is only appropriate when the TLS stream begins with an HTTP
+     * request. A no-payload profile carries the SSH identification directly
+     * inside TLS, so advertising http/1.1 can make strict TLS frontends reject
+     * the handshake with a protocol/no_application_protocol alert.
+     */
+    int payload_starts_http_request =
+        raw_payload && starts_with_http_request(raw_payload);
+
     int is_tls = (strcasecmp(cfg.transport, "TLS") == 0);
     const char *dial_host = cfg.host;
     const char *dial_port = cfg.host_port;
@@ -6416,12 +6509,15 @@ static int core_worker_run(int argc, char **argv) {
         }
     }
 
+    long long tls_connect_started_ms = is_tls ? now_ms() : 0;
+    long long tls_connect_deadline_ms = is_tls
+        ? tls_connect_started_ms + TLS_CONNECT_TOTAL_TIMEOUT_MS : 0;
+
     char upstream_address[INET6_ADDRSTRLEN + 24] = {0};
     int upstream_fd = tcp_connect_host_excluding(
-        dial_host, dial_port, NULL, 0, upstream_address, sizeof(upstream_address));
+        dial_host, dial_port, NULL, 0, tls_connect_deadline_ms,
+        upstream_address, sizeof(upstream_address));
     if (upstream_fd < 0) {
-        log_red("Upstream TCP connection failed to %s:%s", dial_host, dial_port);
-        write_marker(NEED_RESTART_FILE, "TCP connect failed");
         free(raw_payload);
         return 1;
     }
@@ -6438,6 +6534,7 @@ static int core_worker_run(int argc, char **argv) {
         .fd = upstream_fd, .log_path = g_log_path,
         .log_worker_id = g_worker_id, .log_worker_count = g_worker_count,
         .last_activity_ms = now_ms(),
+        .last_peer_rx_ms = now_ms(),
         .allow_http_200_tunnel = cfg.allow_http_200_tunnel
     };
     SSL_CTX *ssl_ctx = NULL;
@@ -6480,7 +6577,9 @@ static int core_worker_run(int argc, char **argv) {
             SSL_CTX_set_msg_callback_arg(ssl_ctx, &uctx);
             log_blue("TLS message tracing enabled (TLS_DIAG=1)");
         }
-        if (SSL_CTX_set_alpn_protos(ssl_ctx, alpn_http11, sizeof(alpn_http11)) != 0) {
+        if (payload_starts_http_request &&
+            SSL_CTX_set_alpn_protos(ssl_ctx, alpn_http11,
+                                    sizeof(alpn_http11)) != 0) {
             log_red("[TLS] failed to configure ALPN http/1.1");
             write_marker(NEED_RESTART_FILE, "TLS ALPN setup failed");
             goto fail_cleanup;
@@ -6504,6 +6603,17 @@ static int core_worker_run(int argc, char **argv) {
         size_t tls_attempt = 0;
 
         for (;;) {
+            long long tls_remaining_ms = tls_connect_deadline_ms - now_ms();
+            if (tls_remaining_ms <= 0) {
+                log_red("[TLS] upstream TLS deadline expired after %zu address attempt(s) in %lld ms",
+                        tls_attempt, now_ms() - tls_connect_started_ms);
+                write_marker(NEED_RESTART_FILE, "TLS connection deadline expired");
+                goto fail_cleanup;
+            }
+            int tls_attempt_timeout_ms =
+                tls_remaining_ms < TLS_HANDSHAKE_ATTEMPT_TIMEOUT_MS
+                    ? (int)tls_remaining_ms : TLS_HANDSHAKE_ATTEMPT_TIMEOUT_MS;
+
             tls_engine_t *engine = tls_engine_create(262144U);
             if (!engine) {
                 log_red("TLS Engine allocation failed: %s", strerror(errno));
@@ -6513,7 +6623,7 @@ static int core_worker_run(int argc, char **argv) {
             tls_engine_diag_enable(engine, g_log_perf);
             int tls_socket_fd = upstream_fd;
             if (tls_engine_start(engine, ssl_ctx, tls_socket_fd, sni,
-                                 cfg.verify_tls, HANDSHAKE_TIMEOUT_MS) != 0) {
+                                 cfg.verify_tls, tls_attempt_timeout_ms) != 0) {
                 int err = errno ? errno : EIO;
                 tls_engine_destroy(engine);
                 log_red("TLS Engine thread start failed: %s", strerror(err));
@@ -6528,14 +6638,38 @@ static int core_worker_run(int argc, char **argv) {
             if (tls_engine_wait_ready(engine) == 0) break;
             int retryable = tls_engine_start_retryable(engine);
             int handshake_error = errno ? errno : EIO;
-            log_red("[TLS] TLS Engine handshake failed error=%s retryable=%d address=%s",
-                    strerror(handshake_error), retryable, upstream_address);
+            char handshake_detail[256] = {0};
+            (void)tls_engine_copy_start_error_detail(
+                engine, handshake_detail, sizeof(handshake_detail));
             (void)tls_engine_join(engine);
             tls_engine_destroy(engine);
             uctx.tls = NULL;
             upstream_watch_fd = -1;
-            if (!retryable || tls_attempt + 1 >= TLS_CONNECT_MAX_ADDR_ATTEMPTS) {
-                write_marker(NEED_RESTART_FILE, "TLS handshake failed");
+            if (!retryable ||
+                tls_attempt + 1 >= TLS_CONNECT_MAX_ADDR_ATTEMPTS ||
+                now_ms() >= tls_connect_deadline_ms) {
+                if (handshake_detail[0]) {
+                    log_red("[TLS] upstream TLS failed after %zu address attempt(s) in %lld ms: %s (%s)",
+                            tls_attempt + 1,
+                            now_ms() - tls_connect_started_ms,
+                            strerror(handshake_error), handshake_detail);
+                } else {
+                    log_red("[TLS] upstream TLS failed after %zu address attempt(s) in %lld ms: %s",
+                            tls_attempt + 1,
+                            now_ms() - tls_connect_started_ms,
+                            strerror(handshake_error));
+                }
+                int certificate_verification_failed =
+                    strstr(handshake_detail,
+                           "Certificate verification failed:") != NULL;
+                if (certificate_verification_failed) {
+                    log_yellow("[TLS] Certificate validation failed. Check the router date/time, CA certificates, and SNI hostname.");
+                    log_yellow("[TLS] Enabling 'Allow Insecure' bypasses certificate identity checks; do not leave it enabled unnecessarily.");
+                }
+                write_marker(NEED_RESTART_FILE,
+                             certificate_verification_failed
+                                 ? "TLS certificate verification failed"
+                                 : "TLS handshake failed");
                 goto fail_cleanup;
             }
             snprintf(failed_tls_addresses[excluded_tls_count],
@@ -6549,7 +6683,7 @@ static int core_worker_run(int argc, char **argv) {
                        failed_tls_addresses[excluded_tls_count - 1]);
             upstream_fd = tcp_connect_host_excluding(
                 dial_host, dial_port, excluded_tls_addresses, excluded_tls_count,
-                upstream_address, sizeof(upstream_address));
+                tls_connect_deadline_ms, upstream_address, sizeof(upstream_address));
             if (upstream_fd < 0) {
                 log_red("[TLS] no alternate upstream address available after TLS failure");
                 write_marker(NEED_RESTART_FILE, "TLS handshake failed; no alternate address");
@@ -6572,8 +6706,6 @@ static int core_worker_run(int argc, char **argv) {
                  tls_version, tls_cipher, upstream_address, tls_attempt + 1);
     }
 
-    int payload_starts_http_request =
-        raw_payload && starts_with_http_request(raw_payload);
     int has_embedded_banner = 0;
     char *translated = translate_payload(raw_payload, &cfg, is_tls, &has_embedded_banner);
     free(raw_payload);
@@ -6603,6 +6735,8 @@ static int core_worker_run(int argc, char **argv) {
         log_blue("[HTTP-UPGRADE-DIAG] request_bytes=%zu first_bytes_hex=%s",
                  request_len, request_hex);
     }
+
+    uctx.expect_head_response = starts_with_head_request(translated);
 
     char *split_ds = strstr(translated, "[delay_split]");
     char *split_s = strstr(translated, "[split]");
@@ -6640,7 +6774,8 @@ static int core_worker_run(int argc, char **argv) {
                     }
                 }
             } while (split_rc == 0 && !uctx.tunnel_established &&
-                     uctx.last_http_code >= 100 && uctx.last_http_code < 200);
+                     uctx.last_http_code >= 100 && uctx.last_http_code < 200 &&
+                     uctx.last_http_code != 100);
             if (split_rc < 0) {
                 log_red("Failed to receive the split HTTP response"); write_marker(NEED_RESTART_FILE, "split wait"); free(translated); goto fail_cleanup;
             }
@@ -6696,8 +6831,6 @@ static int core_worker_run(int argc, char **argv) {
             }
             if (response_rc < 0 || upstream_http_response_rejected(&uctx)) {
                 if (upstream_http_response_rejected(&uctx)) {
-                    log_red("HTTP/Proxy Rejected (%d): %s",
-                            uctx.last_http_code, uctx.last_status);
                     write_marker(NEED_RESTART_FILE,
                                  uctx.last_status[0] ? uctx.last_status :
                                  "HTTP payload rejected before SSH handshake");
@@ -6802,7 +6935,6 @@ static int core_worker_run(int argc, char **argv) {
                            prefix_hex[0] ? prefix_hex : "none");
             libssh2_session_last_error(session, &emsg, NULL, 0);
             if (upstream_http_response_rejected(&uctx)) {
-                log_red("HTTP/Proxy Rejected (%d): %s", uctx.last_http_code, uctx.last_status);
                 write_marker(NEED_RESTART_FILE, uctx.last_status[0] ? uctx.last_status : "http rejected");
             } else {
                 log_red("SSH Handshake/KEX Failed: %s", emsg ? emsg : "timeout/error");
@@ -7471,8 +7603,10 @@ static int core_worker_run(int argc, char **argv) {
             }
         }
 
+        /* Probe based on peer RX, never local TX/enqueue activity. A busy
+         * uploader must not keep a dead upstream looking alive. */
         int keepalive_due =
-            (now_msec - uctx.last_activity_ms) >=
+            (now_msec - uctx.last_peer_rx_ms) >=
             (long long)cfg.keepalive_sec * 1000LL;
         if (!uctx.hup_seen && !uctx.keepalive_waiting_reply &&
             keepalive_can_start(&uctx, g_pending_op) &&
