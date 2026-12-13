@@ -6659,13 +6659,19 @@ static int core_worker_run(int argc, char **argv) {
                             now_ms() - tls_connect_started_ms,
                             strerror(handshake_error));
                 }
-                if (strstr(handshake_detail,
-                           "Certificate verification failed:") != NULL) {
+                int certificate_verification_failed =
+                    strstr(handshake_detail,
+                           "Certificate verification failed:") != NULL;
+                if (certificate_verification_failed) {
                     log_yellow("[TLS] Certificate validation failed. Check the router date/time, CA certificates, and SNI hostname.");
-                    log_yellow("[TLS] Diagnostic retry: enable 'Allow Insecure' in Passwall-SSH settings, then restart the service.");
-                    log_yellow("[TLS] Allow Insecure bypasses certificate identity checks; use only to confirm the cause.");
+                    log_yellow("[TLS] Automatic restart is disabled for this error; the watchdog will stop the service.");
+                    log_yellow("[TLS] Enable 'Allow Insecure' only for diagnosis, then manually restart the service.");
+                    log_yellow("[TLS] Allow Insecure bypasses certificate identity checks; do not leave it enabled unnecessarily.");
                 }
-                write_marker(NEED_RESTART_FILE, "TLS handshake failed");
+                write_marker(NEED_RESTART_FILE,
+                             certificate_verification_failed
+                                 ? "TLS certificate verification failed"
+                                 : "TLS handshake failed");
                 goto fail_cleanup;
             }
             snprintf(failed_tls_addresses[excluded_tls_count],
