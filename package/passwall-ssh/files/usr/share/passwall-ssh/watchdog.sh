@@ -41,7 +41,7 @@ log() {
 }
 
 trigger_stop() {
-    log "Service stopped by Watchdog."
+    [ "$1" = "quiet" ] || log "Service stopped by Watchdog."
     rm -f "$RETRY_FILE"
     /etc/init.d/passwall-ssh stop &
     exit 0
@@ -118,9 +118,8 @@ handle_startup_events() {
         local DETAIL
         DETAIL="$(head -n 1 "$NEED_RESTART_FILE" 2>/dev/null)"
         if [ "$DETAIL" = "TLS certificate verification failed" ]; then
-            echo "<font color=\"#FFA500\">[$(date '+%Y-%m-%d %H:%M:%S')] [FAILED] TLS certificate verification failed; automatic restart suppressed.</font>" >> "$LOG"
             rm -f "$NEED_RESTART_FILE"
-            trigger_stop
+            trigger_stop quiet
         fi
         [ -n "$DETAIL" ] && echo "<font color=\"#FFFF00\">[$(date '+%Y-%m-%d %H:%M:%S')] [FAILURE] $DETAIL</font>" >> "$LOG"
         rm -f "$NEED_RESTART_FILE"
