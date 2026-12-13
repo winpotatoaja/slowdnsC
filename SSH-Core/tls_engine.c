@@ -3,6 +3,7 @@
 #include "spsc_rb.h"
 
 #include <openssl/err.h>
+#include <openssl/x509_vfy.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -270,8 +271,30 @@ static int tls_handshake(tls_engine_t *engine, SSL **ssl_out,
         else {
             int mapped = ssl_error_to_errno(error, saved_errno);
             if (error == SSL_ERROR_SSL) {
+                long verify_result = engine->verify_peer
+                    ? SSL_get_verify_result(ssl) : X509_V_OK;
                 unsigned long code = ERR_peek_last_error();
-                if (code != 0UL) {
+                int verify_error = engine->verify_peer &&
+                                   verify_result != X509_V_OK;
+#ifdef SSL_R_CERTIFICATE_VERIFY_FAILED
+                if (engine->verify_peer && code != 0UL &&
+                    ERR_GET_LIB(code) == ERR_LIB_SSL &&
+                    ERR_GET_REASON(code) == SSL_R_CERTIFICATE_VERIFY_FAILED)
+                    verify_error = 1;
+#endif
+                if (verify_error) {
+                    const char *verify_reason =
+                        verify_result != X509_V_OK
+                            ? X509_verify_cert_error_string(verify_result)
+                            : NULL;
+                    if (!verify_reason || !verify_reason[0])
+                        verify_reason =
+                            "OpenSSL rejected the peer certificate";
+                    snprintf(engine->startup_error_detail,
+                             sizeof(engine->startup_error_detail),
+                             "Certificate verification failed: %s (verify_code=%ld)",
+                             verify_reason, verify_result);
+                } else if (code != 0UL) {
                     char openssl_detail[192];
                     ERR_error_string_n(code, openssl_detail,
                                        sizeof(openssl_detail));
