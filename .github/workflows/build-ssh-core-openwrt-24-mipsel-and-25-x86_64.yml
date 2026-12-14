@@ -60,6 +60,7 @@ jobs:
           set -euo pipefail
           for source in \
             SSH-Core/ssh-core.c SSH-Core/udpgw_bridge.c SSH-Core/client_capacity.h \
+            SSH-Core/tests/test-udpgw-peer-validation.c \
             SSH-Core/chacha_runtime_config.h SSH-Core/client_event_token.h \
             SSH-Core/client_lifetime.c SSH-Core/client_lifetime.h \
             SSH-Core/io_worker_completion_tracker.c \
@@ -88,7 +89,11 @@ jobs:
           sh -n SSH-Core/tools/prepare-libssh2.sh
           python3 -m py_compile SSH-Core/tools/libssh2/patches/*.py
           python3 SSH-Core/tests/check-core-regressions.py
-          echo "PASS: SSH-Core source, package version $CORE_PACKAGE_VERSION and patch scripts."
+          gcc -std=gnu11 -O2 -Wall -Wextra -pthread \
+            SSH-Core/tests/test-udpgw-peer-validation.c \
+            -o "$RUNNER_TEMP/test-udpgw-peer-validation"
+          "$RUNNER_TEMP/test-udpgw-peer-validation"
+          echo "PASS: SSH-Core source, package version $CORE_PACKAGE_VERSION, regression guards and UDP peer test."
 
       - name: Install host build dependencies
         shell: bash
