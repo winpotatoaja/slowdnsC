@@ -5,6 +5,7 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 core = (ROOT / "ssh-core.c").read_text()
+capacity = (ROOT / "client_capacity.h").read_text()
 udpgw = (ROOT / "udpgw_bridge.c").read_text()
 production_tests = (ROOT / "tests/run-production-daemon-tests.py").read_text()
 tls = (ROOT / "tls_engine.c").read_text()
@@ -522,4 +523,53 @@ require("__ATOMIC_SEQ_CST" in rx_wait_helper and
 require(len(re.findall(r"^def wait_for_log_count\(", production_tests, re.MULTILINE)) == 1,
         "production daemon test harness contains duplicate wait_for_log_count definitions")
 
-print("PASS: twenty-eight SSH-Core regression guard groups")
+
+# 29. NOFILE admission reserves for the worst-case UDP ASSOCIATE descriptor
+# footprint (duplicated control FD + UDP socket) in addition to process FDs.
+require("#define SSH_CORE_CLIENT_FD_COST 2U" in capacity and
+        "available /= SSH_CORE_CLIENT_FD_COST;" in capacity and
+        "DEFAULT_MAX_CLIENTS_FALLBACK *" in core and
+        "SSH_CORE_CLIENT_FD_COST" in core,
+        "client capacity still budgets only one descriptor per SOCKS slot")
+
+# 30. A failed gateway frame write restores the prior flow slot. Inbound
+# replies and association cleanup share g_write_lock so they cannot observe
+# the tentative mapping while a send is in flight or being rolled back.
+flow_allocator = section(udpgw, "static int get_flow_id(",
+                         "static int dispatch_datagram(")
+udp_send = section(udpgw, "static int dispatch_datagram(",
+                   "static int read_gateway_frame(")
+gateway_reader = section(udpgw, "static void *gateway_reader_main",
+                         "/* Caller holds g_write_lock. */")
+assoc_cleanup = section(udpgw, "static void remove_association(",
+                        "static void *association_worker_main")
+require("*previous_out = g_flows[i];" in flow_allocator and
+        flow_allocator.find("*previous_out = g_flows[i];") <
+        flow_allocator.find("g_flows[i].used = 1;") and
+        "size_t *slot_out, bridge_flow_t *previous_out" in flow_allocator and
+        "if (rc < 0 && flow_updated)" in udp_send and
+        "g_flows[flow_slot] = previous_flow;" in udp_send and
+        gateway_reader.find("pthread_mutex_lock(&g_write_lock);") <
+        gateway_reader.find("dispatch_gateway_frame(frame, length);") and
+        assoc_cleanup.find("pthread_mutex_lock(&g_write_lock);") <
+        assoc_cleanup.find("pthread_mutex_lock(&g_lock);"),
+        "UDPGW failed-send rollback is not serialized against replies and association teardown")
+
+# 31. The UDP ASSOCIATE reply must use a UDP socket bound to the concrete
+# local address of the accepted control connection, supporting IPv4 and IPv6.
+udp_socket = section(udpgw, "static int create_udp_socket(",
+                     "static void remove_association(")
+assoc_worker = section(udpgw, "static void *association_worker_main",
+                       "int udpgw_bridge_init(")
+require("getsockname(control_fd" in udp_socket and
+        "socket(local.ss_family, SOCK_DGRAM, 0)" in udp_socket and
+        "bind(fd, (struct sockaddr *)&local, local_len)" in udp_socket and
+        "INADDR_ANY" in udp_socket and
+        "IN6_IS_ADDR_UNSPECIFIED" in udp_socket and
+        "reply[3] = 1;" in assoc_worker and
+        "reply[3] = 4;" in assoc_worker and
+        "reply_len = 22U;" in assoc_worker and
+        "127, 0, 0, 1" not in assoc_worker,
+        "remote UDP ASSOCIATE can still be given an unreachable loopback relay address")
+
+print("PASS: thirty-one SSH-Core regression guard groups")
