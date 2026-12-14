@@ -247,9 +247,13 @@ static inline int spsc_rb_commit_read(spsc_rb_t *q,
         return -1;
     }
 
+    /*
+     * Sequential consistency also pairs with TLS Engine's RX-space waiter
+     * handshake, which must not lose the consumer's space-available wakeup.
+     */
     __atomic_store_n(&q->head.value,
                      head + (uint32_t)length,
-                     __ATOMIC_RELEASE);
+                     __ATOMIC_SEQ_CST);
     return 0;
 }
 
