@@ -46,6 +46,7 @@ typedef struct {
     unsigned char address[16];
     uint16_t port;
     bridge_assoc_t *assoc;
+    int needs_rebind;
     struct sockaddr_storage client_addr;
     socklen_t client_addr_len;
     uint64_t last_used_ms;
@@ -386,7 +387,7 @@ static int get_flow_id(bridge_assoc_t *assoc,
     }
     if (existing != GW_MAX_FLOWS) {
         i = existing;
-        *rebind = 0;
+        *rebind = g_flows[i].needs_rebind;
     } else {
         i = free_slot != GW_MAX_FLOWS ? free_slot : lru_slot;
         *rebind = g_flows[i].used;
@@ -506,15 +507,21 @@ static int dispatch_datagram(bridge_assoc_t *assoc,
 
     {
         int rc = send_gateway_frame_locked(frame, frame_len);
-        if (rc < 0 && flow_updated) {
-            /*
-             * The reader takes g_write_lock before dispatching replies, and
-             * association cleanup uses the same lock. Restore the exact old
-             * slot before a late reply or teardown can observe the tentative
-             * mapping.
-             */
+        if (flow_updated) {
             pthread_mutex_lock(&g_lock);
-            g_flows[flow_slot] = previous_flow;
+            if (rc < 0) {
+                /*
+                 * The reader takes g_write_lock before dispatching replies,
+                 * and association cleanup uses the same lock. Restore the
+                 * exact previous slot before a late reply or teardown can
+                 * observe this tentative mapping.
+                 */
+                g_flows[flow_slot] = previous_flow;
+            } else if (g_flows[flow_slot].used &&
+                       g_flows[flow_slot].conid == id) {
+                /* Clear only after the complete frame reached the gateway. */
+                g_flows[flow_slot].needs_rebind = 0;
+            }
             pthread_mutex_unlock(&g_lock);
         }
         pthread_mutex_unlock(&g_write_lock);
@@ -657,6 +664,17 @@ static int start_gateway_locked(void)
     g_gateway_fd = fd;
     g_gateway_generation++;
     if (g_gateway_generation == 0) g_gateway_generation++;
+    /*
+     * A new SOCKS UDP gateway connection has a fresh remote flow table.
+     * Preserve local conids but force their next datagrams to REBIND so flows
+     * survive a gateway reconnect instead of silently targeting stale IDs.
+     */
+    {
+        size_t i;
+        for (i = 0; i < GW_MAX_FLOWS; i++)
+            if (g_flows[i].used)
+                g_flows[i].needs_rebind = 1;
+    }
     args->fd = fd;
     args->generation = g_gateway_generation;
     g_reader_count++;
