@@ -6,6 +6,7 @@ import re
 ROOT = Path(__file__).resolve().parents[1]
 core = (ROOT / "ssh-core.c").read_text()
 udpgw = (ROOT / "udpgw_bridge.c").read_text()
+production_tests = (ROOT / "tests/run-production-daemon-tests.py").read_text()
 tls = (ROOT / "tls_engine.c").read_text()
 tls_header = (ROOT / "tls_engine.h").read_text()
 patch15 = (ROOT / "tools/libssh2/patches/15-channel-window-control.py").read_text()
@@ -509,4 +510,10 @@ require("__ATOMIC_SEQ_CST" in rx_wait_helper and
         rx_consumer.find("__atomic_exchange_n(&engine->rx_space_waiting, 0"),
         "TLS RX-space notification can still lose the consumer's wakeup")
 
-print("PASS: twenty-seven SSH-Core regression guard groups")
+
+# 28. The production daemon test harness must define its log-count waiter
+# only once; duplicate definitions silently shadow the first implementation.
+require(len(re.findall(r"^def wait_for_log_count\\(", production_tests, re.MULTILINE)) == 1,
+        "production daemon test harness contains duplicate wait_for_log_count definitions")
+
+print("PASS: twenty-eight SSH-Core regression guard groups")
