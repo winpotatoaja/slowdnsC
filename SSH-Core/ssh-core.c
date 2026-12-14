@@ -6557,7 +6557,7 @@ static int core_worker_run(int argc, char **argv) {
             goto fail_cleanup;
         }
         SSL_CTX_set_mode(ssl_ctx, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
-/*
+        /*
          * Prefer ChaCha20 when this CPU lacks AES + GHASH acceleration.
          * Keep AES-GCM suites available as interoperability fallbacks.
          * OpenSSL has separate configuration APIs for TLS 1.3 and TLS 1.2.
