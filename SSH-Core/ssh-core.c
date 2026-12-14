@@ -6885,7 +6885,7 @@ static int core_worker_run(int argc, char **argv) {
     log_blue("Starting Key Exchange");
 
     const char *ssh_cipher_pref =
-        "chacha20-poly1305@openssh.com,aes128-gcm@openssh.com,aes128-ctr,aes256-ctr";
+        ssh_crypto_cipher_preferences();
     (void)libssh2_session_method_pref(
         session, LIBSSH2_METHOD_CRYPT_CS, ssh_cipher_pref);
     (void)libssh2_session_method_pref(
