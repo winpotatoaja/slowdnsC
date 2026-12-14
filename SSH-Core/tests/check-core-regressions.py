@@ -527,16 +527,26 @@ require(len(re.findall(r"^def wait_for_log_count\(", production_tests, re.MULTIL
 # 29. NOFILE admission is a weighted process-wide FD budget: an ordinary
 # accepted client owns one slot, while UDP ASSOCIATE reserves a second slot
 # for its UDP relay socket and transfers both slots to the bridge worker.
+assoc_start = section(udpgw, "int udpgw_bridge_start_association(",
+                    "void udpgw_bridge_stop(void)")
+assoc_worker_tail = section(udpgw, "done:\\n    free(buffer);",
+                            "return NULL;")
 require("SSH_CORE_CLIENT_FD_RESERVE" in capacity and
         "available = nofile_soft_limit > SSH_CORE_CLIENT_FD_RESERVE" in capacity and
         "int ssh_core_reserve_client_slot(int limit)" in core and
         "void ssh_core_release_client_slot(void)" in core and
-        "ssh_core_reserve_client_slot(client_slot_limit)" in udpgw and
-        "assoc->admission_slots = 2U;" in udpgw and
-        "while (slots-- > 0U)" in udpgw and
+        assoc_start.find("ssh_core_reserve_client_slot(client_slot_limit)") <
+        assoc_start.find("dup(control_fd)") and
+        "assoc->admission_slots = 2U;" in assoc_start and
+        "while (slots-- > 0U)" in assoc_worker_tail and
+        assoc_worker_tail.find("close(udp)") <
+        assoc_worker_tail.find("while (slots-- > 0U)") <
+        assoc_worker_tail.find("finish_association_worker();") and
+        "finish_association_worker();" in assoc_start and
+        "while (g_assoc_count > 0 || g_reader_count > 0)" in udpgw and
         "c->client_slot_reserved = 0;" in core and
         "udpgw_bridge_start_association(c->fd, cfg.max_clients)" in core,
-        "UDP ASSOCIATE sockets are not charged to the shared process FD budget")
+        "UDP ASSOCIATE sockets are not charged/released through the shared FD budget")
 
 # 30. A failed gateway frame write restores the prior flow slot. Inbound
 # replies and association cleanup share g_write_lock so they cannot observe
