@@ -103,7 +103,7 @@ static int ring_free(const spsc_rb_t *q)
 
 /*
  * RX-space wake-up handshake: this snapshot pairs with the sequentially
- * consistent head publication in spsc_rb_commit_read(). It must be called
+ * consistent head publication in spsc_rb_commit_read_seq_cst(). It must be called
  * only after rx_space_waiting has been published, so either this load sees
  * the consumer's new head or the consumer's matching flag exchange sees the
  * waiter. Using acquire on this independent atomic alone permits the classic
@@ -1345,7 +1345,7 @@ ssize_t tls_engine_recv(tls_engine_t *engine, void *data, size_t length)
         size_t amount = length - copied;
         if (amount > available) amount = available;
         memcpy((uint8_t *)data + copied, span, amount);
-        if (spsc_rb_commit_read(&engine->tls_to_ssh, ticket, amount) != 0)
+        if (spsc_rb_commit_read_seq_cst(&engine->tls_to_ssh, ticket, amount) != 0)
             return copied ? (ssize_t)copied : -1;
         copied += amount;
     }
