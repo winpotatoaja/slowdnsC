@@ -424,9 +424,9 @@ alloc_error = udp_dispatch.find("if (!frame)")
 flow_mutation = udp_dispatch.find("get_flow_id(assoc")
 require(size_error >= 0 and alloc_error > size_error and
         flow_mutation > alloc_error and
-        "if (frame_len > GW_MAX_FRAME) {\\n        pthread_mutex_unlock(&g_write_lock);" in udp_dispatch and
-        "if (!frame) {\\n        pthread_mutex_unlock(&g_write_lock);" in udp_dispatch and
-        "free(frame);\\n        pthread_mutex_unlock(&g_write_lock);" in udp_dispatch,
+        "if (frame_len > GW_MAX_FRAME) {\n        pthread_mutex_unlock(&g_write_lock);" in udp_dispatch and
+        "if (!frame) {\n        pthread_mutex_unlock(&g_write_lock);" in udp_dispatch and
+        "free(frame);\n        pthread_mutex_unlock(&g_write_lock);" in udp_dispatch,
         "UDPGW error paths leak the writer mutex or mutate the flow table before frame allocation")
 
 print("PASS: twenty-two SSH-Core regression guard groups")
