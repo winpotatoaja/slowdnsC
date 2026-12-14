@@ -529,8 +529,8 @@ require(len(re.findall(r"^def wait_for_log_count\(", production_tests, re.MULTIL
 # for its UDP relay socket and transfers both slots to the bridge worker.
 assoc_start = section(udpgw, "int udpgw_bridge_start_association(",
                     "void udpgw_bridge_stop(void)")
-assoc_worker_tail = section(udpgw, "done:\\n    free(buffer);",
-                            "return NULL;")
+assoc_worker_tail = section(udpgw, "static void *association_worker_main",
+                            "int udpgw_bridge_init(")
 require("SSH_CORE_CLIENT_FD_RESERVE" in capacity and
         "available = nofile_soft_limit > SSH_CORE_CLIENT_FD_RESERVE" in capacity and
         "int ssh_core_reserve_client_slot(int limit)" in core and
