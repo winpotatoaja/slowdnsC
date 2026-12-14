@@ -5,6 +5,7 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 core = (ROOT / "ssh-core.c").read_text()
+udpgw = (ROOT / "udpgw_bridge.c").read_text()
 tls = (ROOT / "tls_engine.c").read_text()
 tls_header = (ROOT / "tls_engine.h").read_text()
 patch15 = (ROOT / "tools/libssh2/patches/15-channel-window-control.py").read_text()
@@ -397,4 +398,35 @@ require("blocksize < (size_t)(aadlen + authenticationtag)" in patch18 and
         "guard AES-GCM packet lengths before unsigned subtraction" in patch18,
         "libssh2 AES-GCM packet-length security backport is missing")
 
-print("PASS: twenty SSH-Core regression guard groups")
+
+# 21. A client waiting in the daemon's local OPEN FIFO has an independent
+# queue timestamp and timeout; it must not depend on open_started_ms, which
+# deliberately starts only after libssh2 accepts a token.
+queue_timeout = section(
+    core,
+    "long long queued_elapsed = now_msec - c->open_queued_at_ms;",
+    "} else if (c->state == ST_SSH_OPENING && c->open_started_ms > 0)",
+)
+require("long long      open_queued_at_ms;" in core and
+        "c->open_queued_at_ms = now_ms();" in core and
+        "c->open_queued_at_ms = 0;" in core and
+        "queued_elapsed >= SSH_OPEN_SOFT_TO_MS" in queue_timeout and
+        "dequeue_open_client(c);" in queue_timeout and
+        "send_socks_err_and_close(epfd, c, 0x04);" in queue_timeout,
+        "local OPEN FIFO requests can still wait forever without an independent deadline")
+
+# 22. UDP datagram construction failures must release the gateway writer lock,
+# and frame allocation must happen before get_flow_id commits an LRU mapping.
+udp_dispatch = section(udpgw, "static int dispatch_datagram(",
+                       "static int read_gateway_frame(")
+size_error = udp_dispatch.find("if (frame_len > GW_MAX_FRAME)")
+alloc_error = udp_dispatch.find("if (!frame)")
+flow_mutation = udp_dispatch.find("get_flow_id(assoc")
+require(size_error >= 0 and alloc_error > size_error and
+        flow_mutation > alloc_error and
+        "if (frame_len > GW_MAX_FRAME) {\\n        pthread_mutex_unlock(&g_write_lock);" in udp_dispatch and
+        "if (!frame) {\\n        pthread_mutex_unlock(&g_write_lock);" in udp_dispatch and
+        "free(frame);\\n        pthread_mutex_unlock(&g_write_lock);" in udp_dispatch,
+        "UDPGW error paths leak the writer mutex or mutate the flow table before frame allocation")
+
+print("PASS: twenty-two SSH-Core regression guard groups")
