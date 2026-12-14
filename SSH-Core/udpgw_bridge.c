@@ -28,9 +28,14 @@
 #define GW_KEEPALIVE_MS 10000U
 
 typedef struct bridge_assoc bridge_assoc_t;
+
+/* Shared with ssh-core.c so UDP sockets participate in the process FD budget. */
+extern int ssh_core_reserve_client_slot(int limit);
+extern void ssh_core_release_client_slot(void);
 struct bridge_assoc {
     int control_fd;
     int udp_fd;
+    unsigned int admission_slots;
     bridge_assoc_t *next;
 };
 
@@ -901,7 +906,12 @@ done:
     remove_association(assoc);
     if (udp >= 0) close(udp);
     close(assoc->control_fd);
-    free(assoc);
+    {
+        unsigned int slots = assoc->admission_slots;
+        free(assoc);
+        while (slots-- > 0U)
+            ssh_core_release_client_slot();
+    }
     return NULL;
 }
 
@@ -938,13 +948,16 @@ int udpgw_bridge_init(const char *listen_host, unsigned int listen_port,
 
 /* Duplicate the accepted control socket; the SSH Owner then removes its copy
  * from epoll while this worker owns the UDP ASSOCIATE lifetime. */
-int udpgw_bridge_start_association(int control_fd)
+int udpgw_bridge_start_association(int control_fd, int client_slot_limit)
 {
     bridge_assoc_t *assoc;
     pthread_t thread;
     int duplicate_fd;
 
-    if (control_fd < 0) return -1;
+    if (control_fd < 0 || client_slot_limit < 1) {
+        errno = EINVAL;
+        return -1;
+    }
     duplicate_fd = dup(control_fd);
     if (duplicate_fd < 0) return -1;
     set_tcp_nodelay(duplicate_fd);
@@ -957,10 +970,24 @@ int udpgw_bridge_start_association(int control_fd)
     assoc->control_fd = duplicate_fd;
     assoc->udp_fd = -1;
 
+    /*
+     * The accepted TCP control connection already owns one admission slot.
+     * Reserve another for the UDP relay socket before exposing the worker.
+     * On success, ownership of both slots transfers to association_worker_main.
+     */
+    if (!ssh_core_reserve_client_slot(client_slot_limit)) {
+        close(duplicate_fd);
+        free(assoc);
+        errno = EMFILE;
+        return -1;
+    }
+    assoc->admission_slots = 2U;
+
     pthread_mutex_lock(&g_lock);
     if (!g_initialized || g_stopping || g_udpgw_port == 0 ||
         g_assoc_count >= GW_MAX_ASSOC) {
         pthread_mutex_unlock(&g_lock);
+        ssh_core_release_client_slot();
         close(duplicate_fd);
         free(assoc);
         errno = EBUSY;
@@ -975,6 +1002,9 @@ int udpgw_bridge_start_association(int control_fd)
         remove_association(assoc);
         close(duplicate_fd);
         free(assoc);
+        /* Only the additional UDP slot was reserved here; the caller retains
+         * the original accepted-control slot after this function fails. */
+        ssh_core_release_client_slot();
         return -1;
     }
     return 0;
