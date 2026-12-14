@@ -662,7 +662,10 @@ require("#define GW_MAX_PENDING_WRITES 256U" in udpgw and
         "GW_WRITE_TIMEOUT_MS 750U" in udpgw and
         "write_full_until(fd, frame, length, deadline_ms)" in udpgw and
         "start_joinable_worker(&g_writer_thread, gateway_writer_main, NULL)" in udpgw and
-        "pthread_join(g_writer_thread, NULL)" in udpgw,
-        "UDPGW gateway writes are not serialized through a bounded FIFO with shutdown ownership")
+        "pthread_join(g_writer_thread, NULL)" in udpgw and
+        "GW_RECONNECT_BACKOFF_MS 1000U" in udpgw and
+        "if (g_gateway_retry_after_ms > now)" in udpgw and
+        "g_gateway_retry_after_ms = now_ms() + GW_RECONNECT_BACKOFF_MS;" in udpgw,
+        "UDPGW gateway writes are not serialized through a bounded FIFO with shutdown ownership and reconnect backoff")
 
 print("PASS: thirty-six SSH-Core regression guard groups")
