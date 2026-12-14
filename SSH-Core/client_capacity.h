@@ -13,8 +13,6 @@
 #define SSH_CORE_DEFAULT_MAX_CLIENTS_FALLBACK 256U
 #define SSH_CORE_CLIENT_RAM_BUDGET_PERCENT 30U
 #define SSH_CORE_CLIENT_FD_RESERVE 32U
-/* A SOCKS slot may become UDP ASSOCIATE: one control FD plus one UDP FD. */
-#define SSH_CORE_CLIENT_FD_COST 2U
 #define SSH_CORE_C2S_RELAY_BUF_SIZE 32768U
 #define SSH_CORE_S2C_RELAY_BUF_SIZE 262144U
 #define SSH_CORE_CLIENT_BUFFER_BYTES \
@@ -22,10 +20,10 @@
      (uint64_t)SSH_CORE_S2C_RELAY_BUF_SIZE)
 
 /*
- * Return the maximum logical SOCKS slots allowed by soft NOFILE. A TCP
- * relay consumes one client FD, while UDP ASSOCIATE retains a duplicated
- * control FD plus its UDP socket. Budgeting two FDs per slot is conservative
- * and prevents a burst of UDP associations from hitting EMFILE early.
+ * The global admission counter is an FD budget: ordinary TCP clients reserve
+ * one slot, and UDP ASSOCIATE reserves an additional slot for its UDP socket.
+ * Keep the NOFILE ceiling one slot per accepted control socket here; the
+ * association path accounts for its second descriptor dynamically.
  */
 static inline uint32_t ssh_core_client_capacity_by_nofile(uint64_t nofile_soft_limit) {
     uint64_t available;
@@ -36,8 +34,7 @@ static inline uint32_t ssh_core_client_capacity_by_nofile(uint64_t nofile_soft_l
 
     available = nofile_soft_limit > SSH_CORE_CLIENT_FD_RESERVE
                     ? nofile_soft_limit - SSH_CORE_CLIENT_FD_RESERVE
-                    : 0U;
-    available /= SSH_CORE_CLIENT_FD_COST;
+                    : 1U;
     if (available > SSH_CORE_MAX_CLIENTS_HARD_LIMIT) {
         available = SSH_CORE_MAX_CLIENTS_HARD_LIMIT;
     }
