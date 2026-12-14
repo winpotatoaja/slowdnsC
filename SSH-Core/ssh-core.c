@@ -47,14 +47,17 @@
 #include "ssh_crypto_detect.h"
 
 #ifdef SSH_CORE_PARSER_TEST
-static int udpgw_bridge_start_association(int control_fd) {
+static int udpgw_bridge_start_association(int control_fd,
+                                          int client_slot_limit) {
     (void)control_fd;
+    (void)client_slot_limit;
     return -1;
 }
 #else
 extern int udpgw_bridge_init(const char *listen_host, unsigned int listen_port,
                              unsigned int udpgw_port);
-extern int udpgw_bridge_start_association(int control_fd);
+extern int udpgw_bridge_start_association(int control_fd,
+                                          int client_slot_limit);
 extern void udpgw_bridge_stop(void);
 #endif
 
@@ -292,6 +295,15 @@ static void release_client_slot(void) {
                                         0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
             return;
     }
+}
+
+/* UDPGW workers share the same process-wide FD admission budget as TCP clients. */
+int ssh_core_reserve_client_slot(int limit) {
+    return reserve_client_slot(limit);
+}
+
+void ssh_core_release_client_slot(void) {
+    release_client_slot();
 }
 static __thread const char *g_log_path = DEFAULT_LOG_PATH;
 /* Verbose per-channel flow-control diagnostics are opt-in. */
@@ -4526,11 +4538,16 @@ static void handle_client_io(int epfd, client_conn_t *c, uint32_t events) {
                 send_socks_err_and_close(epfd, c, 0x01);
                 return;
             }
-            if (udpgw_bridge_start_association(c->fd) < 0) {
+            if (udpgw_bridge_start_association(c->fd, cfg.max_clients) < 0) {
                 send_socks_err_and_close(epfd, c, 0x01);
                 return;
             }
-            /* The bridge owns a duplicate of the control socket. */
+            /*
+             * Transfer this control-FD admission slot to the UDPGW worker.
+             * The bridge has reserved one additional slot for its UDP socket
+             * and releases both slots when the association terminates.
+             */
+            c->client_slot_reserved = 0;
             remove_client(epfd, c);
             return;
         }
