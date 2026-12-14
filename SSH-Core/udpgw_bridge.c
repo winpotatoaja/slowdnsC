@@ -29,6 +29,7 @@
 #define GW_KEEPALIVE_MS 10000U
 #define GW_MAX_PENDING_WRITES 256U
 #define GW_WRITE_TIMEOUT_MS 750U
+#define GW_RECONNECT_BACKOFF_MS 1000U
 
 typedef struct bridge_assoc bridge_assoc_t;
 typedef struct bridge_write_job bridge_write_job_t;
@@ -98,6 +99,7 @@ static unsigned int g_write_queue_count;
 static pthread_t g_writer_thread;
 static int g_writer_started;
 static int g_writer_stopping;
+static uint64_t g_gateway_retry_after_ms;
 
 static int start_gateway(void);
 static void *gateway_writer_main(void *opaque);
@@ -360,6 +362,7 @@ static int send_gateway_frame_locked(const unsigned char *frame, size_t length)
         pthread_mutex_lock(&g_lock);
         if (g_gateway_fd == fd) {
             g_gateway_fd = -1;
+            g_gateway_retry_after_ms = now_ms() + GW_RECONNECT_BACKOFF_MS;
             (void)shutdown(fd, SHUT_RDWR);
         }
         pthread_mutex_unlock(&g_lock);
@@ -732,8 +735,11 @@ static void *gateway_reader_main(void *opaque)
 
     pthread_mutex_lock(&g_write_lock);
     pthread_mutex_lock(&g_lock);
-    if (g_gateway_fd == fd && g_gateway_generation == generation)
+    if (g_gateway_fd == fd && g_gateway_generation == generation) {
         g_gateway_fd = -1;
+        if (!g_stopping)
+            g_gateway_retry_after_ms = now_ms() + GW_RECONNECT_BACKOFF_MS;
+    }
     pthread_mutex_unlock(&g_lock);
     (void)shutdown(fd, SHUT_RDWR);
     close(fd);
@@ -755,16 +761,31 @@ static int start_gateway(void)
     pthread_mutex_lock(&g_lock);
     if (g_stopping || !g_initialized || g_udpgw_port == 0) {
         pthread_mutex_unlock(&g_lock);
+        errno = ESHUTDOWN;
         return -1;
     }
     if (g_gateway_fd >= 0) {
         pthread_mutex_unlock(&g_lock);
         return 0;
     }
+    uint64_t now = now_ms();
+    if (g_gateway_retry_after_ms > now) {
+        pthread_mutex_unlock(&g_lock);
+        errno = EAGAIN;
+        return -1;
+    }
     pthread_mutex_unlock(&g_lock);
 
     fd = open_gateway_socket();
-    if (fd < 0) return -1;
+    if (fd < 0) {
+        int saved_errno = errno;
+        pthread_mutex_lock(&g_lock);
+        if (!g_stopping)
+            g_gateway_retry_after_ms = now_ms() + GW_RECONNECT_BACKOFF_MS;
+        pthread_mutex_unlock(&g_lock);
+        errno = saved_errno;
+        return -1;
+    }
     args = (reader_args_t *)malloc(sizeof(*args));
     if (!args) { close(fd); return -1; }
 
@@ -777,6 +798,7 @@ static int start_gateway(void)
         return opened ? 0 : -1;
     }
     g_gateway_fd = fd;
+    g_gateway_retry_after_ms = 0U;
     g_gateway_generation++;
     if (g_gateway_generation == 0) g_gateway_generation++;
     /*
@@ -799,6 +821,8 @@ static int start_gateway(void)
     if (start_detached_worker(&thread, gateway_reader_main, args) != 0) {
         pthread_mutex_lock(&g_lock);
         if (g_gateway_fd == fd) g_gateway_fd = -1;
+        if (!g_stopping)
+            g_gateway_retry_after_ms = now_ms() + GW_RECONNECT_BACKOFF_MS;
         if (g_reader_count > 0) g_reader_count--;
         pthread_cond_broadcast(&g_cond);
         pthread_mutex_unlock(&g_lock);
@@ -1187,6 +1211,7 @@ int udpgw_bridge_init(const char *listen_host, unsigned int listen_port,
     g_initialized = 1;
     g_gateway_fd = -1;
     g_gateway_generation = 0;
+    g_gateway_retry_after_ms = 0U;
     g_next_conid = 1;
     g_last_keepalive_ms = 0;
     g_reader_count = 0;
@@ -1321,6 +1346,7 @@ void udpgw_bridge_stop(void)
         (void)shutdown(assoc->control_fd, SHUT_RDWR);
     gateway_fd = g_gateway_fd;
     g_gateway_fd = -1;
+    g_gateway_retry_after_ms = 0U;
     g_writer_stopping = 1;
     pthread_cond_broadcast(&g_cond);
     pthread_mutex_unlock(&g_lock);
