@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - experiment/hev-tun-tcp-x86_64
+      - fix/udpgw-mutex-open-queue-starvation
     paths:
       - 'SSH-Core/**'
       - '.github/workflows/build-ssh-core-openwrt-24-mipsel-and-25-x86_64.yml'
