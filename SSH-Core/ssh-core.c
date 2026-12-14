@@ -1973,6 +1973,7 @@ static int consume_http_method_macro(const char **cursor) {
     const char *end = strchr(p + prefix_len, ']');
     if (!end) return 0;
     const char *item = p + prefix_len;
+    if (item == end) return 0;
     while (item < end) {
         const char *separator = memchr(item, ';', (size_t)(end - item));
         const char *item_end = separator ? separator : end;
@@ -1982,6 +1983,7 @@ static int consume_http_method_macro(const char **cursor) {
         }
         if (!separator) break;
         item = separator + 1;
+        if (item == end) return 0;
     }
     *cursor = end + 1;
     return 1;
