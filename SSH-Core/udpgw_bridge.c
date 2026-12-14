@@ -5,6 +5,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <limits.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -26,8 +27,11 @@
 #define GW_CONNECT_TIMEOUT_MS 10000
 #define GW_CONTROL_TIMEOUT_MS 3000
 #define GW_KEEPALIVE_MS 10000U
+#define GW_MAX_PENDING_WRITES 256U
+#define GW_WRITE_TIMEOUT_MS 750U
 
 typedef struct bridge_assoc bridge_assoc_t;
+typedef struct bridge_write_job bridge_write_job_t;
 
 /* Shared with ssh-core.c so UDP sockets participate in the process FD budget. */
 extern int ssh_core_reserve_client_slot(int limit);
@@ -36,6 +40,8 @@ struct bridge_assoc {
     int control_fd;
     int udp_fd;
     unsigned int admission_slots;
+    struct sockaddr_storage peer_addr;
+    socklen_t peer_addr_len;
     bridge_assoc_t *next;
 };
 
@@ -57,6 +63,19 @@ typedef struct {
     uint64_t generation;
 } reader_args_t;
 
+struct bridge_write_job {
+    bridge_write_job_t *next;
+    bridge_assoc_t *assoc;
+    struct sockaddr_storage client_addr;
+    socklen_t client_addr_len;
+    unsigned char *packet;
+    size_t packet_len;
+    unsigned char *frame;
+    size_t frame_len;
+    int result;
+    int done;
+};
+
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_write_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cond = PTHREAD_COND_INITIALIZER;
@@ -73,9 +92,18 @@ static unsigned int g_reader_count;
 static unsigned int g_assoc_count;
 static bridge_assoc_t *g_associations;
 static bridge_flow_t g_flows[GW_MAX_FLOWS];
+static bridge_write_job_t *g_write_queue_head;
+static bridge_write_job_t *g_write_queue_tail;
+static unsigned int g_write_queue_count;
+static pthread_t g_writer_thread;
+static int g_writer_started;
+static int g_writer_stopping;
+
+static int start_gateway(void);
+static void *gateway_writer_main(void *opaque);
 
 static int send_frame(const unsigned char *frame, size_t length);
-static int start_gateway_locked(void);
+static int start_gateway(void);
 
 static int start_detached_worker(pthread_t *thread,
                                  void *(*entry)(void *), void *argument)
@@ -90,6 +118,19 @@ static int start_detached_worker(pthread_t *thread,
     if (rc == 0)
         rc = pthread_create(thread, &attr, entry, argument);
 
+    (void)pthread_attr_destroy(&attr);
+    return rc;
+}
+
+static int start_joinable_worker(pthread_t *thread,
+                                 void *(*entry)(void *), void *argument)
+{
+    pthread_attr_t attr;
+    int rc = pthread_attr_init(&attr);
+    if (rc != 0) return rc;
+    rc = pthread_attr_setstacksize(&attr, 128U * 1024U);
+    if (rc == 0)
+        rc = pthread_create(thread, &attr, entry, argument);
     (void)pthread_attr_destroy(&attr);
     return rc;
 }
@@ -123,6 +164,51 @@ static int write_full(int fd, const void *buffer, size_t length)
         ssize_t n = send(fd, p + done, length - done, MSG_NOSIGNAL);
         if (n > 0) { done += (size_t)n; continue; }
         if (n < 0 && errno == EINTR) continue;
+        return -1;
+    }
+    return 0;
+}
+
+/* Nonblocking gateway writes share one deadline for the complete TCP frame. */
+static int write_full_until(int fd, const void *buffer, size_t length,
+                            uint64_t deadline_ms)
+{
+    const unsigned char *p = (const unsigned char *)buffer;
+    size_t done = 0U;
+    while (done < length) {
+        ssize_t n = send(fd, p + done, length - done,
+                         MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (n > 0) { done += (size_t)n; continue; }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            struct pollfd pfd;
+            uint64_t now = now_ms();
+            int remain = now >= deadline_ms ? 0 :
+                (deadline_ms - now > (uint64_t)INT_MAX
+                    ? INT_MAX : (int)(deadline_ms - now));
+            int rc;
+            pfd.fd = fd;
+            pfd.events = POLLOUT;
+            pfd.revents = 0;
+            do {
+                rc = poll(&pfd, 1U, remain);
+                if (rc < 0 && errno == EINTR) {
+                    now = now_ms();
+                    remain = now >= deadline_ms ? 0 :
+                        (deadline_ms - now > (uint64_t)INT_MAX
+                            ? INT_MAX : (int)(deadline_ms - now));
+                }
+            } while (rc < 0 && errno == EINTR);
+            if (rc <= 0) {
+                if (rc == 0) errno = ETIMEDOUT;
+                return -1;
+            }
+            if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                errno = EPIPE;
+                return -1;
+            }
+            continue;
+        }
         return -1;
     }
     return 0;
@@ -258,16 +344,20 @@ static int send_gateway_frame_locked(const unsigned char *frame, size_t length)
 {
     unsigned char prefix[2];
     int fd;
-    if (length > GW_MAX_FRAME) return -1;
+    uint64_t deadline_ms;
+    if (!frame || length > GW_MAX_FRAME) {
+        errno = EINVAL;
+        return -1;
+    }
     pthread_mutex_lock(&g_lock);
     fd = g_gateway_fd;
     pthread_mutex_unlock(&g_lock);
-    if (fd < 0) return -1;
-
+    if (fd < 0) { errno = ENOTCONN; return -1; }
+    deadline_ms = now_ms() + GW_WRITE_TIMEOUT_MS;
     prefix[0] = (unsigned char)(length & 0xffU);
     prefix[1] = (unsigned char)((length >> 8) & 0xffU);
-    if (write_full(fd, prefix, sizeof(prefix)) < 0 ||
-        write_full(fd, frame, length) < 0) {
+    if (write_full_until(fd, prefix, sizeof(prefix), deadline_ms) < 0 ||
+        write_full_until(fd, frame, length, deadline_ms) < 0) {
         pthread_mutex_lock(&g_lock);
         if (g_gateway_fd == fd) {
             g_gateway_fd = -1;
@@ -425,8 +515,36 @@ static int get_flow_id(bridge_assoc_t *assoc,
     return 0;
 }
 
-static int dispatch_datagram(bridge_assoc_t *assoc,
-                             const struct sockaddr_storage *client,
+/* RFC 1928 section 7 binds a UDP ASSOCIATE relay to the TCP peer's
+ * source IP. The UDP source port is deliberately not compared: a client may
+ * use a separate ephemeral port for UDP traffic. */
+static int same_peer_ip(const struct sockaddr_storage *expected,
+                        socklen_t expected_len,
+                        const struct sockaddr_storage *actual,
+                        socklen_t actual_len)
+{
+    if (!expected || !actual || expected->ss_family != actual->ss_family)
+        return 0;
+    if (expected->ss_family == AF_INET) {
+        const struct sockaddr_in *a, *b;
+        if (expected_len < sizeof(*a) || actual_len < sizeof(*b)) return 0;
+        a = (const struct sockaddr_in *)expected;
+        b = (const struct sockaddr_in *)actual;
+        return a->sin_addr.s_addr == b->sin_addr.s_addr;
+    }
+    if (expected->ss_family == AF_INET6) {
+        const struct sockaddr_in6 *a, *b;
+        if (expected_len < sizeof(*a) || actual_len < sizeof(*b)) return 0;
+        a = (const struct sockaddr_in6 *)expected;
+        b = (const struct sockaddr_in6 *)actual;
+        return IN6_ARE_ADDR_EQUAL(&a->sin6_addr, &b->sin6_addr) &&
+               a->sin6_scope_id == b->sin6_scope_id;
+    }
+    return 0;
+}
+
+static int process_datagram_now(bridge_assoc_t *assoc,
+                                 const struct sockaddr_storage *client,
                              socklen_t client_len,
                              const unsigned char *packet, size_t packet_len)
 {
@@ -450,11 +568,9 @@ static int dispatch_datagram(bridge_assoc_t *assoc,
      * table could LRU-rebind this conid from another association between
      * get_flow_id() and send(), sending the older datagram after the REBIND.
      */
-    pthread_mutex_lock(&g_write_lock);
-    if (start_gateway_locked() < 0) {
-        pthread_mutex_unlock(&g_write_lock);
+    if (start_gateway() < 0)
         return -1;
-    }
+    pthread_mutex_lock(&g_write_lock);
     /*
      * Validate and allocate the frame before mutating the flow table. This
      * keeps an allocation/size failure from committing an LRU rebind which
@@ -630,8 +746,8 @@ static void *gateway_reader_main(void *opaque)
     return NULL;
 }
 
-/* Caller holds g_write_lock. */
-static int start_gateway_locked(void)
+/* Called only by the FIFO writer; connection setup never holds g_write_lock. */
+static int start_gateway(void)
 {
     reader_args_t *args;
     pthread_t thread;
@@ -698,13 +814,133 @@ static int send_frame(const unsigned char *frame, size_t length)
 {
     int rc;
     pthread_mutex_lock(&g_write_lock);
-    if (start_gateway_locked() < 0) {
+    if (start_gateway() < 0) {
         pthread_mutex_unlock(&g_write_lock);
         return -1;
     }
     rc = send_gateway_frame_locked(frame, length);
     pthread_mutex_unlock(&g_write_lock);
     return rc;
+}
+
+static int process_control_frame_now(const unsigned char *frame, size_t length)
+{
+    int rc;
+    if (start_gateway() < 0) return -1;
+    pthread_mutex_lock(&g_write_lock);
+    rc = send_gateway_frame_locked(frame, length);
+    pthread_mutex_unlock(&g_write_lock);
+    return rc;
+}
+
+static int submit_write_job(bridge_write_job_t *job)
+{
+    int result;
+    if (!job) { errno = EINVAL; return -1; }
+    pthread_mutex_lock(&g_lock);
+    if (!g_initialized || g_stopping || !g_writer_started || g_writer_stopping) {
+        pthread_mutex_unlock(&g_lock);
+        errno = ESHUTDOWN;
+        goto fail;
+    }
+    if (g_write_queue_count >= GW_MAX_PENDING_WRITES) {
+        pthread_mutex_unlock(&g_lock);
+        errno = EAGAIN;
+        goto fail;
+    }
+    job->next = NULL;
+    if (g_write_queue_tail) g_write_queue_tail->next = job;
+    else g_write_queue_head = job;
+    g_write_queue_tail = job;
+    g_write_queue_count++;
+    pthread_cond_broadcast(&g_cond);
+    while (!job->done)
+        (void)pthread_cond_wait(&g_cond, &g_lock);
+    result = job->result;
+    pthread_mutex_unlock(&g_lock);
+    free(job->packet);
+    free(job->frame);
+    free(job);
+    return result;
+fail:
+    free(job->packet);
+    free(job->frame);
+    free(job);
+    return -1;
+}
+
+static int dispatch_datagram(bridge_assoc_t *assoc,
+                             const struct sockaddr_storage *client,
+                             socklen_t client_len,
+                             const unsigned char *packet, size_t packet_len)
+{
+    bridge_write_job_t *job;
+    if (!assoc || !client || !packet || packet_len == 0U ||
+        client_len > sizeof(struct sockaddr_storage)) {
+        errno = EINVAL;
+        return -1;
+    }
+    job = (bridge_write_job_t *)calloc(1, sizeof(*job));
+    if (!job) return -1;
+    job->packet = (unsigned char *)malloc(packet_len);
+    if (!job->packet) { free(job); return -1; }
+    memcpy(job->packet, packet, packet_len);
+    job->packet_len = packet_len;
+    job->assoc = assoc;
+    memcpy(&job->client_addr, client, client_len);
+    job->client_addr_len = client_len;
+    return submit_write_job(job);
+}
+
+static int send_frame(const unsigned char *frame, size_t length)
+{
+    bridge_write_job_t *job;
+    if (!frame || length == 0U || length > GW_MAX_FRAME) {
+        errno = EINVAL;
+        return -1;
+    }
+    job = (bridge_write_job_t *)calloc(1, sizeof(*job));
+    if (!job) return -1;
+    job->frame = (unsigned char *)malloc(length);
+    if (!job->frame) { free(job); return -1; }
+    memcpy(job->frame, frame, length);
+    job->frame_len = length;
+    return submit_write_job(job);
+}
+
+static void *gateway_writer_main(void *opaque)
+{
+    (void)opaque;
+    for (;;) {
+        bridge_write_job_t *job;
+        int result;
+        pthread_mutex_lock(&g_lock);
+        while (!g_write_queue_head && !g_writer_stopping)
+            (void)pthread_cond_wait(&g_cond, &g_lock);
+        if (!g_write_queue_head && g_writer_stopping) {
+            pthread_mutex_unlock(&g_lock);
+            return NULL;
+        }
+        job = g_write_queue_head;
+        g_write_queue_head = job->next;
+        if (!g_write_queue_head) g_write_queue_tail = NULL;
+        job->next = NULL;
+        if (g_write_queue_count > 0U) g_write_queue_count--;
+        pthread_mutex_unlock(&g_lock);
+
+        if (job->frame)
+            result = process_control_frame_now(job->frame, job->frame_len);
+        else
+            result = process_datagram_now(job->assoc, &job->client_addr,
+                                          job->client_addr_len,
+                                          job->packet, job->packet_len);
+
+        pthread_mutex_lock(&g_lock);
+        job->result = result;
+        job->done = 1;
+        pthread_cond_broadcast(&g_cond);
+        pthread_mutex_unlock(&g_lock);
+    }
 }
 
 static void maybe_send_keepalive(void)
@@ -913,6 +1149,9 @@ static void *association_worker_main(void *opaque)
                 ssize_t n = recvfrom(udp, buffer, 65535U, MSG_DONTWAIT,
                                      (struct sockaddr *)&client, &client_len);
                 if (n > 0) {
+                    if (!same_peer_ip(&assoc->peer_addr, assoc->peer_addr_len,
+                                      &client, client_len))
+                        continue;
                     (void)dispatch_datagram(assoc, &client, client_len,
                                             buffer, (size_t)n);
                     continue;
@@ -968,7 +1207,24 @@ int udpgw_bridge_init(const char *listen_host, unsigned int listen_port,
     g_assoc_count = 0;
     g_associations = NULL;
     memset(g_flows, 0, sizeof(g_flows));
+    g_write_queue_head = NULL;
+    g_write_queue_tail = NULL;
+    g_write_queue_count = 0U;
+    g_writer_stopping = 0;
+    g_writer_started = 1;
     pthread_mutex_unlock(&g_lock);
+    {
+        int rc = start_joinable_worker(&g_writer_thread, gateway_writer_main, NULL);
+        if (rc != 0) {
+            pthread_mutex_lock(&g_lock);
+            g_writer_started = 0;
+            g_writer_stopping = 1;
+            g_initialized = 0;
+            pthread_mutex_unlock(&g_lock);
+            errno = rc;
+            return -1;
+        }
+    }
     return 0;
 }
 
@@ -979,9 +1235,23 @@ int udpgw_bridge_start_association(int control_fd, int client_slot_limit)
     bridge_assoc_t *assoc;
     pthread_t thread;
     int duplicate_fd;
+    struct sockaddr_storage peer_addr;
+    socklen_t peer_addr_len = sizeof(peer_addr);
 
     if (control_fd < 0 || client_slot_limit < 1) {
         errno = EINVAL;
+        return -1;
+    }
+    memset(&peer_addr, 0, sizeof(peer_addr));
+    if (getpeername(control_fd, (struct sockaddr *)&peer_addr,
+                    &peer_addr_len) < 0)
+        return -1;
+    if ((peer_addr.ss_family == AF_INET &&
+         peer_addr_len < sizeof(struct sockaddr_in)) ||
+        (peer_addr.ss_family == AF_INET6 &&
+         peer_addr_len < sizeof(struct sockaddr_in6)) ||
+        (peer_addr.ss_family != AF_INET && peer_addr.ss_family != AF_INET6)) {
+        errno = EAFNOSUPPORT;
         return -1;
     }
 
@@ -1011,6 +1281,8 @@ int udpgw_bridge_start_association(int control_fd, int client_slot_limit)
     assoc->control_fd = duplicate_fd;
     assoc->udp_fd = -1;
     assoc->admission_slots = 2U;
+    memcpy(&assoc->peer_addr, &peer_addr, peer_addr_len);
+    assoc->peer_addr_len = peer_addr_len;
 
     pthread_mutex_lock(&g_lock);
     if (!g_initialized || g_stopping || g_udpgw_port == 0 ||
@@ -1063,16 +1335,31 @@ void udpgw_bridge_stop(void)
         (void)shutdown(assoc->control_fd, SHUT_RDWR);
     gateway_fd = g_gateway_fd;
     g_gateway_fd = -1;
+    g_writer_stopping = 1;
+    pthread_cond_broadcast(&g_cond);
     pthread_mutex_unlock(&g_lock);
-
     if (gateway_fd >= 0) (void)shutdown(gateway_fd, SHUT_RDWR);
     pthread_mutex_unlock(&g_write_lock);
+
+    if (g_writer_started) {
+        int join_rc = pthread_join(g_writer_thread, NULL);
+        if (join_rc != 0) {
+            errno = join_rc;
+            /* Keep bridge state intact if the writer cannot be joined safely. */
+            return;
+        }
+    }
 
     pthread_mutex_lock(&g_lock);
     while (g_assoc_count > 0 || g_reader_count > 0)
         pthread_cond_wait(&g_cond, &g_lock);
     memset(g_flows, 0, sizeof(g_flows));
     g_associations = NULL;
+    g_write_queue_head = NULL;
+    g_write_queue_tail = NULL;
+    g_write_queue_count = 0U;
+    g_writer_started = 0;
+    g_writer_stopping = 0;
     g_initialized = 0;
     pthread_mutex_unlock(&g_lock);
 }
