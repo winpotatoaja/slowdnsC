@@ -572,8 +572,8 @@ require("*previous_out = g_flows[i];" in flow_allocator and
         flow_allocator.find("g_flows[i].used = 1;") and
         "size_t *slot_out, bridge_flow_t *previous_out" in flow_allocator and
         udp_send.find("pthread_mutex_lock(&g_write_lock);") <
-        udp_send.find("get_flow_id(") <
-        udp_send.find("send_gateway_frame_locked(") <
+        udp_send.find("get_flow_id(assoc,") <
+        udp_send.find("send_gateway_frame_locked(frame, frame_len)") <
         rollback_start < rollback_error < rollback_restore < rollback_unlock and
         gateway_reader.find("pthread_mutex_lock(&g_write_lock);") <
         gateway_reader.find("dispatch_gateway_frame(frame, length);") and
