@@ -958,29 +958,32 @@ int udpgw_bridge_start_association(int control_fd, int client_slot_limit)
         errno = EINVAL;
         return -1;
     }
+
+    /*
+     * The accepted TCP control connection already owns one admission slot.
+     * Reserve another for the UDP relay socket before creating any additional
+     * descriptor. On success, ownership of both slots transfers to the worker.
+     */
+    if (!ssh_core_reserve_client_slot(client_slot_limit)) {
+        errno = EMFILE;
+        return -1;
+    }
+
     duplicate_fd = dup(control_fd);
-    if (duplicate_fd < 0) return -1;
+    if (duplicate_fd < 0) {
+        ssh_core_release_client_slot();
+        return -1;
+    }
     set_tcp_nodelay(duplicate_fd);
 
     assoc = (bridge_assoc_t *)calloc(1, sizeof(*assoc));
     if (!assoc) {
         close(duplicate_fd);
+        ssh_core_release_client_slot();
         return -1;
     }
     assoc->control_fd = duplicate_fd;
     assoc->udp_fd = -1;
-
-    /*
-     * The accepted TCP control connection already owns one admission slot.
-     * Reserve another for the UDP relay socket before exposing the worker.
-     * On success, ownership of both slots transfers to association_worker_main.
-     */
-    if (!ssh_core_reserve_client_slot(client_slot_limit)) {
-        close(duplicate_fd);
-        free(assoc);
-        errno = EMFILE;
-        return -1;
-    }
     assoc->admission_slots = 2U;
 
     pthread_mutex_lock(&g_lock);
