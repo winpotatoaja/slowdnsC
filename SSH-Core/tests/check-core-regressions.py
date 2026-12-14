@@ -490,7 +490,7 @@ require("static uint64_t epoll_pointer_token(const void *ptr)" in core and
 rx_wait_helper = section(tls, "static int ring_free_after_rx_wait_publish",
                          "/* Nonblocking readiness probe")
 rx_waiter = section(tls, "When the RX ring is full, publish the wait state",
-                    "/* poll() reports POLLERR/POLLHUP")
+                    "poll() reports POLLERR/POLLHUP")
 rx_consumer = section(tls, "ssize_t tls_engine_recv",
                       "int tls_engine_notify_fd")
 ring_read_commit = section(
