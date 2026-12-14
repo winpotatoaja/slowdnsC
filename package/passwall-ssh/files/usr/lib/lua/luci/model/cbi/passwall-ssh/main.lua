@@ -12,7 +12,7 @@ m = Map("passwall-ssh")
 if not m.uci:get("passwall-ssh", "main") then
     m.uci:section("passwall-ssh", "sshtls", "main", {
         enabled = "0",
-        hostkey_pin = "0",
+        hostkey_pin = "1",
         allow_insecure = "0",
 		udp_allow_insecure = "0",
         dns_proto = "UDP",
@@ -1130,7 +1130,7 @@ end)
 
 hostkey_pin = s:option(Flag, "hostkey_pin", translate("SSH Host Pinned"),
     translate("Verify the SSH server host key fingerprint to protect against Man-in-the-Middle (MITM) attacks."))
-hostkey_pin.default = "0"
+hostkey_pin.default = "1"
 hostkey_pin.rmempty = false
 
 allow_insecure = s:option(Flag, "allow_insecure", translate("Allow Insecure"),
