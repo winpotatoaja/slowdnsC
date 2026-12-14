@@ -889,9 +889,17 @@ void udpgw_bridge_stop(void)
     bridge_assoc_t *assoc;
     int gateway_fd;
 
+    /*
+     * Keep the gateway descriptor lifecycle serialized with the reader's
+     * shutdown/close path. The lock order matches dispatch and reader cleanup
+     * (g_write_lock -> g_lock), preventing shutdown() from targeting an FD
+     * number which the reader has already closed and the OS has reused.
+     */
+    pthread_mutex_lock(&g_write_lock);
     pthread_mutex_lock(&g_lock);
     if (!g_initialized) {
         pthread_mutex_unlock(&g_lock);
+        pthread_mutex_unlock(&g_write_lock);
         return;
     }
     g_stopping = 1;
@@ -902,6 +910,7 @@ void udpgw_bridge_stop(void)
     pthread_mutex_unlock(&g_lock);
 
     if (gateway_fd >= 0) (void)shutdown(gateway_fd, SHUT_RDWR);
+    pthread_mutex_unlock(&g_write_lock);
 
     pthread_mutex_lock(&g_lock);
     while (g_assoc_count > 0 || g_reader_count > 0)
