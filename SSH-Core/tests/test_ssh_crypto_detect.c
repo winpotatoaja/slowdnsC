@@ -46,5 +46,10 @@ main(void)
     if (strcmp(runtime_preferences, SSH_CRYPTO_AES_GCM_PREFERENCE) != 0 &&
         strcmp(runtime_preferences, SSH_CRYPTO_CHACHA_PREFERENCE) != 0) return 16;
 
+    if (strcmp(SSH_CRYPTO_TLS13_SOFTWARE_PREFERENCE,
+               "TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384") != 0) return 17;
+    if (strcmp(SSH_CRYPTO_TLS12_SOFTWARE_PREFERENCE,
+               "ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DEFAULT") != 0) return 18;
+
     return 0;
 }

@@ -494,6 +494,32 @@ def patch_openssl_backend(root: Path) -> None:
         "#if LIBSSH2_AES_GCM\n",
         "use checked in-place EVP_CipherUpdate for AES-128-CTR"
     )
+    # Security backport from libssh2 commit a2ed82d40964: validate the
+    # AES-GCM packet length before unsigned subtraction and memcpy.
+    source = once(
+        source,
+        "    /* size of AT, if present */\n"
+        "    const int authenticationtag = IS_LAST(firstlast) ? authlen : 0;\n"
+        "    /* length to encrypt */\n"
+        "    const int cryptlen = (unsigned int)blocksize - aadlen - authenticationtag;\n"
+        "\n"
+        "    (void)algo;\n"
+        "\n"
+        "    assert(blocksize <= sizeof(buf));\n"
+        "    assert(cryptlen >= 0);",
+        "    /* size of AT, if present */\n"
+        "    const int authenticationtag = IS_LAST(firstlast) ? authlen : 0;\n"
+        "    unsigned int cryptlen; /* length to encrypt */\n"
+        "\n"
+        "    (void)algo;\n"
+        "\n"
+        "    if(blocksize > sizeof(buf) ||\n"
+        "       blocksize < (size_t)(aadlen + authenticationtag))\n"
+        "        return 1;\n"
+        "\n"
+        "    cryptlen = (unsigned int)blocksize - aadlen - authenticationtag;",
+        "guard AES-GCM packet lengths before unsigned subtraction"
+    )
     openssl_c.write_text(source)
 
 

@@ -181,7 +181,9 @@ static int read_cpu_topology_value(unsigned int cpu_id, const char *field,
 }
 
 static long detect_available_physical_core_count(long logical_cpu_count) {
-    long expected_cpus = logical_cpu_count > 0 ? logical_cpu_count : 1L;
+    const long fallback_core_count =
+        logical_cpu_count > 0L ? logical_cpu_count : 1L;
+    long expected_cpus = fallback_core_count;
     long packages[CPU_SETSIZE];
     long cores[CPU_SETSIZE];
     long unique_cores = 0;
@@ -205,7 +207,7 @@ static long detect_available_physical_core_count(long logical_cpu_count) {
         if (online_count > 0) expected_cpus = online_count;
     }
     if (expected_cpus < 1L || expected_cpus > (long)CPU_SETSIZE)
-        return 0L;
+        return fallback_core_count;
 
     for (cpu_id = 0U;
          cpu_id < (unsigned int)CPU_SETSIZE && inspected_cpus < expected_cpus;
@@ -223,7 +225,7 @@ static long detect_available_physical_core_count(long logical_cpu_count) {
         if (!read_cpu_topology_value(cpu_id, "core_id", &core_id) ||
             !read_cpu_topology_value(cpu_id, "physical_package_id",
                                      &package_id))
-            return 0L;
+            return fallback_core_count;
         inspected_cpus++;
 
         for (index = 0; index < unique_cores; index++) {
@@ -238,7 +240,7 @@ static long detect_available_physical_core_count(long logical_cpu_count) {
     }
 
     if (inspected_cpus != expected_cpus || unique_cores < 1L)
-        return 0L;
+        return fallback_core_count;
     return unique_cores;
 }
 
@@ -6555,24 +6557,20 @@ static int core_worker_run(int argc, char **argv) {
             goto fail_cleanup;
         }
         SSL_CTX_set_mode(ssl_ctx, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
-#if defined(SSH_CORE_MIPSEL_24KC)
-        /*
-         * Prefer ChaCha20-Poly1305 on the MT7621/MIPS build, where software
-         * AES-GCM may be more CPU-expensive. Keep both AES-GCM suites as
-         * interoperable fallbacks; this affects TLS 1.3 only, not SSH ciphers.
+/*
+         * Prefer ChaCha20 when this CPU lacks AES + GHASH acceleration.
+         * Keep AES-GCM suites available as interoperability fallbacks.
+         * OpenSSL has separate configuration APIs for TLS 1.3 and TLS 1.2.
          */
-        static const char mips_tls13_ciphersuites[] =
-            "TLS_CHACHA20_POLY1305_SHA256:"
-            "TLS_AES_256_GCM_SHA384:"
-            "TLS_AES_128_GCM_SHA256";
-        ERR_clear_error();
-        if (SSL_CTX_set_ciphersuites(ssl_ctx, mips_tls13_ciphersuites) != 1) {
-            unsigned long tls_cipher_error = ERR_get_error();
-            log_yellow("[TLS] mipsel_24kc ChaCha preference unavailable; using OpenSSL defaults (%s)",
-                       tls_cipher_error ? ERR_reason_error_string(tls_cipher_error) : "no OpenSSL detail");
+        if (!ssh_crypto_aes_gcm_accelerated()) {
+            ERR_clear_error();
+            (void)SSL_CTX_set_ciphersuites(
+                ssl_ctx, SSH_CRYPTO_TLS13_SOFTWARE_PREFERENCE);
+            ERR_clear_error();
+            (void)SSL_CTX_set_cipher_list(
+                ssl_ctx, SSH_CRYPTO_TLS12_SOFTWARE_PREFERENCE);
             ERR_clear_error();
         }
-#endif
         if (cfg.tls_diag) {
             SSL_CTX_set_msg_callback(ssl_ctx, tls_message_callback);
             SSL_CTX_set_msg_callback_arg(ssl_ctx, &uctx);

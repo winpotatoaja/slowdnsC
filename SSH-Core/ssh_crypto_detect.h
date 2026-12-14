@@ -17,9 +17,19 @@
 #define SSH_CRYPTO_ARM_HWCAP2_PMULL     (1UL << 1)
 
 #define SSH_CRYPTO_AES_GCM_PREFERENCE \
-    "aes128-gcm@openssh.com,chacha20-poly1305@openssh.com,aes128-ctr,aes256-ctr"
+    "aes128-gcm@openssh.com,aes256-gcm@openssh.com,chacha20-poly1305@openssh.com,aes128-ctr,aes256-ctr"
 #define SSH_CRYPTO_CHACHA_PREFERENCE \
-    "chacha20-poly1305@openssh.com,aes128-gcm@openssh.com,aes128-ctr,aes256-ctr"
+    "chacha20-poly1305@openssh.com,aes128-gcm@openssh.com,aes256-gcm@openssh.com,aes128-ctr,aes256-ctr"
+
+/*
+ * TLS software-crypto preferences are applied only when the runtime CPU
+ * detector reports no accelerated AES-GCM support. DEFAULT is retained at
+ * the end of the TLS 1.2 list to preserve the rest of OpenSSL's defaults.
+ */
+#define SSH_CRYPTO_TLS13_SOFTWARE_PREFERENCE \
+    "TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384"
+#define SSH_CRYPTO_TLS12_SOFTWARE_PREFERENCE \
+    "ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DEFAULT"
 
 /* Pure feature-mask helpers are shared by runtime detection and unit tests. */
 static inline int

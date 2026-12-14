@@ -9,10 +9,8 @@ PKG_BUILD_PARALLEL:=1
 
 include $(INCLUDE_DIR)/package.mk
 
-CORE_ARCH_CPPFLAGS:=
 CORE_ARCH_LDLIBS:=
 ifneq ($(filter mips_24kc mipsel_24kc mips mipsel,$(ARCH_PACKAGES) $(CONFIG_ARCH) $(ARCH)),)
-  CORE_ARCH_CPPFLAGS+=-DSSH_CORE_MIPSEL_24KC=1
   CORE_ARCH_LDLIBS+=-latomic
 endif
 
@@ -52,7 +50,7 @@ define Build/Prepare
 endef
 
 define Build/Compile
-	$(TARGET_CC) $(TARGET_CPPFLAGS) -I$(PKG_BUILD_DIR)/src $(CORE_ARCH_CPPFLAGS) $(TARGET_CFLAGS) -std=gnu11 -pthread \
+	$(TARGET_CC) $(TARGET_CPPFLAGS) -I$(PKG_BUILD_DIR)/src $(TARGET_CFLAGS) -std=gnu11 -pthread \
 		-Wall -Wextra \
 		-o $(PKG_BUILD_DIR)/passwall-ssh-core \
 		$(PKG_BUILD_DIR)/src/ssh-core.c $(PKG_BUILD_DIR)/src/tls_engine.c \

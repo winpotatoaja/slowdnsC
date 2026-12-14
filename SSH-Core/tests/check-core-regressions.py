@@ -10,6 +10,9 @@ tls_header = (ROOT / "tls_engine.h").read_text()
 patch15 = (ROOT / "tools/libssh2/patches/15-channel-window-control.py").read_text()
 patch22 = (ROOT / "tools/libssh2/patches/22-session-idle-pump-keepalive-ack.py").read_text()
 patch23 = (ROOT / "tools/libssh2/patches/23-pipelined-direct-tcpip-open.py").read_text()
+patch18 = (ROOT / "tools/libssh2/patches/18-aes-ctr-bulk-and-transport.py").read_text()
+crypto_header = (ROOT / "ssh_crypto_detect.h").read_text()
+crypto_test = (ROOT / "tests/test_ssh_crypto_detect.c").read_text()
 
 
 def require(condition, message):
@@ -357,4 +360,41 @@ require(core.rstrip().endswith("#endif /* SSH_CORE_PARSER_TEST */") and
         sum(line.startswith("static void perf_log_interval(") for line in source_lines) == 1,
         "ssh-core.c contains a trailing duplicate or partial source block")
 
-print("PASS: nineteen SSH-Core regression guard groups")
+# 20. SSH/TLS cipher preference is selected from runtime CPU features,
+# AES-256-GCM remains available as an SSH compatibility fallback, and
+# non-AES CPUs prefer ChaCha for both TLS 1.2 and TLS 1.3.
+require("aes256-gcm@openssh.com" in crypto_header and
+        crypto_header.count("aes256-gcm@openssh.com") == 2,
+        "SSH cipher preferences do not include AES-256-GCM in both profiles")
+require("SSH_CRYPTO_TLS13_SOFTWARE_PREFERENCE" in crypto_header and
+        "SSH_CRYPTO_TLS12_SOFTWARE_PREFERENCE" in crypto_header and
+        "TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384" in crypto_header and
+        "ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DEFAULT" in crypto_header,
+        "runtime TLS 1.2/1.3 software preference lists are incomplete")
+tls_cipher_setup = section(core, "if (!ssh_crypto_aes_gcm_accelerated())",
+                           "if (cfg.tls_diag)")
+require("SSL_CTX_set_ciphersuites(" in tls_cipher_setup and
+        "SSH_CRYPTO_TLS13_SOFTWARE_PREFERENCE" in tls_cipher_setup and
+        "SSL_CTX_set_cipher_list(" in tls_cipher_setup and
+        "SSH_CRYPTO_TLS12_SOFTWARE_PREFERENCE" in tls_cipher_setup and
+        "#if defined(SSH_CORE_MIPSEL_24KC)" not in core,
+        "TLS cipher selection is not runtime-based for TLS 1.2 and TLS 1.3")
+require("SSH_CRYPTO_TLS13_SOFTWARE_PREFERENCE" in crypto_test and
+        "SSH_CRYPTO_TLS12_SOFTWARE_PREFERENCE" in crypto_test,
+        "TLS software preference strings are not covered by crypto unit tests")
+
+# Missing kernel topology files now fall back to process-visible logical CPUs.
+topology = section(core, "static long detect_available_physical_core_count",
+                   "/* CPU count selects auxiliary socket-I/O threads. */")
+require("fallback_core_count" in topology and
+        topology.count("return fallback_core_count;") == 3 and
+        "return unique_cores;" in topology,
+        "physical-core detection does not fall back when sysfs topology is incomplete")
+
+# libssh2 1.11.1 AES-GCM length underflow/OOB hardening is backported before
+# AES-GCM is offered during SSH negotiation.
+require("blocksize < (size_t)(aadlen + authenticationtag)" in patch18 and
+        "guard AES-GCM packet lengths before unsigned subtraction" in patch18,
+        "libssh2 AES-GCM packet-length security backport is missing")
+
+print("PASS: twenty SSH-Core regression guard groups")
