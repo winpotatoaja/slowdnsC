@@ -395,6 +395,7 @@ static void observe_handshake_tx(upstream_ctx_t *u, const void *buffer,
 /* Used by the early TLS delay/drain helper and defined with relay state helpers. */
 static int tls_want_requires_serial_retry(const upstream_ctx_t *u);
 static int upstream_client_write_allowed(const upstream_ctx_t *u);
+static long long now_ms(void);
 
 typedef enum {
     ST_SOCKS_GREETING = 0,
