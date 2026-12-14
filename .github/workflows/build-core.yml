@@ -147,7 +147,7 @@ jobs:
         run: |
           set -euo pipefail
           for source in \
-            ssh-core.c udpgw_bridge.c client_capacity.h chacha_runtime_config.h client_event_token.h \
+            ssh-core.c udpgw_bridge.c client_capacity.h chacha_runtime_config.h ssh_crypto_detect.h client_event_token.h \
             client_lifetime.c client_lifetime.h \
             io_worker_completion_tracker.c io_worker_completion_tracker.h \
             io_worker_pool.c io_worker_pool.h libssh2_diag.h spsc_rb.h \
@@ -378,6 +378,9 @@ jobs:
           LIBSSH2_SRC="$(find build_dir -maxdepth 3 -type d -name 'libssh2-1.11.1' -print -quit)"
           test -n "$LIBSSH2_SRC"
           "$GITHUB_WORKSPACE/SSH-Core/tools/prepare-libssh2.sh" "$LIBSSH2_SRC"
+          # prepare-libssh2 patches SSH-Core/ssh-core.c; refresh the SDK copy so
+          # the patched runtime cipher selection is included in the compiled core.
+          cp "$GITHUB_WORKSPACE/SSH-Core/ssh-core.c" package/passwall-ssh-core/src/ssh-core.c
           make package/feeds/packages/libssh2/configure V=s
           make package/feeds/packages/libssh2/compile -j"$(nproc)" V=s
 

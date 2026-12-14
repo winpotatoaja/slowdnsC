@@ -44,6 +44,7 @@
 #include "io_worker_completion_tracker.h"
 #include "chacha_runtime_config.h"
 #include "client_capacity.h"
+#include "ssh_crypto_detect.h"
 
 #ifdef SSH_CORE_PARSER_TEST
 static int udpgw_bridge_start_association(int control_fd) {

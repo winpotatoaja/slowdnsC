@@ -35,6 +35,7 @@ define Build/Prepare
 	test -s ./src/udpgw_bridge.c
 	test -s ./src/client_capacity.h
 	test -s ./src/chacha_runtime_config.h
+	test -s ./src/ssh_crypto_detect.h
 	test -s ./src/client_event_token.h
 	test -s ./src/client_lifetime.c
 	test -s ./src/client_lifetime.h
