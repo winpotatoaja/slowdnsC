@@ -73,6 +73,13 @@ ssh_crypto_aes_gcm_accelerated(void)
 #include <asm/hwcap.h>
 #include <sys/auxv.h>
 
+#if defined(HWCAP_AES) && defined(HWCAP_PMULL)
+_Static_assert((unsigned long)HWCAP_AES == SSH_CRYPTO_AARCH64_HWCAP_AES,
+               "Unexpected AArch64 HWCAP_AES bit");
+_Static_assert((unsigned long)HWCAP_PMULL == SSH_CRYPTO_AARCH64_HWCAP_PMULL,
+               "Unexpected AArch64 HWCAP_PMULL bit");
+#endif
+
 static inline int
 ssh_crypto_aes_gcm_accelerated(void)
 {
@@ -87,6 +94,13 @@ ssh_crypto_aes_gcm_accelerated(void)
 
 #include <asm/hwcap.h>
 #include <sys/auxv.h>
+
+#if defined(HWCAP2_AES) && defined(HWCAP2_PMULL)
+_Static_assert((unsigned long)HWCAP2_AES == SSH_CRYPTO_ARM_HWCAP2_AES,
+               "Unexpected ARM HWCAP2_AES bit");
+_Static_assert((unsigned long)HWCAP2_PMULL == SSH_CRYPTO_ARM_HWCAP2_PMULL,
+               "Unexpected ARM HWCAP2_PMULL bit");
+#endif
 
 static inline int
 ssh_crypto_aes_gcm_accelerated(void)
