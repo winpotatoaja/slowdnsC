@@ -59,8 +59,110 @@ jobs:
       - name: Run SlowDNS C protocol, interoperability and integration tests
         run: make -C Slow-Dns-C clean test
 
+  ssh-crypto-detect-cross:
+    name: SSH CPU crypto detection (x86 and QEMU)
+    needs: [setup]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout runtime source for the selected branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Install cross-compilers and QEMU user emulators
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabihf \
+            gcc-i686-linux-gnu \
+            gcc-mips-linux-gnu \
+            gcc-mipsel-linux-gnu \
+            qemu-user-static
+
+      - name: Test native x86_64 runtime detection
+        shell: bash
+        run: |
+          set -euo pipefail
+          cc -std=gnu11 -O2 -Wall -Wextra -Werror -I SSH-Core \
+            SSH-Core/tests/test_ssh_crypto_detect.c -o /tmp/test-ssh-crypto-x86_64
+          /tmp/test-ssh-crypto-x86_64
+
+      - name: Cross-compile and execute every non-native matrix architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          TEST_SOURCE="SSH-Core/tests/test_ssh_crypto_detect.c"
+          COMMON=(-std=gnu11 -O2 -Wall -Wextra -Werror -static -I SSH-Core)
+
+          # i386_pentium4
+          i686-linux-gnu-gcc "${COMMON[@]}" -march=pentium4 \
+            "$TEST_SOURCE" -o /tmp/test-ssh-crypto-i386
+          qemu-i386-static /tmp/test-ssh-crypto-i386
+
+          # aarch64_cortex-a53
+          aarch64-linux-gnu-gcc "${COMMON[@]}" -mcpu=cortex-a53 \
+            "$TEST_SOURCE" -o /tmp/test-ssh-crypto-aarch64-cortex-a53
+          qemu-aarch64-static /tmp/test-ssh-crypto-aarch64-cortex-a53
+
+          # aarch64_generic
+          aarch64-linux-gnu-gcc "${COMMON[@]}" -march=armv8-a \
+            "$TEST_SOURCE" -o /tmp/test-ssh-crypto-aarch64-generic
+          qemu-aarch64-static /tmp/test-ssh-crypto-aarch64-generic
+
+          # arm_cortex-a7
+          arm-linux-gnueabihf-gcc "${COMMON[@]}" -mcpu=cortex-a7 \
+            -mfpu=vfpv4-d16 -mfloat-abi=hard \
+            "$TEST_SOURCE" -o /tmp/test-ssh-crypto-arm-cortex-a7
+          qemu-arm-static /tmp/test-ssh-crypto-arm-cortex-a7
+
+          # arm_cortex-a7_neon-vfpv4
+          arm-linux-gnueabihf-gcc "${COMMON[@]}" -mcpu=cortex-a7 \
+            -mfpu=neon-vfpv4 -mfloat-abi=hard \
+            "$TEST_SOURCE" -o /tmp/test-ssh-crypto-arm-cortex-a7-neon
+          qemu-arm-static /tmp/test-ssh-crypto-arm-cortex-a7-neon
+
+          # arm_cortex-a9
+          arm-linux-gnueabihf-gcc "${COMMON[@]}" -mcpu=cortex-a9 \
+            -mfpu=neon -mfloat-abi=hard \
+            "$TEST_SOURCE" -o /tmp/test-ssh-crypto-arm-cortex-a9
+          qemu-arm-static /tmp/test-ssh-crypto-arm-cortex-a9
+
+          # mipsel_24kc
+          mipsel-linux-gnu-gcc "${COMMON[@]}" -march=24kc \
+            "$TEST_SOURCE" -o /tmp/test-ssh-crypto-mipsel-24kc
+          qemu-mipsel-static /tmp/test-ssh-crypto-mipsel-24kc
+
+          # mips_24kc
+          mips-linux-gnu-gcc "${COMMON[@]}" -march=24kc \
+            "$TEST_SOURCE" -o /tmp/test-ssh-crypto-mips-24kc
+          qemu-mips-static /tmp/test-ssh-crypto-mips-24kc
+
+  ssh-crypto-detect-arm64-native:
+    name: SSH CPU crypto detection (native AArch64)
+    needs: [setup]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - name: Checkout runtime source for the selected branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Compile and execute native AArch64 detector
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "aarch64"
+          cc -std=gnu11 -O2 -Wall -Wextra -Werror -I SSH-Core \
+            SSH-Core/tests/test_ssh_crypto_detect.c -o /tmp/test-ssh-crypto-aarch64-native
+          /tmp/test-ssh-crypto-aarch64-native
+
   build:
-    needs: [setup, slowdns-c-tests]
+    needs: [setup, slowdns-c-tests, ssh-crypto-detect-cross, ssh-crypto-detect-arm64-native]
     name: OpenWrt ${{ matrix.owrt.version }} / ${{ matrix.arch_item.arch }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -181,6 +283,7 @@ jobs:
             Slow-Dns-C/vendor/kcp/ikcp.c \
             Slow-Dns-C/vendor/kcp/ikcp.h \
             SSH-Core/tools/prepare-libssh2.sh \
+            SSH-Core/tests/test_ssh_crypto_detect.c \
             SSH-Core/openwrt/Makefile \
             UDP-Custom/scripts/build-openwrt-matrix.sh \
             UDP-Custom/src/quic_transport.c \
