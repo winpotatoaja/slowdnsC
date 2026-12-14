@@ -524,13 +524,19 @@ require(len(re.findall(r"^def wait_for_log_count\(", production_tests, re.MULTIL
         "production daemon test harness contains duplicate wait_for_log_count definitions")
 
 
-# 29. NOFILE admission reserves for the worst-case UDP ASSOCIATE descriptor
-# footprint (duplicated control FD + UDP socket) in addition to process FDs.
-require("#define SSH_CORE_CLIENT_FD_COST 2U" in capacity and
-        "available /= SSH_CORE_CLIENT_FD_COST;" in capacity and
-        "DEFAULT_MAX_CLIENTS_FALLBACK *" in core and
-        "SSH_CORE_CLIENT_FD_COST" in core,
-        "client capacity still budgets only one descriptor per SOCKS slot")
+# 29. NOFILE admission is a weighted process-wide FD budget: an ordinary
+# accepted client owns one slot, while UDP ASSOCIATE reserves a second slot
+# for its UDP relay socket and transfers both slots to the bridge worker.
+require("SSH_CORE_CLIENT_FD_RESERVE" in capacity and
+        "available = nofile_soft_limit > SSH_CORE_CLIENT_FD_RESERVE" in capacity and
+        "int ssh_core_reserve_client_slot(int limit)" in core and
+        "void ssh_core_release_client_slot(void)" in core and
+        "ssh_core_reserve_client_slot(client_slot_limit)" in udpgw and
+        "assoc->admission_slots = 2U;" in udpgw and
+        "while (slots-- > 0U)" in udpgw and
+        "c->client_slot_reserved = 0;" in core and
+        "udpgw_bridge_start_association(c->fd, cfg.max_clients)" in core,
+        "UDP ASSOCIATE sockets are not charged to the shared process FD budget")
 
 # 30. A failed gateway frame write restores the prior flow slot. Inbound
 # replies and association cleanup share g_write_lock so they cannot observe
