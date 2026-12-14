@@ -428,6 +428,7 @@ typedef struct client_conn {
     uint32_t       epoll_events;
     long long      accepted_at_ms;
     long long      open_started_ms;
+    long long      open_queued_at_ms;
     long long      ctrl_close_deadline_ms;
     long long      cleanup_deadline_ms;
     long long      last_activity_ms;
@@ -547,6 +548,7 @@ static __thread open_target_slot_t
 /* Keep OPEN scheduling independent from the active-client relay list. */
 static void enqueue_open_client(client_conn_t *c) {
     if (!c || c->open_queued) return;
+    c->open_queued_at_ms = now_ms();
     c->open_prev = g_open_queue_tail;
     c->open_next = NULL;
     if (g_open_queue_tail)
@@ -570,6 +572,7 @@ static void dequeue_open_client(client_conn_t *c) {
     c->open_prev = NULL;
     c->open_next = NULL;
     c->open_queued = 0;
+    c->open_queued_at_ms = 0;
 }
 
 static int has_pending_direct_tcpip_opens(void) {
@@ -7368,24 +7371,30 @@ static int core_worker_run(int argc, char **argv) {
             } else if (!uctx.hup_seen && relay_idle_timeout_due(c, cfg.idle_timeout_sec, now_msec)) {
                 /* Idle expiry is intentionally silent; the timeout cleanup remains active. */
                 start_closing_client(epfd,c);
+            } else if (c->state == ST_SSH_OPENING &&
+                       !c->open_request && c->open_queued &&
+                       c->open_queued_at_ms > 0) {
+                /*
+                 * Local FIFO admission has its own clock: open_started_ms is
+                 * intentionally set only after a token enters libssh2. Do not
+                 * let a saturated per-target/global quota pin this client
+                 * forever before that point.
+                 */
+                long long queued_elapsed = now_msec - c->open_queued_at_ms;
+                if (queued_elapsed >= SSH_OPEN_SOFT_TO_MS &&
+                    !c->abort_on_open && !c->close_after_ctrl && c->fd >= 0) {
+                    if (g_log_backpressure) {
+                        log_yellow("[SSH OPEN] local queue timed out after %lld ms (client=%llu; target=%s:%u)",
+                                   queued_elapsed, (unsigned long long)c->client_id,
+                                   c->target_host, (unsigned)c->target_port);
+                    }
+                    dequeue_open_client(c);
+                    c->abort_on_open = 1;
+                    send_socks_err_and_close(epfd, c, 0x04);
+                }
             } else if (c->state == ST_SSH_OPENING && c->open_started_ms > 0) {
                 long long elapsed = now_msec - c->open_started_ms;
-                if (!c->open_request && c->open_queued) {
-                    /* Only requests which have not entered libssh2 use the
-                     * shorter local queue timeout. */
-                    if (elapsed >= SSH_OPEN_SOFT_TO_MS && !c->abort_on_open &&
-                        !c->close_after_ctrl && c->fd >= 0) {
-                        if (g_log_backpressure) {
-                            log_yellow("[SSH OPEN] queued request timed out after %lld ms (client=%llu; target=%s:%u)",
-                                       elapsed, (unsigned long long)c->client_id,
-                                       c->target_host, (unsigned)c->target_port);
-                        }
-                        dequeue_open_client(c);
-                        c->abort_on_open = 1;
-                        c->open_started_ms = 0;
-                        send_socks_err_and_close(epfd, c, 0x04);
-                    }
-                } else if (c->open_request && !uctx.hup_seen) {
+                if (c->open_request && !uctx.hup_seen) {
                     int waiting_send_turn =
                         libssh2_channel_direct_tcpip_open_is_waiting_send_turn(
                             c->open_request);
