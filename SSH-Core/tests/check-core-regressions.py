@@ -563,12 +563,18 @@ gateway_reader = section(udpgw, "static void *gateway_reader_main",
                          "/* Caller holds g_write_lock. */")
 assoc_cleanup = section(udpgw, "static void remove_association(",
                         "static void *association_worker_main")
+rollback_start = udp_send.find("if (flow_updated) {")
+rollback_error = udp_send.find("if (rc < 0) {", rollback_start)
+rollback_restore = udp_send.find("g_flows[flow_slot] = previous_flow;", rollback_error)
+rollback_unlock = udp_send.find("pthread_mutex_unlock(&g_write_lock);", rollback_restore)
 require("*previous_out = g_flows[i];" in flow_allocator and
         flow_allocator.find("*previous_out = g_flows[i];") <
         flow_allocator.find("g_flows[i].used = 1;") and
         "size_t *slot_out, bridge_flow_t *previous_out" in flow_allocator and
-        "if (rc < 0 && flow_updated)" in udp_send and
-        "g_flows[flow_slot] = previous_flow;" in udp_send and
+        udp_send.find("pthread_mutex_lock(&g_write_lock);") <
+        udp_send.find("get_flow_id(") <
+        udp_send.find("send_gateway_frame_locked(") <
+        rollback_start < rollback_error < rollback_restore < rollback_unlock and
         gateway_reader.find("pthread_mutex_lock(&g_write_lock);") <
         gateway_reader.find("dispatch_gateway_frame(frame, length);") and
         assoc_cleanup.find("pthread_mutex_lock(&g_write_lock);") <
