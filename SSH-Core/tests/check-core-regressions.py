@@ -392,7 +392,7 @@ require("SSH_CRYPTO_TLS13_SOFTWARE_PREFERENCE" in crypto_test and
 
 # Missing kernel topology files now fall back to process-visible logical CPUs.
 topology = section(core, "static long detect_available_physical_core_count",
-                   "/* CPU count selects auxiliary socket-I/O threads. */")
+                   "/* CPU count selects auxiliary socket-I/O threads")
 require("fallback_core_count" in topology and
         topology.count("return fallback_core_count;") == 3 and
         "return unique_cores;" in topology,
