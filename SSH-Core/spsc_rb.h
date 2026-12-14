@@ -222,9 +222,10 @@ static inline const uint8_t *spsc_rb_read_span_at(const spsc_rb_t *q,
 }
 
 /* Consumer-only: head is never reset when the ring becomes empty. */
-static inline int spsc_rb_commit_read(spsc_rb_t *q,
-                                      uint32_t ticket,
-                                      size_t length)
+static inline int spsc_rb_commit_read_ordered(spsc_rb_t *q,
+                                              uint32_t ticket,
+                                              size_t length,
+                                              int sequentially_consistent)
 {
     if (!q || !q->data || length > (size_t)q->capacity) {
         errno = EINVAL;
@@ -247,14 +248,29 @@ static inline int spsc_rb_commit_read(spsc_rb_t *q,
         return -1;
     }
 
-    /*
-     * Sequential consistency also pairs with TLS Engine's RX-space waiter
-     * handshake, which must not lose the consumer's space-available wakeup.
-     */
     __atomic_store_n(&q->head.value,
                      head + (uint32_t)length,
-                     __ATOMIC_SEQ_CST);
+                     sequentially_consistent ? __ATOMIC_SEQ_CST
+                                             : __ATOMIC_RELEASE);
     return 0;
+}
+
+static inline int spsc_rb_commit_read(spsc_rb_t *q,
+                                      uint32_t ticket,
+                                      size_t length)
+{
+    return spsc_rb_commit_read_ordered(q, ticket, length, 0);
+}
+
+/*
+ * TLS RX consumer variant: pairs with the sequentially consistent waiter flag
+ * and producer-side head recheck to prevent a lost space-available wakeup.
+ */
+static inline int spsc_rb_commit_read_seq_cst(spsc_rb_t *q,
+                                              uint32_t ticket,
+                                              size_t length)
+{
+    return spsc_rb_commit_read_ordered(q, ticket, length, 1);
 }
 
 #endif
