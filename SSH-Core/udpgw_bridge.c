@@ -699,30 +699,75 @@ static void maybe_send_keepalive(void)
     if (due) (void)send_frame(keepalive, sizeof(keepalive));
 }
 
-static int create_udp_socket(struct sockaddr_in *bound)
+/*
+ * Bind the UDP relay to the concrete local address of the accepted SOCKS
+ * control connection. getsockname() on an accepted socket reports the
+ * destination interface address even when the listener itself used a
+ * wildcard bind; advertising loopback here would make remote UDP ASSOCIATE
+ * clients send packets to their own loopback interface.
+ */
+static int create_udp_socket(int control_fd,
+                            struct sockaddr_storage *bound,
+                            socklen_t *bound_len)
 {
-    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_storage local;
+    socklen_t local_len = sizeof(local);
+    int fd;
+    int flags;
+
+    if (!bound || !bound_len ||
+        getsockname(control_fd, (struct sockaddr *)&local, &local_len) < 0)
+        return -1;
+
+    if (local.ss_family == AF_INET) {
+        struct sockaddr_in *address = (struct sockaddr_in *)&local;
+        if (address->sin_addr.s_addr == htonl(INADDR_ANY)) {
+            errno = EADDRNOTAVAIL;
+            return -1;
+        }
+        address->sin_port = 0;
+        local_len = sizeof(*address);
+    } else if (local.ss_family == AF_INET6) {
+        struct sockaddr_in6 *address = (struct sockaddr_in6 *)&local;
+        if (IN6_IS_ADDR_UNSPECIFIED(&address->sin6_addr)) {
+            errno = EADDRNOTAVAIL;
+            return -1;
+        }
+        address->sin6_port = 0;
+        local_len = sizeof(*address);
+    } else {
+        errno = EAFNOSUPPORT;
+        return -1;
+    }
+
+    fd = socket(local.ss_family, SOCK_DGRAM, 0);
     if (fd < 0) return -1;
-    memset(bound, 0, sizeof(*bound));
-    bound->sin_family = AF_INET;
-    bound->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (bind(fd, (struct sockaddr *)bound, sizeof(*bound)) < 0) {
+
+    if (local.ss_family == AF_INET6) {
+        int one = 1;
+        if (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY,
+                       &one, sizeof(one)) < 0) {
+            close(fd);
+            return -1;
+        }
+    }
+
+    if (bind(fd, (struct sockaddr *)&local, local_len) < 0) {
         close(fd);
         return -1;
     }
-    {
-        socklen_t len = sizeof(*bound);
-        if (getsockname(fd, (struct sockaddr *)bound, &len) < 0) {
-            close(fd);
-            return -1;
-        }
+
+    *bound_len = sizeof(*bound);
+    memset(bound, 0, sizeof(*bound));
+    if (getsockname(fd, (struct sockaddr *)bound, bound_len) < 0) {
+        close(fd);
+        return -1;
     }
-    {
-        int flags = fcntl(fd, F_GETFL, 0);
-        if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
-            close(fd);
-            return -1;
-        }
+
+    flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+        close(fd);
+        return -1;
     }
     return fd;
 }
@@ -759,22 +804,42 @@ static void remove_association(bridge_assoc_t *assoc)
 static void *association_worker_main(void *opaque)
 {
     bridge_assoc_t *assoc = (bridge_assoc_t *)opaque;
-    struct sockaddr_in bound;
-    unsigned char reply[10] = {5, 0, 0, 1, 127, 0, 0, 1, 0, 0};
+    struct sockaddr_storage bound;
+    socklen_t bound_len = 0;
+    unsigned char reply[22] = {5, 0, 0, 1, 0, 0, 0, 0, 0, 0};
+    size_t reply_len = 10U;
     unsigned char *buffer = NULL;
     int udp = -1;
 
-    udp = create_udp_socket(&bound);
+    udp = create_udp_socket(assoc->control_fd, &bound, &bound_len);
     if (udp < 0) {
         reply[1] = 1;
-        (void)write_control_reply(assoc->control_fd, reply, sizeof(reply));
+        (void)write_control_reply(assoc->control_fd, reply, reply_len);
         goto done;
     }
     pthread_mutex_lock(&g_lock);
     assoc->udp_fd = udp;
     pthread_mutex_unlock(&g_lock);
-    memcpy(reply + 8, &bound.sin_port, 2);
-    if (write_control_reply(assoc->control_fd, reply, sizeof(reply)) < 0)
+
+    if (bound.ss_family == AF_INET) {
+        const struct sockaddr_in *address =
+            (const struct sockaddr_in *)&bound;
+        reply[3] = 1;
+        memcpy(reply + 4, &address->sin_addr, 4U);
+        memcpy(reply + 8, &address->sin_port, 2U);
+        reply_len = 10U;
+    } else if (bound.ss_family == AF_INET6) {
+        const struct sockaddr_in6 *address =
+            (const struct sockaddr_in6 *)&bound;
+        reply[3] = 4;
+        memcpy(reply + 4, &address->sin6_addr, 16U);
+        memcpy(reply + 20, &address->sin6_port, 2U);
+        reply_len = 22U;
+    } else {
+        errno = EAFNOSUPPORT;
+        goto done;
+    }
+    if (write_control_reply(assoc->control_fd, reply, reply_len) < 0)
         goto done;
 
     buffer = (unsigned char *)malloc(65535U);
