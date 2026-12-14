@@ -549,18 +549,18 @@ require("SSH_CORE_CLIENT_FD_RESERVE" in capacity and
         "finish_association_worker();" in assoc_start and
         "while (g_assoc_count > 0 || g_reader_count > 0)" in udpgw and
         "c->client_slot_reserved = 0;" in core and
-        "udpgw_bridge_start_association(c->fd, cfg.max_clients)" in core,
+        "udpgw_bridge_start_association(c->fd, client_slot_limit)" in core,
         "UDP ASSOCIATE sockets are not charged/released through the shared FD budget")
 
 # 30. A failed gateway frame write restores the prior flow slot. Inbound
 # replies and association cleanup share g_write_lock so they cannot observe
 # the tentative mapping while a send is in flight or being rolled back.
 flow_allocator = section(udpgw, "static int get_flow_id(",
-                         "static int dispatch_datagram(")
-udp_send = section(udpgw, "static int dispatch_datagram(",
+                         "static int same_peer_ip(")
+udp_send = section(udpgw, "static int process_datagram_now(",
                    "static int read_gateway_frame(")
 gateway_reader = section(udpgw, "static void *gateway_reader_main",
-                         "/* Caller holds g_write_lock. */")
+                         "/* Called only by the FIFO writer")
 assoc_cleanup = section(udpgw, "static void remove_association(",
                         "static void *association_worker_main")
 rollback_start = udp_send.find("if (flow_updated) {")
