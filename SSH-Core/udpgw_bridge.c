@@ -103,7 +103,6 @@ static int start_gateway(void);
 static void *gateway_writer_main(void *opaque);
 
 static int send_frame(const unsigned char *frame, size_t length);
-static int start_gateway(void);
 
 static int start_detached_worker(pthread_t *thread,
                                  void *(*entry)(void *), void *argument)
@@ -564,9 +563,9 @@ static int process_datagram_now(bridge_assoc_t *assoc,
         return -1;
     (void)dst_len;
     /*
-     * Serialize flow-ID assignment with its frame write. Otherwise a full
-     * table could LRU-rebind this conid from another association between
-     * get_flow_id() and send(), sending the older datagram after the REBIND.
+     * The dedicated FIFO writer serializes flow-ID assignment with its frame
+     * write. g_write_lock additionally excludes reader dispatch and association
+     * teardown until the send/rollback transaction has completed.
      */
     if (start_gateway() < 0)
         return -1;
@@ -808,19 +807,6 @@ static int start_gateway(void)
         return -1;
     }
     return 0;
-}
-
-static int send_frame(const unsigned char *frame, size_t length)
-{
-    int rc;
-    pthread_mutex_lock(&g_write_lock);
-    if (start_gateway() < 0) {
-        pthread_mutex_unlock(&g_write_lock);
-        return -1;
-    }
-    rc = send_gateway_frame_locked(frame, length);
-    pthread_mutex_unlock(&g_write_lock);
-    return rc;
 }
 
 static int process_control_frame_now(const unsigned char *frame, size_t length)
