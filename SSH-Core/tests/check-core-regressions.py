@@ -599,4 +599,19 @@ require("option hostkey_pin '1'" in uci_config and
         'hostkey_pin.default = "0"' not in luci_main,
         "SSH host-key pinning defaults differ between package UCI and LuCI")
 
-print("PASS: thirty-two SSH-Core regression guard groups")
+# 33. Reopening the SOCKS UDP gateway starts a fresh remote flow table.
+# Existing local conids must send REBIND again, and the flag is cleared only
+# after the full gateway frame succeeds; send failure restores the prior state.
+gateway_start = section(udpgw, "static int start_gateway_locked(void)",
+                        "static int send_frame(")
+udp_send_transaction = section(udpgw, "static int dispatch_datagram(",
+                               "static int read_gateway_frame(")
+require("g_flows[i].needs_rebind = 1;" in gateway_start and
+        "*rebind = g_flows[i].needs_rebind;" in udpgw and
+        "g_flows[flow_slot].needs_rebind = 0;" in udp_send_transaction and
+        udp_send_transaction.find("if (rc < 0)") <
+        udp_send_transaction.find("g_flows[flow_slot] = previous_flow;") <
+        udp_send_transaction.find("g_flows[flow_slot].needs_rebind = 0;"),
+        "existing UDP flows do not rebind after gateway reconnection")
+
+print("PASS: thirty-three SSH-Core regression guard groups")
