@@ -8,6 +8,8 @@ core = (ROOT / "ssh-core.c").read_text()
 capacity = (ROOT / "client_capacity.h").read_text()
 udpgw = (ROOT / "udpgw_bridge.c").read_text()
 production_tests = (ROOT / "tests/run-production-daemon-tests.py").read_text()
+uci_config = (ROOT.parent / "package/passwall-ssh/files/etc/config/passwall-ssh").read_text()
+luci_main = (ROOT.parent / "package/passwall-ssh/files/usr/lib/lua/luci/model/cbi/passwall-ssh/main.lua").read_text()
 tls = (ROOT / "tls_engine.c").read_text()
 tls_header = (ROOT / "tls_engine.h").read_text()
 patch15 = (ROOT / "tools/libssh2/patches/15-channel-window-control.py").read_text()
@@ -588,4 +590,13 @@ require("getsockname(control_fd" in udp_socket and
         "127, 0, 0, 1" not in assoc_worker,
         "remote UDP ASSOCIATE can still be given an unreachable loopback relay address")
 
-print("PASS: thirty-one SSH-Core regression guard groups")
+# 32. The package UCI default, LuCI fallback section and checkbox default
+# must agree that SSH host-key TOFU pinning is enabled by default.
+require("option hostkey_pin '1'" in uci_config and
+        'hostkey_pin = "1"' in luci_main and
+        'hostkey_pin.default = "1"' in luci_main and
+        'hostkey_pin = "0"' not in luci_main and
+        'hostkey_pin.default = "0"' not in luci_main,
+        "SSH host-key pinning defaults differ between package UCI and LuCI")
+
+print("PASS: thirty-two SSH-Core regression guard groups")
