@@ -1642,6 +1642,10 @@ static char *replace_all_str(const char *src, const char *find, const char *repl
 
 static char *unescape_backslashes(const char *src) {
     sbuf_t sb = {0};
+    if (!src) {
+        errno = EINVAL;
+        return NULL;
+    }
     for (const char *p = src; *p; p++) {
         if (p[0] == '\\' && p[1] != '\0') {
             if (p[1] == '\\') { sbuf_append(&sb, "\\", 1); p++; continue; }
@@ -1650,7 +1654,14 @@ static char *unescape_backslashes(const char *src) {
         }
         sbuf_append(&sb, p, 1);
     }
-    if (!sb.data) sb.data = strdup("");
+    if (sb.failed) {
+        free(sb.data);
+        return NULL;
+    }
+    if (!sb.data) {
+        sb.data = strdup("");
+        if (!sb.data) return NULL;
+    }
     return sb.data;
 }
 
@@ -1915,17 +1926,82 @@ static int is_http_token_char(unsigned char ch) {
 }
 
 /*
+ * Skip payload macros that expand to leading line endings. Detection runs on
+ * the raw profile, before translate_payload() expands [crlf]/[lf]/[cr].
+ */
+static const char *skip_http_leading_line_macros(const char *p) {
+    for (;;) {
+        while (*p == '\r' || *p == '\n' || *p == ' ' || *p == '\t')
+            p++;
+        if (strncasecmp(p, "[crlf]", 6) == 0) {
+            p += 6;
+            continue;
+        }
+        if (strncasecmp(p, "[lf]", 4) == 0 ||
+            strncasecmp(p, "[cr]", 4) == 0) {
+            p += 4;
+            continue;
+        }
+        /* unescape_backslashes() turns these two-character forms into CR/LF. */
+        if (p[0] == '\\' && (p[1] == 'r' || p[1] == 'n')) {
+            p += 2;
+            continue;
+        }
+        break;
+    }
+    return p;
+}
+
+/*
+ * [method] expands to GET. [rotate=...] and [random=...] can also occupy the
+ * method position; accept them only when every candidate is a valid HTTP
+ * token, so classification does not depend on which candidate is selected.
+ */
+static int consume_http_method_macro(const char **cursor) {
+    const char *p = *cursor;
+    if (strncasecmp(p, "[method]", 8) == 0) {
+        *cursor = p + 8;
+        return 1;
+    }
+
+    size_t prefix_len = 0U;
+    if (strncasecmp(p, "[rotate=", 8) == 0 ||
+        strncasecmp(p, "[random=", 8) == 0)
+        prefix_len = 8U;
+    if (prefix_len == 0U) return 0;
+
+    const char *end = strchr(p + prefix_len, ']');
+    if (!end) return 0;
+    const char *item = p + prefix_len;
+    while (item < end) {
+        const char *separator = memchr(item, ';', (size_t)(end - item));
+        const char *item_end = separator ? separator : end;
+        if (item_end == item) return 0;
+        for (const char *ch = item; ch < item_end; ch++) {
+            if (!is_http_token_char((unsigned char)*ch)) return 0;
+        }
+        if (!separator) break;
+        item = separator + 1;
+    }
+    *cursor = end + 1;
+    return 1;
+}
+
+/*
  * HTTP permits extension methods (for example BMOVE), not just the common
- * GET/POST list. Detect an HTTP/1.x request line by its token method and
- * version so custom verbs are not mistaken for raw TLS/SSH payloads.
+ * GET/POST list. Detect the raw request line while recognizing macros which
+ * are expanded before TLS startup and HTTP ALPN selection.
  */
 static int starts_with_http_request(const char *s) {
     if (!s) return 0;
-    while (*s == '\r' || *s == '\n' || *s == ' ') s++;
+    const char *p = skip_http_leading_line_macros(s);
 
-    const char *p = s;
-    while (is_http_token_char((unsigned char)*p)) p++;
-    if (p == s || *p != ' ') return 0;
+    if (!consume_http_method_macro(&p)) {
+        const char *method = p;
+        while (is_http_token_char((unsigned char)*p)) p++;
+        if (p == method) return 0;
+    }
+    if (*p != ' ') return 0;
 
     while (*p == ' ') p++;
     const char *target = p;
@@ -1944,8 +2020,8 @@ static int starts_with_http_request(const char *s) {
     }
 
     /*
-     * This check runs before payload macros are expanded, so accept [crlf]
-     * and literal escaped line endings after HTTP/1.x or [protocol].
+     * Accept a translated or not-yet-translated line delimiter after the
+     * protocol marker, including [crlf]/[lf]/[cr] and escaped \r/\n.
      */
     unsigned char delimiter = (unsigned char)p[protocol_len];
     return delimiter == '\0' || delimiter == '\r' || delimiter == '\n' ||
@@ -3682,9 +3758,14 @@ static int tcp_connect_host(const char *host, const char *port) {
 /* ============================================================
  * SOCKS5 & EPOLL MULTIPLEXER
  * ============================================================ */
+static uint64_t epoll_pointer_token(const void *ptr) {
+    /* Explicit zero-extension is required for .data on 32-bit targets. */
+    return (uint64_t)(uintptr_t)ptr;
+}
+
 static void update_epoll(int epfd, int fd, void *ptr, uint32_t *cur_ev, uint32_t want_ev) {
     if (fd < 0 || *cur_ev == want_ev) return;
-    struct epoll_event ev = { .events = want_ev, .data.ptr = ptr };
+    struct epoll_event ev = { .events = want_ev, .data.u64 = epoll_pointer_token(ptr) };
     if (epoll_ctl(epfd, EPOLL_CTL_MOD, fd, &ev) == 0) {
         *cur_ev = want_ev;
     }
@@ -7087,7 +7168,7 @@ static int core_worker_run(int argc, char **argv) {
     g_io_tracker = io_tracker;
     struct epoll_event io_completion_ev = {
         .events = EPOLLIN,
-        .data.ptr = &g_worker_completion_tag
+        .data.u64 = epoll_pointer_token(&g_worker_completion_tag)
     };
     for (uint32_t io_worker_id = 0U; io_worker_id < g_io_worker_count; io_worker_id++) {
         int io_completion_fd = io_worker_pool_completion_fd(io_pool, io_worker_id);
@@ -7103,13 +7184,13 @@ static int core_worker_run(int argc, char **argv) {
         }
     }
     uint32_t upstream_ev = uctx.tls ? EPOLLIN : (EPOLLIN | EPOLLRDHUP);
-    struct epoll_event ev = { .events = EPOLLIN, .data.ptr = &g_listen_tag };
+    struct epoll_event ev = { .events = EPOLLIN, .data.u64 = epoll_pointer_token(&g_listen_tag) };
     if (epoll_ctl(epfd, EPOLL_CTL_ADD, listen_fd, &ev) < 0) {
         log_red("epoll_ctl ADD listen_fd failed: %s", strerror(errno));
         goto fail_cleanup;
     }
     ev.events = upstream_ev;
-    ev.data.ptr = &g_upstream_tag;
+    ev.data.u64 = epoll_pointer_token(&g_upstream_tag);
     if (epoll_ctl(epfd, EPOLL_CTL_ADD, upstream_watch_fd, &ev) < 0) {
         log_red("epoll_ctl ADD upstream_fd failed: %s", strerror(errno));
         goto fail_cleanup;
