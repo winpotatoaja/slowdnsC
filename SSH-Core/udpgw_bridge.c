@@ -361,6 +361,11 @@ static int get_flow_id(bridge_assoc_t *assoc,
         pthread_mutex_unlock(&g_lock);
         return -1;
     }
+    if (!slot_out || !previous_out) {
+        pthread_mutex_unlock(&g_lock);
+        errno = EINVAL;
+        return -1;
+    }
     for (i = 0; i < GW_MAX_FLOWS; i++) {
         if (flow_matches(&g_flows[i], assoc, dst)) {
             existing = i;
@@ -379,22 +384,18 @@ static int get_flow_id(bridge_assoc_t *assoc,
     } else {
         i = free_slot != GW_MAX_FLOWS ? free_slot : lru_slot;
         *rebind = g_flows[i].used;
-        if (!g_flows[i].used) {
-            g_flows[i].conid = allocate_id_locked();
-            if (!g_flows[i].conid) {
-                pthread_mutex_unlock(&g_lock);
-                return -1;
-            }
-        }
     }
 
-    if (!slot_out || !previous_out) {
-        pthread_mutex_unlock(&g_lock);
-        errno = EINVAL;
-        return -1;
-    }
+    /* Snapshot before even assigning a new ID to an unused slot. */
     *previous_out = g_flows[i];
     *slot_out = i;
+    if (!g_flows[i].used) {
+        g_flows[i].conid = allocate_id_locked();
+        if (!g_flows[i].conid) {
+            pthread_mutex_unlock(&g_lock);
+            return -1;
+        }
+    }
 
     g_flows[i].used = 1;
     g_flows[i].assoc = assoc;
