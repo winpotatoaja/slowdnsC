@@ -425,8 +425,8 @@ require("static long long now_ms(void);" in core and
 
 # 22. UDP datagram construction failures must release the gateway writer lock,
 # and frame allocation must happen before get_flow_id commits an LRU mapping.
-udp_dispatch = section(udpgw, "static int dispatch_datagram(",
-                       "static int read_gateway_frame(")
+udp_dispatch = section(udpgw, "static int process_datagram_now(",
+                        "static int read_gateway_frame(")
 size_error = udp_dispatch.find("if (frame_len > GW_MAX_FRAME)")
 alloc_error = udp_dispatch.find("if (!frame)")
 flow_mutation = udp_dispatch.find("get_flow_id(assoc")
@@ -611,10 +611,10 @@ require("option hostkey_pin '1'" in uci_config and
 # 33. Reopening the SOCKS UDP gateway starts a fresh remote flow table.
 # Existing local conids must send REBIND again, and the flag is cleared only
 # after the full gateway frame succeeds; send failure restores the prior state.
-gateway_start = section(udpgw, "static int start_gateway_locked(void)",
-                        "static int send_frame(")
-udp_send_transaction = section(udpgw, "static int dispatch_datagram(",
-                               "static int read_gateway_frame(")
+gateway_start = section(udpgw, "/* Called only by the FIFO writer",
+                         "static int process_control_frame_now(")
+udp_send_transaction = section(udpgw, "static int process_datagram_now(",
+                                "static int read_gateway_frame(")
 require("g_flows[i].needs_rebind = 1;" in gateway_start and
         "*rebind = g_flows[i].needs_rebind;" in udpgw and
         "g_flows[flow_slot].needs_rebind = 0;" in udp_send_transaction and
@@ -631,4 +631,38 @@ require("SSH-Core/udpgw_bridge.c" in capacity_compile and
         "SSH-Core/ssh-core.c" in capacity_compile,
         "SOCKS capacity integration harness omits the integrated UDPGW bridge")
 
-print("PASS: thirty-four SSH-Core regression guard groups")
+
+# 35. UDP ASSOCIATE relays accept datagrams only from the TCP control peer IP.
+# The UDP source port may differ, but IPv4/IPv6 address and IPv6 scope must match.
+peer_test = (ROOT / "tests/test-udpgw-peer-validation.c").read_text()
+association_worker = section(udpgw, "static void *association_worker_main(",
+                             "int udpgw_bridge_init(")
+peer_check = section(udpgw, "static int same_peer_ip(",
+                     "static int process_datagram_now(")
+require("getpeername(control_fd" in udpgw and
+        "memcpy(&assoc->peer_addr, &peer_addr, peer_addr_len);" in udpgw and
+        "same_peer_ip(&assoc->peer_addr, assoc->peer_addr_len" in association_worker and
+        "a->sin_addr.s_addr == b->sin_addr.s_addr" in peer_check and
+        "IN6_ARE_ADDR_EQUAL" in peer_check and
+        "a->sin6_scope_id == b->sin6_scope_id" in peer_check and
+        "client4_other" in peer_test and "client6_other" in peer_test,
+        "UDP ASSOCIATE does not enforce the TCP peer IP for IPv4 and IPv6")
+
+# 36. Every gateway write is submitted to one bounded FIFO writer. Connection
+# setup is outside g_write_lock and the nonblocking frame write has one deadline.
+writer_queue = section(udpgw, "static int submit_write_job(",
+                       "static void maybe_send_keepalive(")
+queued_send = section(udpgw, "static int send_frame(",
+                      "static void *gateway_writer_main(")
+require("#define GW_MAX_PENDING_WRITES 256U" in udpgw and
+        "g_write_queue_count >= GW_MAX_PENDING_WRITES" in writer_queue and
+        "pthread_cond_wait(&g_cond, &g_lock)" in writer_queue and
+        "result = process_datagram_now(" in writer_queue and
+        "return submit_write_job(job);" in queued_send and
+        "GW_WRITE_TIMEOUT_MS 750U" in udpgw and
+        "write_full_until(fd, frame, length, deadline_ms)" in udpgw and
+        "start_joinable_worker(&g_writer_thread, gateway_writer_main, NULL)" in udpgw and
+        "pthread_join(g_writer_thread, NULL)" in udpgw,
+        "UDPGW gateway writes are not serialized through a bounded FIFO with shutdown ownership")
+
+print("PASS: thirty-six SSH-Core regression guard groups")
