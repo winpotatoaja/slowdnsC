@@ -493,17 +493,19 @@ rx_waiter = section(tls, "When the RX ring is full, publish the wait state",
                     "poll() reports POLLERR/POLLHUP")
 rx_consumer = section(tls, "ssize_t tls_engine_recv",
                       "int tls_engine_notify_fd")
+ring_header = (ROOT / "spsc_rb.h").read_text()
 ring_read_commit = section(
-    (ROOT / "spsc_rb.h").read_text(),
-    "Sequential consistency also pairs with the TLS Engine RX-space waiter",
-    "return 0;\n}",
+    ring_header,
+    "static inline int spsc_rb_commit_read_seq_cst",
+    "#endif",
 )
 require("__ATOMIC_SEQ_CST" in rx_wait_helper and
         "__ATOMIC_SEQ_CST" in rx_waiter and
         "ring_free_after_rx_wait_publish(&engine->tls_to_ssh)" in rx_waiter and
-        "__ATOMIC_SEQ_CST" in rx_consumer and
+        "spsc_rb_commit_read_seq_cst(&engine->tls_to_ssh" in rx_consumer and
         "__ATOMIC_SEQ_CST" in ring_read_commit and
-        rx_consumer.find("spsc_rb_commit_read(&engine->tls_to_ssh") <
+        "spsc_rb_commit_read_ordered(q, ticket, length, 1)" in ring_read_commit and
+        rx_consumer.find("spsc_rb_commit_read_seq_cst(&engine->tls_to_ssh") <
         rx_consumer.find("__atomic_exchange_n(&engine->rx_space_waiting, 0"),
         "TLS RX-space notification can still lose the consumer's wakeup")
 
