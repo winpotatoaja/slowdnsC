@@ -248,10 +248,15 @@ static inline int spsc_rb_commit_read_ordered(spsc_rb_t *q,
         return -1;
     }
 
-    __atomic_store_n(&q->head.value,
-                     head + (uint32_t)length,
-                     sequentially_consistent ? __ATOMIC_SEQ_CST
-                                             : __ATOMIC_RELEASE);
+    if (sequentially_consistent) {
+        __atomic_store_n(&q->head.value,
+                         head + (uint32_t)length,
+                         __ATOMIC_SEQ_CST);
+    } else {
+        __atomic_store_n(&q->head.value,
+                         head + (uint32_t)length,
+                         __ATOMIC_RELEASE);
+    }
     return 0;
 }
 
