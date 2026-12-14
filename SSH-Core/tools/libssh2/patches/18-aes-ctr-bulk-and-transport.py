@@ -652,7 +652,7 @@ def patch_core(project_root: Path) -> None:
     source = once(
         source,
         "    const char *ssh_cipher_pref =\n"
-        "        \"chacha20-poly1305@openssh.com,aes128-gcm@openssh.com,aes128-ctr,aes256-ctr\";\n"
+        "        ssh_crypto_cipher_preferences();\n"
         "    (void)libssh2_session_method_pref(\n"
         "        session, LIBSSH2_METHOD_CRYPT_CS, ssh_cipher_pref);\n"
         "    (void)libssh2_session_method_pref(\n"
