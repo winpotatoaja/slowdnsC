@@ -407,7 +407,9 @@ queue_timeout = section(
     "long long queued_elapsed = now_msec - c->open_queued_at_ms;",
     "} else if (c->state == ST_SSH_OPENING && c->open_started_ms > 0)",
 )
-require("long long      open_queued_at_ms;" in core and
+require("static long long now_ms(void);" in core and
+        core.find("static long long now_ms(void);") < core.find("static void enqueue_open_client(") and
+        "long long      open_queued_at_ms;" in core and
         "c->open_queued_at_ms = now_ms();" in core and
         "c->open_queued_at_ms = 0;" in core and
         "queued_elapsed >= SSH_OPEN_SOFT_TO_MS" in queue_timeout and
