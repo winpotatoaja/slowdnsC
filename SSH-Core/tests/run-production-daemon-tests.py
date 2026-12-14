@@ -290,7 +290,7 @@ def phase_dns_reserve(server_bin, daemon_bin, hostkey, work_dir):
                 + str(exc) + "\\n--- SSH-Core daemon log ---\\n" +
                 file_text(daemon_log)
             ) from exc
-        if queue_timeout_reply[0:2] != b"\\x05\\x04":
+        if queue_timeout_reply[0:2] != b"\x05\x04":
             raise RuntimeError(
                 "per-target FIFO waiter returned an unexpected SOCKS status: "
                 + repr(queue_timeout_reply) +
