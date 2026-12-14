@@ -513,7 +513,7 @@ require("__ATOMIC_SEQ_CST" in rx_wait_helper and
 
 # 28. The production daemon test harness must define its log-count waiter
 # only once; duplicate definitions silently shadow the first implementation.
-require(len(re.findall(r"^def wait_for_log_count\\(", production_tests, re.MULTILINE)) == 1,
+require(len(re.findall(r"^def wait_for_log_count\(", production_tests, re.MULTILINE)) == 1,
         "production daemon test harness contains duplicate wait_for_log_count definitions")
 
 print("PASS: twenty-eight SSH-Core regression guard groups")
