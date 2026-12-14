@@ -8,6 +8,7 @@ core = (ROOT / "ssh-core.c").read_text()
 capacity = (ROOT / "client_capacity.h").read_text()
 udpgw = (ROOT / "udpgw_bridge.c").read_text()
 production_tests = (ROOT / "tests/run-production-daemon-tests.py").read_text()
+capacity_tests = (ROOT / "tests/socks-capacity.sh").read_text()
 uci_config = (ROOT.parent / "package/passwall-ssh/files/etc/config/passwall-ssh").read_text()
 luci_main = (ROOT.parent / "package/passwall-ssh/files/usr/lib/lua/luci/model/cbi/passwall-ssh/main.lua").read_text()
 tls = (ROOT / "tls_engine.c").read_text()
@@ -614,4 +615,12 @@ require("g_flows[i].needs_rebind = 1;" in gateway_start and
         udp_send_transaction.find("g_flows[flow_slot].needs_rebind = 0;"),
         "existing UDP flows do not rebind after gateway reconnection")
 
-print("PASS: thirty-three SSH-Core regression guard groups")
+# 34. The SOCKS capacity integration harness must compile the same
+# integrated UDPGW bridge object used by the OpenWrt package.
+capacity_compile = section(capacity_tests, "cc -O2 -std=gnu11 -pthread -Wall -Wextra",
+                           "LD_LIBRARY_PATH=")
+require("SSH-Core/udpgw_bridge.c" in capacity_compile and
+        "SSH-Core/ssh-core.c" in capacity_compile,
+        "SOCKS capacity integration harness omits the integrated UDPGW bridge")
+
+print("PASS: thirty-four SSH-Core regression guard groups")
