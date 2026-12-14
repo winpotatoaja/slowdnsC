@@ -431,4 +431,19 @@ require(size_error >= 0 and alloc_error > size_error and
         "free(frame);\n        pthread_mutex_unlock(&g_write_lock);" in udp_dispatch,
         "UDPGW error paths leak the writer mutex or mutate the flow table before frame allocation")
 
-print("PASS: twenty-two SSH-Core regression guard groups")
+
+# 23. Stop and reader cleanup use the same gateway descriptor lock order.
+# stop() must keep g_write_lock until its shutdown() has acted on the captured
+# descriptor, so the reader cannot close it and permit FD-number reuse first.
+stop_body = udpgw[udpgw.find("void udpgw_bridge_stop(void)"):]
+write_lock = stop_body.find("pthread_mutex_lock(&g_write_lock);")
+global_lock = stop_body.find("pthread_mutex_lock(&g_lock);")
+gateway_shutdown = stop_body.find("if (gateway_fd >= 0) (void)shutdown(gateway_fd, SHUT_RDWR);")
+write_unlock = stop_body.find("pthread_mutex_unlock(&g_write_lock);")
+wait_for_workers = stop_body.find("while (g_assoc_count > 0 || g_reader_count > 0)")
+require(write_lock >= 0 and global_lock > write_lock and
+        gateway_shutdown > global_lock and write_unlock > gateway_shutdown and
+        wait_for_workers > write_unlock,
+        "UDPGW stop can race reader close and shutdown a reused gateway FD")
+
+print("PASS: twenty-three SSH-Core regression guard groups")
