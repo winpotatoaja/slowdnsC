@@ -4390,7 +4390,8 @@ static int drain_socks_req_buf(client_conn_t *c, int *eof_out) {
     return 0;
 }
 
-static void handle_client_io(int epfd, client_conn_t *c, uint32_t events) {
+static void handle_client_io(int epfd, client_conn_t *c, uint32_t events,
+                              int client_slot_limit) {
     if (c->state == ST_CLOSING || c->fd < 0) return;
 
     if ((events & EPOLLOUT) && c->ctrl_len > 0) {
@@ -4538,7 +4539,7 @@ static void handle_client_io(int epfd, client_conn_t *c, uint32_t events) {
                 send_socks_err_and_close(epfd, c, 0x01);
                 return;
             }
-            if (udpgw_bridge_start_association(c->fd, cfg.max_clients) < 0) {
+            if (udpgw_bridge_start_association(c->fd, client_slot_limit) < 0) {
                 send_socks_err_and_close(epfd, c, 0x01);
                 return;
             }
@@ -4701,7 +4702,8 @@ static void handle_client_io(int epfd, client_conn_t *c, uint32_t events) {
 
 static int drain_io_worker_completions(int epfd,
                                           io_worker_pool_t *pool,
-                                          io_worker_completion_tracker_t *tracker) {
+                                          io_worker_completion_tracker_t *tracker,
+                                          int client_slot_limit) {
     if (!pool || !tracker) return 0;
     uint32_t workers = io_worker_pool_worker_count(pool);
     io_worker_completion_t completions[32];
@@ -4806,7 +4808,8 @@ static int drain_io_worker_completions(int epfd,
                         completion->status == 0 && completion->result_len > 0U &&
                         !c->client_eof && rb_free_space(&c->c2s) > 0U) {
                         handle_client_io(epfd, c, EPOLLIN |
-                            (c->hup_pending ? EPOLLHUP : EPOLLRDHUP));
+                            (c->hup_pending ? EPOLLHUP : EPOLLRDHUP),
+                            client_slot_limit);
                     } else if (!c->hup_pending && !c->rdhup_pending &&
                                !c->client_dead && !c->fd_close_pending) {
                         uint32_t want = client_rdhup_flag(c);
@@ -7262,7 +7265,7 @@ static int core_worker_run(int argc, char **argv) {
         }
 
         /* Poll completions even if an eventfd notification was lost. */
-        if (drain_io_worker_completions(epfd, io_pool, io_tracker) < 0) {
+        if (drain_io_worker_completions(epfd, io_pool, io_tracker, cfg.max_clients) < 0) {
             log_red("[IO worker] fatal completion/lifetime invariant; stopping relay");
             exit_code = 1;
             request_stop();
@@ -7284,7 +7287,7 @@ static int core_worker_run(int argc, char **argv) {
             uint32_t e = events[i].events;
 
             if (ptr == &g_worker_completion_tag) {
-                if (drain_io_worker_completions(epfd, io_pool, io_tracker) < 0) {
+                if (drain_io_worker_completions(epfd, io_pool, io_tracker, cfg.max_clients) < 0) {
                     log_red("[IO worker] fatal completion/lifetime invariant; stopping relay");
                     exit_code = 1;
                     request_stop();
@@ -7296,7 +7299,7 @@ static int core_worker_run(int argc, char **argv) {
             uint64_t client_id = 0;
             if (client_event_token_decode(event_token, &client_id)) {
                 client_conn_t *c = find_client_by_id(client_id);
-                if (c) handle_client_io(epfd, c, e);
+                if (c) handle_client_io(epfd, c, e, cfg.max_clients);
                 continue;
             }
 
@@ -7772,7 +7775,7 @@ static int core_worker_run(int argc, char **argv) {
         (void)io_worker_pool_request_stop(io_pool, 1);
         if (io_worker_pool_join(io_pool, SHUTDOWN_IO_TIMEOUT_MS) != 0)
             log_yellow("I/O worker pool join timed out; retaining referenced client storage");
-        if (drain_io_worker_completions(epfd, io_pool, io_tracker) < 0)
+        if (drain_io_worker_completions(epfd, io_pool, io_tracker, cfg.max_clients) < 0)
             exit_code = 1;
     }
     while (g_clients) {
@@ -7881,7 +7884,7 @@ fail_cleanup:
     if (io_pool) {
         (void)io_worker_pool_request_stop(io_pool, 1);
         if (io_worker_pool_join(io_pool, SHUTDOWN_IO_TIMEOUT_MS) == 0) {
-            if (io_tracker && drain_io_worker_completions(epfd, io_pool, io_tracker) < 0)
+            if (io_tracker && drain_io_worker_completions(epfd, io_pool, io_tracker, cfg.max_clients) < 0)
                 log_red("[IO worker] startup cleanup found a completion invariant failure");
             if (io_tracker && io_worker_completion_tracker_outstanding(io_tracker) == 0U)
                 (void)io_worker_completion_tracker_destroy(io_tracker);
