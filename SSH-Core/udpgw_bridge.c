@@ -349,7 +349,8 @@ static uint16_t allocate_id_locked(void)
 static int get_flow_id(bridge_assoc_t *assoc,
                        const struct sockaddr_storage *dst,
                        const struct sockaddr_storage *client,
-                       socklen_t client_len, uint16_t *id, int *rebind)
+                       socklen_t client_len, uint16_t *id, int *rebind,
+                       size_t *slot_out, bridge_flow_t *previous_out)
 {
     size_t i, existing = GW_MAX_FLOWS, free_slot = GW_MAX_FLOWS;
     size_t lru_slot = 0;
@@ -387,6 +388,14 @@ static int get_flow_id(bridge_assoc_t *assoc,
         }
     }
 
+    if (!slot_out || !previous_out) {
+        pthread_mutex_unlock(&g_lock);
+        errno = EINVAL;
+        return -1;
+    }
+    *previous_out = g_flows[i];
+    *slot_out = i;
+
     g_flows[i].used = 1;
     g_flows[i].assoc = assoc;
     g_flows[i].family = dst->ss_family;
@@ -420,6 +429,9 @@ static int dispatch_datagram(bridge_assoc_t *assoc,
     unsigned char flags = 0, *frame;
     uint16_t id;
     int rebind;
+    size_t flow_slot = 0U;
+    bridge_flow_t previous_flow;
+    int flow_updated = 0;
 
     if (parse_socks_udp(packet, packet_len, &dst, &dst_len,
                         &payload, &payload_len) < 0)
@@ -461,11 +473,13 @@ static int dispatch_datagram(bridge_assoc_t *assoc,
         return -1;
     }
 
-    if (get_flow_id(assoc, &dst, client, client_len, &id, &rebind) < 0) {
+    if (get_flow_id(assoc, &dst, client, client_len, &id, &rebind,
+                     &flow_slot, &previous_flow) < 0) {
         free(frame);
         pthread_mutex_unlock(&g_write_lock);
         return -1;
     }
+    flow_updated = 1;
     if (rebind) flags |= GW_REBIND;
 
     frame[0] = flags;
@@ -485,6 +499,17 @@ static int dispatch_datagram(bridge_assoc_t *assoc,
 
     {
         int rc = send_gateway_frame_locked(frame, frame_len);
+        if (rc < 0 && flow_updated) {
+            /*
+             * The reader takes g_write_lock before dispatching replies, and
+             * association cleanup uses the same lock. Restore the exact old
+             * slot before a late reply or teardown can observe the tentative
+             * mapping.
+             */
+            pthread_mutex_lock(&g_lock);
+            g_flows[flow_slot] = previous_flow;
+            pthread_mutex_unlock(&g_lock);
+        }
         pthread_mutex_unlock(&g_write_lock);
         free(frame);
         return rc;
@@ -570,7 +595,9 @@ static void *gateway_reader_main(void *opaque)
         unsigned char *frame = NULL;
         size_t length = 0;
         if (read_gateway_frame(fd, &frame, &length) < 0) break;
+        pthread_mutex_lock(&g_write_lock);
         dispatch_gateway_frame(frame, length);
+        pthread_mutex_unlock(&g_write_lock);
         free(frame);
     }
 
@@ -704,6 +731,7 @@ static void remove_association(bridge_assoc_t *assoc)
 {
     bridge_assoc_t **link;
     size_t i;
+    pthread_mutex_lock(&g_write_lock);
     pthread_mutex_lock(&g_lock);
     link = &g_associations;
     while (*link && *link != assoc) link = &(*link)->next;
@@ -725,6 +753,7 @@ static void remove_association(bridge_assoc_t *assoc)
     }
     pthread_cond_broadcast(&g_cond);
     pthread_mutex_unlock(&g_lock);
+    pthread_mutex_unlock(&g_write_lock);
 }
 
 static void *association_worker_main(void *opaque)
