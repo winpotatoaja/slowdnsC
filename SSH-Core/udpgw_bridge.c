@@ -789,7 +789,6 @@ static void remove_association(bridge_assoc_t *assoc)
     while (*link && *link != assoc) link = &(*link)->next;
     if (*link == assoc) {
         *link = assoc->next;
-        if (g_assoc_count > 0) g_assoc_count--;
     }
     for (i = 0; i < GW_MAX_FLOWS; i++) {
         if (g_flows[i].used && g_flows[i].assoc == assoc) {
@@ -803,9 +802,17 @@ static void remove_association(bridge_assoc_t *assoc)
             g_flows[i].last_used_ms = now_ms();
         }
     }
-    pthread_cond_broadcast(&g_cond);
     pthread_mutex_unlock(&g_lock);
     pthread_mutex_unlock(&g_write_lock);
+}
+
+/* Keep the association counted until sockets are closed and FD slots released. */
+static void finish_association_worker(void)
+{
+    pthread_mutex_lock(&g_lock);
+    if (g_assoc_count > 0U) g_assoc_count--;
+    pthread_cond_broadcast(&g_cond);
+    pthread_mutex_unlock(&g_lock);
 }
 
 static void *association_worker_main(void *opaque)
@@ -912,6 +919,7 @@ done:
         while (slots-- > 0U)
             ssh_core_release_client_slot();
     }
+    finish_association_worker();
     return NULL;
 }
 
@@ -1008,6 +1016,7 @@ int udpgw_bridge_start_association(int control_fd, int client_slot_limit)
         /* Only the additional UDP slot was reserved here; the caller retains
          * the original accepted-control slot after this function fails. */
         ssh_core_release_client_slot();
+        finish_association_worker();
         return -1;
     }
     return 0;
