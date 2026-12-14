@@ -1384,8 +1384,7 @@ static int parse_int_range(const char *s, int min_val, int max_val, int *out) {
 static uint64_t current_nofile_soft_limit(void) {
     struct rlimit limit;
     if (getrlimit(RLIMIT_NOFILE, &limit) < 0) {
-        return (uint64_t)DEFAULT_MAX_CLIENTS_FALLBACK *
-               (uint64_t)SSH_CORE_CLIENT_FD_COST +
+        return (uint64_t)DEFAULT_MAX_CLIENTS_FALLBACK +
                (uint64_t)SSH_CORE_CLIENT_FD_RESERVE;
     }
     if (limit.rlim_cur == RLIM_INFINITY) return UINT64_MAX;
