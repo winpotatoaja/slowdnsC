@@ -439,7 +439,7 @@ stop_body = udpgw[udpgw.find("void udpgw_bridge_stop(void)"):]
 write_lock = stop_body.find("pthread_mutex_lock(&g_write_lock);")
 global_lock = stop_body.find("pthread_mutex_lock(&g_lock);")
 gateway_shutdown = stop_body.find("if (gateway_fd >= 0) (void)shutdown(gateway_fd, SHUT_RDWR);")
-write_unlock = stop_body.find("pthread_mutex_unlock(&g_write_lock);")
+write_unlock = stop_body.find("pthread_mutex_unlock(&g_write_lock);", gateway_shutdown)
 wait_for_workers = stop_body.find("while (g_assoc_count > 0 || g_reader_count > 0)")
 require(write_lock >= 0 and global_lock > write_lock and
         gateway_shutdown > global_lock and write_unlock > gateway_shutdown and
