@@ -446,4 +446,65 @@ require(write_lock >= 0 and global_lock > write_lock and
         wait_for_workers > write_unlock,
         "UDPGW stop can race reader close and shutdown a reused gateway FD")
 
-print("PASS: twenty-three SSH-Core regression guard groups")
+
+# 24. Raw HTTP detection understands leading payload macros before expansion,
+# including [method], method rotations/random choices, and line-break macros.
+http_detector = section(
+    core,
+    "static const char *skip_http_leading_line_macros",
+    "static int starts_with_connect_request",
+)
+require("skip_http_leading_line_macros(s)" in http_detector and
+        'strncasecmp(p, "[method]", 8)' in http_detector and
+        'strncasecmp(p, "[rotate=", 8)' in http_detector and
+        'strncasecmp(p, "[random=", 8)' in http_detector and
+        'strncasecmp(p, "[crlf]", 6)' in http_detector and
+        'strncasecmp(p, "[lf]", 4)' in http_detector and
+        'strncasecmp(p, "[cr]", 4)' in http_detector and
+        "if (item == end) return 0;" in http_detector,
+        "raw HTTP detector does not recognize leading method/line macros or rejects empty method lists")
+require("raw_payload && starts_with_http_request(raw_payload)" in core,
+        "HTTP ALPN decision no longer uses the macro-aware raw payload detector")
+
+# 25. Backslash-unescape allocation failures must propagate as NULL rather
+# than returning silently truncated payload data.
+unescape = section(core, "static char *unescape_backslashes",
+                   "static int gen_ws_key")
+require("if (!src)" in unescape and "if (sb.failed)" in unescape and
+        "free(sb.data);" in unescape and "if (!sb.data) {" in unescape and
+        "if (!sb.data) return NULL;" in unescape,
+        "unescape_backslashes does not propagate input/allocation failure")
+
+# 26. All pointer-valued epoll cookies are written through u64 so 32-bit
+# pointer assignments cannot leave stale upper bits that resemble CLIENT_EVENT_TAG.
+require("static uint64_t epoll_pointer_token(const void *ptr)" in core and
+        "return (uint64_t)(uintptr_t)ptr;" in core and
+        ".data.ptr" not in core and
+        ".data.u64 = epoll_pointer_token(" in core and
+        "ev.data.u64 = epoll_pointer_token(&g_upstream_tag);" in core,
+        "epoll pointer sentinels are not explicitly zero-extended into the u64 event field")
+
+# 27. The TLS RX-full wake handshake is sequentially consistent across the
+# waiter flag and ring head publication, preventing both threads from seeing
+# the old state on weakly ordered architectures.
+rx_wait_helper = section(tls, "static int ring_free_after_rx_wait_publish",
+                         "/* Nonblocking readiness probe")
+rx_waiter = section(tls, "When the RX ring is full, publish the wait state",
+                    "/* poll() reports POLLERR/POLLHUP")
+rx_consumer = section(tls, "ssize_t tls_engine_recv",
+                      "int tls_engine_notify_fd")
+ring_read_commit = section(
+    (ROOT / "spsc_rb.h").read_text(),
+    "Sequential consistency also pairs with the TLS Engine RX-space waiter",
+    "return 0;\n}",
+)
+require("__ATOMIC_SEQ_CST" in rx_wait_helper and
+        "__ATOMIC_SEQ_CST" in rx_waiter and
+        "ring_free_after_rx_wait_publish(&engine->tls_to_ssh)" in rx_waiter and
+        "__ATOMIC_SEQ_CST" in rx_consumer and
+        "__ATOMIC_SEQ_CST" in ring_read_commit and
+        rx_consumer.find("spsc_rb_commit_read(&engine->tls_to_ssh") <
+        rx_consumer.find("__atomic_exchange_n(&engine->rx_space_waiting, 0"),
+        "TLS RX-space notification can still lose the consumer's wakeup")
+
+print("PASS: twenty-seven SSH-Core regression guard groups")
