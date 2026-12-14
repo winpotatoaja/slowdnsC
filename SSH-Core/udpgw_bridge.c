@@ -435,11 +435,11 @@ static int dispatch_datagram(bridge_assoc_t *assoc,
         pthread_mutex_unlock(&g_write_lock);
         return -1;
     }
-    if (get_flow_id(assoc, &dst, client, client_len, &id, &rebind) < 0) {
-        pthread_mutex_unlock(&g_write_lock);
-        return -1;
-    }
-
+    /*
+     * Validate and allocate the frame before mutating the flow table. This
+     * keeps an allocation/size failure from committing an LRU rebind which
+     * the gateway never receives.
+     */
     if (dst.ss_family == AF_INET) {
         const struct sockaddr_in *a = (const struct sockaddr_in *)&dst;
         ip_len = 4;
@@ -450,11 +450,23 @@ static int dispatch_datagram(bridge_assoc_t *assoc,
         flags |= GW_IPV6;
         if (ntohs(a->sin6_port) == 53) flags |= GW_DNS;
     }
-    if (rebind) flags |= GW_REBIND;
     frame_len = 3U + ip_len + 2U + payload_len;
-    if (frame_len > GW_MAX_FRAME) return -1;
+    if (frame_len > GW_MAX_FRAME) {
+        pthread_mutex_unlock(&g_write_lock);
+        return -1;
+    }
     frame = (unsigned char *)malloc(frame_len);
-    if (!frame) return -1;
+    if (!frame) {
+        pthread_mutex_unlock(&g_write_lock);
+        return -1;
+    }
+
+    if (get_flow_id(assoc, &dst, client, client_len, &id, &rebind) < 0) {
+        free(frame);
+        pthread_mutex_unlock(&g_write_lock);
+        return -1;
+    }
+    if (rebind) flags |= GW_REBIND;
 
     frame[0] = flags;
     frame[1] = (unsigned char)(id & 0xffU);
