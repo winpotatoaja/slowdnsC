@@ -40,13 +40,29 @@ jobs:
           test -s UDP-Custom/src/quic_transport.c
           test -s UDP-Custom/src/quic_gnutls_tls.c
           test -s UDP-Custom/cmd/udpc-hysteria-socks5/main.c
+          test -s UDP-Custom/patches/ngtcp2/0001-debug-log-internal-errors.patch
+          test -s UDP-Custom/scripts/build-ngtcp2-gnutls.sh
           test -s package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh
 
           sh -n UDP-Custom/scripts/openwrt25-x86_64/build.sh
+          sh -n UDP-Custom/scripts/build-ngtcp2-gnutls.sh
           sh -n package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh
           grep -Fxq 'NGTCP2_VERSION=1.26.0' UDP-Custom/scripts/openwrt25-x86_64/build.sh
-          grep -Fxq 'PKG_RELEASE:=8' UDP-Custom/scripts/openwrt25-x86_64/package/Makefile
-          grep -Fxq 'PKG_RELEASE:=8' UDP-Custom/openwrt-package/Makefile
+          grep -Fxq 'PKG_RELEASE:=9' UDP-Custom/scripts/openwrt25-x86_64/package/Makefile
+          grep -Fxq 'PKG_RELEASE:=9' UDP-Custom/openwrt-package/Makefile
+          grep -Fxq 'DEBUG_LOG=1' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh
+          grep -Fq 'NGTCP2_DEBUG_PATCH=' UDP-Custom/scripts/openwrt25-x86_64/build.sh
+          grep -Fq 'DEBUG_PATCH=' UDP-Custom/scripts/build-ngtcp2-gnutls.sh
+          grep -Fq 'reason=stream_reorder_buffer_fragmented' UDP-Custom/patches/ngtcp2/0001-debug-log-internal-errors.patch
+          grep -Fq 'reason=glitch_rate_limit_exceeded' UDP-Custom/patches/ngtcp2/0001-debug-log-internal-errors.patch
+          if grep -R -n 'UDPC_DEBUG' UDP-Custom package/passwall-ssh; then
+            echo "::error::The old UDPC_DEBUG switch must not remain."
+            false
+          fi
+          if grep -Fq 's:option(Flag, "debug_log"' package/passwall-ssh/files/usr/lib/lua/luci/model/cbi/passwall-ssh/main.lua; then
+            echo "::error::Debug logging must not have a LuCI checkbox."
+            false
+          fi
           grep -Fq 'PROJECT_DIR="$REPO_ROOT/UDP-Custom"' UDP-Custom/scripts/openwrt25-x86_64/build.sh
 
           echo "PASS: OpenWrt 25.12.5 x86_64 UDP Custom source checks."
