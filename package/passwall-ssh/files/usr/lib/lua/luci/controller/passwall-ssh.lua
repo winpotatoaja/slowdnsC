@@ -711,34 +711,6 @@ function action_get_log()
     local uci = require("luci.model.uci").cursor()
     local active_id = uci:get("passwall-ssh", "main", "selected_profile") or ""
     local active_mode = (active_id ~= "") and (uci:get("passwall-ssh", active_id, "type") or "ssh") or "ssh"
-    local debug_marker = io.open("/var/run/passwall-ssh-udpcustom/debug.enabled", "r")
-    local debug_enabled = debug_marker ~= nil
-    if debug_marker then
-        debug_marker:close()
-    end
-    if debug_enabled and active_mode == "udpcustom" then
-        local corelog = io.open("/var/run/passwall-ssh-udpcustom/udp-custom.log", "r")
-        if corelog then
-            local lines = {}
-            for line in corelog:lines() do
-                lines[#lines + 1] = line
-                if #lines > 100 then
-                    table.remove(lines, 1)
-                end
-            end
-            corelog:close()
-
-            if #lines > 0 then
-                local escaped_lines = {}
-                for i = 1, #lines do
-                    escaped_lines[i] = escape_log_line(lines[i])
-                end
-                data = data .. "\nUDP Custom core output (last 100 lines):\n"
-                    .. table.concat(escaped_lines, "\n")
-            end
-        end
-    end
-
     luci.http.prepare_content("text/plain")
     luci.http.write(data ~= "" and data or "Loading...")
 end
