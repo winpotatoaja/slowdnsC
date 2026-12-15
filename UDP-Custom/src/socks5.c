@@ -88,7 +88,7 @@ struct s5_io_stats {
 static void s5_error(char *dst,size_t cap,const char *s){if(dst&&cap)(void)snprintf(dst,cap,"%s",s?s:"SOCKS5 error");}
 static int s5_debug_enabled(void)
 {
-    const char *value = getenv("UDPC_DEBUG");
+    const char *value = getenv("DEBUG_LOG");
     return value != NULL && strcmp(value, "1") == 0;
 }
 static uint64_t s5_monotonic_ms(void){
@@ -379,7 +379,7 @@ static int s5_pending_handle_request(
         }
         if (udpc_hysteria_tcp_open_start(client, host, port, &stream, error, cap) != 0) {
             if (s5_debug_enabled())
-                fprintf(stderr, "[UDPC-DEBUG] TCP CONNECT open start failed for %s:%u: %s\n",
+                fprintf(stderr, "[DEBUG_LOG][SOCKS5] TCP CONNECT open start failed for %s:%u: %s\n",
                     host, (unsigned int)port,
                     error && cap && error[0] ? error : "unknown error");
             s5_pending_queue_reply(pending, S5_FAIL);
@@ -411,7 +411,7 @@ static int s5_pending_handle_request(
             else if (ua == NULL) ua = &uas[i];
         }
         if (s5_debug_enabled())
-            fprintf(stderr, "[UDPC-DEBUG] UDP ASSOCIATE: ATYP=%u active=%zu/%u\n",
+            fprintf(stderr, "[DEBUG_LOG][SOCKS5] UDP ASSOCIATE: ATYP=%u active=%zu/%u\n",
                     (unsigned int)atyp, active, (unsigned int)S5_MAX_UDP_ASSOC);
         if (ua == NULL) {
             s5_pending_queue_reply(pending, S5_FAIL);
@@ -421,7 +421,7 @@ static int s5_pending_handle_request(
         if (s5_make_udp(pending->fd, &relay, &bound, &bound_len) != 0) {
             saved_errno = errno;
             if (s5_debug_enabled())
-                fprintf(stderr, "[UDPC-DEBUG] UDP relay creation failed: %s\n",
+                fprintf(stderr, "[DEBUG_LOG][SOCKS5] UDP relay creation failed: %s\n",
                         strerror(saved_errno));
             s5_pending_queue_reply(pending, S5_FAIL);
             return 0;
@@ -430,14 +430,14 @@ static int s5_pending_handle_request(
             saved_errno = errno;
             close(relay);
             if (s5_debug_enabled())
-                fprintf(stderr, "[UDPC-DEBUG] UDP control peer lookup failed: %s\n",
+                fprintf(stderr, "[DEBUG_LOG][SOCKS5] UDP control peer lookup failed: %s\n",
                         strerror(saved_errno));
             s5_pending_queue_reply(pending, S5_FAIL);
             return 0;
         }
         if (udpc_hysteria_udp_session_open_start(client, &session, error, cap) != 0) {
             if (s5_debug_enabled())
-                fprintf(stderr, "[UDPC-DEBUG] UDP association open start failed: %s\n",
+                fprintf(stderr, "[DEBUG_LOG][SOCKS5] UDP association open start failed: %s\n",
                     error && cap && error[0] ? error : "unknown error");
             close(relay);
             s5_pending_queue_reply(pending, S5_FAIL);
@@ -641,7 +641,7 @@ static void s5_process_udp(struct s5_udp_assoc*ua){
                         p.host,(unsigned int)p.port,err);
             }else if(accepted_frames == 0){
                 if(s5_debug_enabled())
-                    fprintf(stderr,"[UDPC-DEBUG] UDP datagram dropped by QUIC congestion control: %s:%u\n",
+                    fprintf(stderr,"[DEBUG_LOG][SOCKS5] UDP datagram dropped by QUIC congestion control: %s:%u\n",
                             p.host,(unsigned int)p.port);
             }else{
                 ua->outbound_packets++;
@@ -733,7 +733,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
             if(pending[i].active &&
                s5_monotonic_ms() >= pending[i].deadline_ms){
                 if(s5_debug_enabled())
-                    fprintf(stderr,"[UDPC-DEBUG] SOCKS5 handshake timed out\n");
+                    fprintf(stderr,"[DEBUG_LOG][SOCKS5] SOCKS5 handshake timed out\n");
                 s5_pending_drop(&pending[i]);
             }
         }
@@ -824,7 +824,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                     if(fd<0){
                         if(errno==EINTR)continue;
                         if(errno!=EAGAIN&&errno!=EWOULDBLOCK&&s5_debug_enabled())
-                            fprintf(stderr,"[UDPC-DEBUG] SOCKS accept failed: %s\n",strerror(errno));
+                            fprintf(stderr,"[DEBUG_LOG][SOCKS5] SOCKS accept failed: %s\n",strerror(errno));
                         break;
                     }
                     if(s5_nonblock(fd)!=0){close(fd);continue;}
@@ -964,7 +964,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                             if(s5_debug_enabled()) {
                                 int saved_errno = errno;
                                 fprintf(stderr,
-                                    "[UDPC-DEBUG] local TCP send on POLLHUP: errno=%d (%s)\n",
+                                    "[DEBUG_LOG][SOCKS5] local TCP send on POLLHUP: errno=%d (%s)\n",
                                     saved_errno, strerror(saved_errno));
                             }
                             s5_drop_peer(p);
@@ -975,7 +975,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                         if(s5_debug_enabled()) {
                             int saved_errno = n < 0 ? errno : 0;
                             fprintf(stderr,
-                                "[UDPC-DEBUG] local TCP send failed: result=%zd errno=%d (%s)\n",
+                                "[DEBUG_LOG][SOCKS5] local TCP send failed: result=%zd errno=%d (%s)\n",
                                 n, saved_errno,
                                 saved_errno ? strerror(saved_errno) : "not set");
                         }
@@ -1029,7 +1029,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
             int open_rv=udpc_hysteria_tcp_open_progress(p->stream,error,cap);
             if(open_rv<0){
                 if(s5_debug_enabled())
-                    fprintf(stderr,"[UDPC-DEBUG] Hysteria TCP stream open failed for %s:%u: %s\n",
+                    fprintf(stderr,"[DEBUG_LOG][SOCKS5] Hysteria TCP stream open failed for %s:%u: %s\n",
                             p->destination_host,(unsigned int)p->destination_port,
                             error&&cap&&error[0]?error:"unknown error");
                 udpc_hysteria_tcp_close(p->stream);
@@ -1048,7 +1048,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                     ua->session,error,cap);
                 if(open_rv<0){
                     if(s5_debug_enabled())
-                        fprintf(stderr,"[UDPC-DEBUG] Hysteria UDP association open failed: %s\n",
+                        fprintf(stderr,"[DEBUG_LOG][SOCKS5] Hysteria UDP association open failed: %s\n",
                                 error&&cap&&error[0]?error:"unknown error");
                     udpc_hysteria_udp_session_close(ua->session);
                     ua->session=NULL;
@@ -1082,7 +1082,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                         peers[idx].stream,error,cap);
                     if(progress_rv<0){
                         if(s5_debug_enabled())
-                            fprintf(stderr,"[UDPC-DEBUG] TCP stream write progress failed for %s:%u: %s\n",
+                            fprintf(stderr,"[DEBUG_LOG][SOCKS5] TCP stream write progress failed for %s:%u: %s\n",
                                 peers[idx].destination_host,
                                 (unsigned int)peers[idx].destination_port,
                                 error&&cap&&error[0]?error:"unknown error");
@@ -1138,7 +1138,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                     if(s5_debug_enabled()) {
                         int saved_errno = sent < 0 ? errno : 0;
                         fprintf(stderr,
-                            "[UDPC-DEBUG] local TCP RX-drain send failed: result=%zd errno=%d (%s)\n",
+                            "[DEBUG_LOG][SOCKS5] local TCP RX-drain send failed: result=%zd errno=%d (%s)\n",
                             sent, saved_errno,
                             saved_errno ? strerror(saved_errno) : "not set");
                     }
