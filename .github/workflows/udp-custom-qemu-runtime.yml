@@ -1,20 +1,11 @@
 name: UDP Custom - OpenWrt QEMU Runtime Test
 
 on:
-  push:
-    branches:
-      - fix/udpgw-mutex-open-queue-starvation
-    paths:
-      - "UDP-Custom/**"
-      - "package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh"
-      - ".github/workflows/build-udp-custom-openwrt25-x86_64.yml"
-      - ".github/workflows/udp-custom-qemu-runtime.yml"
   workflow_dispatch:
     inputs:
       artifact_run_id:
-        description: Optional successful build run ID; empty builds this commit
-        required: false
-        default: ""
+        description: Required ID of an existing successful run containing the UDP Custom APK artifact
+        required: true
         type: string
       server:
         description: UDP Custom server host
@@ -75,41 +66,12 @@ permissions:
   actions: read
 
 concurrency:
-  group: udp-custom-qemu-runtime-current-build-${{ github.ref }}
+  group: udp-custom-qemu-runtime-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  protocol-tests:
-    name: Native C tests for external APK mode
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.artifact_run_id != '' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install test dependencies
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential libssl-dev
-      - name: Build and run C protocol tests
-        working-directory: UDP-Custom
-        run: |
-          set -euo pipefail
-          make clean
-          make test
-
-  build-apk:
-    name: Build APK from the current commit
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.artifact_run_id == '' }}
-    uses: ./.github/workflows/build-udp-custom-openwrt25-x86_64.yml
-
   qemu-runtime:
     name: Boot OpenWrt 25.12.5 in QEMU and test UDP Custom
-    needs: [protocol-tests, build-apk]
-    if: >-
-      ${{ always() &&
-          (needs.protocol-tests.result == 'success' || needs.protocol-tests.result == 'skipped') &&
-          (needs.build-apk.result == 'success' || needs.build-apk.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -125,15 +87,7 @@ jobs:
       ENABLE_NETEM_STRESS: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_netem_stress }}
 
     steps:
-      - name: Download APK built by this workflow run
-        if: ${{ inputs.artifact_run_id == '' }}
-        uses: actions/download-artifact@v4
-        with:
-          name: udp-custom-openwrt-25.12.5-x86_64-test
-          path: dist
-
-      - name: Download explicitly selected APK run
-        if: ${{ inputs.artifact_run_id != '' }}
+      - name: Download APK from the selected existing run
         uses: actions/download-artifact@v4
         with:
           name: udp-custom-openwrt-25.12.5-x86_64-test
@@ -161,8 +115,11 @@ jobs:
             (cd "$(dirname "$SUMS_FILE")" && sha256sum -c SHA256SUMS)
           fi
 
+          if [[ -z "$INPUT_RUN_ID" || ! "$INPUT_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::artifact_run_id must identify an existing successful build run."
+            exit 1
+          fi
           SELECTED_RUN_ID="$INPUT_RUN_ID"
-          [[ -n "$SELECTED_RUN_ID" ]] || SELECTED_RUN_ID="$GITHUB_RUN_ID"
           echo "artifact_run_id=$SELECTED_RUN_ID" >> "$GITHUB_OUTPUT"
           echo "APK source run: $SELECTED_RUN_ID"
           echo "APK file: ${APK_FILES[0]}"
@@ -559,6 +516,15 @@ jobs:
           gzip -dc "$RUNNER_TEMP/$IMAGE" > "$RUNNER_TEMP/openwrt-qemu.img"
           test -s "$RUNNER_TEMP/openwrt-qemu.img"
           test -s "$RUNNER_TEMP/$KERNEL"
+
+      - name: Install QEMU host dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends expect qemu-system-x86 qemu-utils
+          command -v expect
+          command -v qemu-system-x86_64
 
       - name: Boot OpenWrt and run UDP Custom tests
         shell: bash
