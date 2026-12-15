@@ -499,7 +499,7 @@ jobs:
               apk add --allow-untrusted --no-cache /tmp/udp-custom.apk || fail "UDP Custom APK install failed"
           fi
           if [ "$FAILED" -eq 0 ]; then
-              install -m 0755 /tmp/udp-custom-runtime /usr/bin/udp-custom || fail "patched runtime binary install failed"
+              cp /tmp/udp-custom-runtime /usr/bin/udp-custom && chmod 0755 /usr/bin/udp-custom || fail "patched runtime binary copy failed"
               echo "Runtime binary SHA256: $(sha256sum /usr/bin/udp-custom | awk '{print $1}')"
           fi
           if [ "$FAILED" -ne 0 ]; then
