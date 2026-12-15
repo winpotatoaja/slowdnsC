@@ -278,6 +278,30 @@ jobs:
                   return reply
               raise TimeoutError(f"no matching DNS reply from {dns}")
 
+          def direct_dns_control(dns, ident, query):
+              sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+              sock.settimeout(3)
+              try:
+                  sock.sendto(query, (dns, 53))
+                  deadline = time.monotonic() + 3
+                  while time.monotonic() < deadline:
+                      data, _ = sock.recvfrom(8192)
+                      if len(data) < 12 or struct.unpack("!H", data[:2])[0] != ident:
+                          continue
+                      flags = struct.unpack("!H", data[2:4])[0]
+                      if (flags & 0x8000) and (flags & 0x000F) == 0:
+                          print(
+                              f"PASS: direct large-DNS control resolver={dns} "
+                              f"query_bytes={len(query)} reply_bytes={len(data)}"
+                          )
+                          return True
+                      raise RuntimeError(f"direct DNS error from {dns}: flags=0x{flags:04x}")
+              except Exception as exc:
+                  print(f"WARN: direct large-DNS control via {dns} unavailable: {exc}")
+              finally:
+                  sock.close()
+              return False
+
           def check_large_udp_fragments(assoc):
               label = assoc["label"]
               # UDP-Custom caps each internal UDP wire frame at 1000 bytes.
@@ -288,6 +312,9 @@ jobs:
                   ident, query = build_dns_query("example.com", 1, padding)
                   if len(query) <= 1000:
                       raise RuntimeError(f"fragmentation probe is too small: {len(query)} bytes")
+                  # Send the exact same padded DNS message outside the tunnel first.
+                  # This separates resolver/query acceptance from UDP-Custom fragmentation.
+                  direct_dns_control("1.1.1.1", ident, query)
                   success = False
                   errors = []
                   for dns in ("1.1.1.1", "8.8.8.8"):
