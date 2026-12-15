@@ -388,7 +388,7 @@ jobs:
               }
           }
 
-          send "ip link set lo up; echo 'Waiting for QEMU LAN to become reachable...'; for n in \$(seq 1 45); do wget -qO /tmp/guest-test.sh http://192.168.1.2:8765/guest-test.sh && break; sleep 1; done; if [ -s /tmp/guest-test.sh ]; then chmod 755 /tmp/guest-test.sh && sh /tmp/guest-test.sh; else echo 'FAIL: guest-test.sh not reachable after 45 seconds'; echo QEMU_RUNTIME_RESULT=FAIL; fi\r"
+          send "ip link set lo up; echo 'Waiting for QEMU LAN to become reachable...'; for n in \$(seq 1 45); do wget -qO /tmp/guest-test.sh http://192.168.1.2:8765/guest-test.sh && break; sleep 1; done; test -s /tmp/guest-test.sh && { chmod 755 /tmp/guest-test.sh && sh /tmp/guest-test.sh; } || { echo 'FAIL: guest-test.sh not reachable or guest script failed'; echo QEMU_RUNTIME_RESULT=FAIL; }\r"
           set timeout 1800
           expect {
               -re {QEMU_RUNTIME_RESULT=PASS} {
