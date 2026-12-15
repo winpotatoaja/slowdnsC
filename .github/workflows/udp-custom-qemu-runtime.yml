@@ -331,8 +331,8 @@ jobs:
 
           def check_large_udp_fragments(assoc):
               label = assoc["label"]
-              # 1100-byte DNS query must fit one Hysteria DATAGRAM.
-              # 1200-byte DNS query must be split into two Hysteria DATAGRAMs.
+              # 1100-byte DNS query is one Hysteria DATAGRAM; 1200 bytes needs
+              # two protocol fragments at the production 1133-byte wire cap.
               outcomes = []
               time.sleep(0.5)  # let prior QUIC ACKs drain before the probes
               for padding in (1056, 1156):
@@ -342,9 +342,9 @@ jobs:
                   expected_fragments = 1 if (21 + len(query)) <= 1133 else 2
                   mode = "single-DATAGRAM" if expected_fragments == 1 else "two-fragment"
 
-                  # These controls are diagnostic only. Public runner egress may
-                  # block large UDP while allowing DNS-over-TCP; never let that
-                  # prevent the tunneled one-frame and fragmented probes running.
+                  # Establish whether this runner can send the same large UDP
+                  # query directly. A timeout on both paths is environmental
+                  # ambiguity, not evidence that the tunnel's fragmenter failed.
                   tcp_ok = direct_dns_tcp_control("1.1.1.1", ident, query)
                   direct_udp_ok = direct_dns_control("1.1.1.1", ident, query)
                   print(
@@ -367,14 +367,21 @@ jobs:
                       except Exception as exc:
                           errors.append(f"{dns}: {exc}")
                   if not success:
-                      print(
-                          f"FAIL: outbound UDP {mode} query_bytes={len(query)} "
-                          f"expected_fragments={expected_fragments}: " + "; ".join(errors)
-                      )
-                  outcomes.append((mode, len(query), success, "; ".join(errors)))
+                      detail = "; ".join(errors)
+                      if direct_udp_ok:
+                          print(
+                              f"FAIL: outbound UDP {mode} query_bytes={len(query)} "
+                              f"despite working direct UDP control: {detail}"
+                          )
+                      else:
+                          print(
+                              f"WARN: INCONCLUSIVE outbound UDP {mode} query_bytes={len(query)}; "
+                              f"direct UDP control also unavailable: {detail}"
+                          )
+                  outcomes.append((mode, len(query), success, direct_udp_ok, "; ".join(errors)))
 
-              # Run inbound reassembly even if outbound UDP probes failed. This
-              # keeps TX fragmentation and RX reassembly results independent.
+              # Independently validate incoming multi-fragment reassembly using
+              # a DNSSEC answer larger than the one-frame payload budget.
               inbound_ok = False
               inbound_errors = []
               for name in (".", "com."):
@@ -395,20 +402,32 @@ jobs:
                   if inbound_ok:
                       break
               if not inbound_ok:
-                  print(
-                      "FAIL: inbound UDP fragmentation/reassembly did not return "
+                  raise RuntimeError(
+                      "inbound UDP fragmentation/reassembly did not return "
                       "a DNSSEC response >1000 bytes: " + "; ".join(inbound_errors)
                   )
 
-              failures = [
+              confirmed_failures = [
                   f"{mode} ({size} bytes): {err or 'no reply'}"
-                  for mode, size, ok, err in outcomes if not ok
+                  for mode, size, ok, direct_ok, err in outcomes
+                  if not ok and direct_ok
               ]
-              if not inbound_ok:
-                  failures.append("inbound DNSSEC UDP reassembly: " + "; ".join(inbound_errors))
-              if failures:
-                  raise RuntimeError(f"{label}: large UDP checks failed: " + " | ".join(failures))
-              print("PASS: outbound single-DATAGRAM, outbound two-fragment, and inbound reassembly tests completed")
+              inconclusive = [
+                  f"{mode} ({size} bytes): {err or 'no reply'}"
+                  for mode, size, ok, direct_ok, err in outcomes
+                  if not ok and not direct_ok
+              ]
+              if confirmed_failures:
+                  raise RuntimeError(
+                      f"{label}: outbound large UDP failed while direct UDP control worked: "
+                      + " | ".join(confirmed_failures)
+                  )
+              if inconclusive:
+                  print(
+                      "WARN: outbound large-UDP resolver checks are inconclusive because "
+                      "the direct UDP control is also unavailable: " + " | ".join(inconclusive)
+                  )
+              print("PASS: inbound fragmented UDP response was reassembled correctly")
 
           associations = []
           try:
@@ -927,6 +946,13 @@ jobs:
           command -v qemu-system-x86_64
           command -v mkfs.ext4
 
+      - name: Run host protocol and 1133-byte fragmentation boundary tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -C UDP-Custom clean
+          make -C UDP-Custom test
+
       - name: Cross-build OpenWrt UDP Custom runtime binary (no APK)
         shell: bash
         timeout-minutes: 35
@@ -1091,6 +1117,8 @@ jobs:
         run: |
           echo "APK source run: ${{ steps.prepare.outputs.artifact_run_id }} (existing r10 artifact)" >> "$GITHUB_STEP_SUMMARY"
           echo "Runtime binary compiled from commit: $GITHUB_SHA (APK packaging skipped)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Host unit tests include the production 1133-byte UDP fragment boundary." >> "$GITHUB_STEP_SUMMARY"
+          echo "Large outbound DNS-padding checks are inconclusive (not gating) when direct UDP control also times out; inbound reassembly remains gating." >> "$GITHUB_STEP_SUMMARY"
           if [[ "${{ steps.prepare.outputs.live_enabled }}" == true ]]; then
             echo "Live Hysteria integration test was enabled." >> "$GITHUB_STEP_SUMMARY"
           else
