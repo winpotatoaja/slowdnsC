@@ -19,8 +19,8 @@ if ! uci -q get passwall-ssh.main >/dev/null 2>&1; then
     MIGRATED=1
 fi
 
-if [ -z "$(uci -q get passwall-ssh.main.debug_log 2>/dev/null)" ]; then
-    uci -q set passwall-ssh.main.debug_log='0'
+if uci -q get passwall-ssh.main.debug_log >/dev/null 2>&1; then
+    uci -q delete passwall-ssh.main.debug_log
     MIGRATED=1
 fi
 
