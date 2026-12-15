@@ -754,6 +754,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
             struct s5_tcp_peer *p=&peers[i];
             short ev=0;
             size_t capacity;
+            int hold_hup_wait = 0;
             if(p->fd<0)continue;
             capacity = (!p->opening && p->stream != NULL)
                 ? udpc_hysteria_tcp_write_capacity(p->stream) : 0u;
@@ -766,15 +767,20 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                 if(!p->local_eof && capacity>0)
                     p->poll_hold_hup=0;
                 else if(!p->local_eof && capacity==0)
-                    continue; /* Do not poll a HUP fd until upload capacity returns. */
+                    hold_hup_wait=1;
             }
             if(p->local_eof && p->pending_off==p->pending_len)
                 continue; /* No local reads remain; RX is sent directly when QUIC data arrives. */
             if(p->reply_len>p->reply_off)ev|=POLLOUT;
             else if(!p->opening){
-                if(!p->local_eof && capacity>0)ev|=POLLIN;
+                if(!p->local_eof && capacity>0 && !hold_hup_wait)ev|=POLLIN;
                 if(p->pending_off<p->pending_len)ev|=POLLOUT;
             }
+            /*
+             * A held HUP must suppress further reads, not writes. Keep the fd
+             * polled for POLLOUT whenever QUIC download data is waiting.
+             */
+            if(ev==0)continue;
             fds[nf]=(struct pollfd){p->fd,ev,0};map[nf].kind=4;map[nf].idx=i;nf++;
         }
         for(i=0;i<S5_MAX_PENDING;i++)if(pending[i].active){

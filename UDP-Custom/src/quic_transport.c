@@ -20,7 +20,7 @@
 #include <ngtcp2/ngtcp2.h>
 #include <ngtcp2/ngtcp2_crypto.h>
 
-#define UDPC_QUIC_MAX_PACKET NGTCP2_MAX_UDP_PAYLOAD_SIZE
+#define UDPC_QUIC_MAX_PACKET NGTCP2_MAX_PMTUD_UDP_PAYLOAD_SIZE
 #define UDPC_QUIC_RX_BATCH_LIMIT 128u
 #define UDPC_QUIC_MAX_RECV_PACKET NGTCP2_DEFAULT_MAX_RECV_UDP_PAYLOAD_SIZE
 #define UDPC_QUIC_DEFAULT_TIMEOUT_MS 10000u
@@ -148,6 +148,9 @@ struct quic_runtime {
     ngtcp2_path path;
     ngtcp2_conn *conn;
     struct udpc_quic_tls tls;
+    struct udpc_xplus_ctx *xplus_ctx;
+    uint8_t *rx_wrapped_buffer;
+    size_t rx_wrapped_capacity;
     struct udpc_port_hopper hopper;
     uint16_t active_hop_port;
     uint64_t next_hop_ns;
@@ -934,12 +937,8 @@ static int initialize_ngtcp2(struct quic_runtime *rt, const char *server_name,
 
 static int source_port_is_configured(const struct udpc_port_hopper *hopper, int port)
 {
-    size_t i;
-    if (hopper == NULL || hopper->ports == NULL) return 0;
-    for (i = 0; i < hopper->count; i++) {
-        if ((int)hopper->ports[i] == port) return 1;
-    }
-    return 0;
+    if (port < 1 || port > 65535) return 0;
+    return udpc_port_hopper_contains(hopper, (uint16_t)port);
 }
 
 static int queue_quic_packet(struct quic_runtime *rt,
@@ -1025,12 +1024,18 @@ static int flush_outbound_queue(struct quic_runtime *rt,
 static int send_quic_packet(struct quic_runtime *rt, const uint8_t *packet,
                             size_t packet_len, char *error, size_t error_cap)
 {
-    uint8_t *wrapped = NULL;
+    uint8_t wrapped[UDPC_QUIC_MAX_PACKET + UDPC_XPLUS_SALT_SIZE];
     size_t wrapped_len = 0;
     uint16_t port;
     uint64_t now_ns;
     struct sockaddr_in destination;
     ssize_t sent;
+
+    if (rt == NULL || rt->xplus_ctx == NULL || packet == NULL ||
+        packet_len > UDPC_QUIC_MAX_PACKET) {
+        set_error(error, error_cap, "invalid QUIC packet or XPlus runtime context");
+        return -1;
+    }
 
     now_ns = monotonic_ns();
     if (rt->hopper.count > 1 && rt->next_hop_ns != 0 &&
@@ -1047,19 +1052,19 @@ static int send_quic_packet(struct quic_runtime *rt, const uint8_t *packet,
         set_error(error, error_cap, "active UDP hop port is not initialized");
         return -1;
     }
-    if (udpc_xplus_seal(packet, packet_len, &wrapped, &wrapped_len) != 0) {
-        set_error(error, error_cap, "XPlus wrap QUIC packet");
+    if (udpc_xplus_seal_into(rt->xplus_ctx, packet, packet_len,
+                             wrapped, sizeof(wrapped), &wrapped_len) != 0) {
+        if (error != NULL && error_cap > 0)
+            (void)snprintf(error, error_cap, "XPlus wrap QUIC packet: %s",
+                           strerror(errno));
         return -1;
     }
     destination = rt->server_addr;
     destination.sin_port = htons(port);
 
-    if (rt->outbound_count > 0) {
-        int queued = queue_quic_packet(rt, &destination, wrapped, wrapped_len,
-                                       error, error_cap);
-        free(wrapped);
-        return queued;
-    }
+    if (rt->outbound_count > 0)
+        return queue_quic_packet(rt, &destination, wrapped, wrapped_len,
+                                 error, error_cap);
 
     do {
         sent = sendto(rt->fd, wrapped, wrapped_len, MSG_DONTWAIT,
@@ -1073,23 +1078,19 @@ static int send_quic_packet(struct quic_runtime *rt, const uint8_t *packet,
                                            wrapped_len, error, error_cap);
             if (queued > 0)
                 rt->outbound_retry_timer = (saved_errno == ENOBUFS);
-            free(wrapped);
             errno = saved_errno;
             return queued;
         }
         if (error && error_cap)
             (void)snprintf(error, error_cap, "send QUIC UDP packet: %s",
                            strerror(saved_errno));
-        free(wrapped);
         errno = saved_errno;
         return -1;
     }
     if ((size_t)sent != wrapped_len) {
-        free(wrapped);
         set_error(error, error_cap, "short QUIC UDP datagram write");
         return -1;
     }
-    free(wrapped);
     rt->tx_packets++;
     return 0;
 }
@@ -1139,9 +1140,8 @@ static int flush_quic_packets(struct quic_runtime *rt, char *error, size_t error
 
 static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t error_cap)
 {
-    size_t wrapped_cap = UDPC_QUIC_MAX_RECV_PACKET + UDPC_XPLUS_SALT_SIZE;
-    uint8_t *wrapped = (uint8_t *)malloc(wrapped_cap);
-    uint8_t *plain = NULL;
+    uint8_t *wrapped;
+    size_t wrapped_cap;
     size_t plain_len = 0;
     struct sockaddr_in source;
     struct iovec iov;
@@ -1150,11 +1150,16 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
     ngtcp2_pkt_info pi;
     int rv;
 
-    if (wrapped == NULL) {
-        set_error(error, error_cap, "allocate inbound QUIC packet buffer");
+    if (rt == NULL || rt->rx_wrapped_buffer == NULL ||
+        rt->xplus_ctx == NULL || rt->rx_wrapped_capacity == 0) {
+        set_error(error, error_cap, "QUIC receive scratch buffer is unavailable");
         return -1;
     }
+    wrapped = rt->rx_wrapped_buffer;
+    wrapped_cap = rt->rx_wrapped_capacity;
+
     memset(&msg, 0, sizeof(msg));
+    memset(&source, 0, sizeof(source));
     iov.iov_base = wrapped;
     iov.iov_len = wrapped_cap;
     msg.msg_name = &source;
@@ -1171,21 +1176,19 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
     } while (nread < 0 && errno == EINTR);
     if (nread < 0) {
         int saved_errno = errno;
-        free(wrapped);
         if (saved_errno == EAGAIN || saved_errno == EWOULDBLOCK)
             return 0;
         if (error && error_cap)
-            (void)snprintf(error, error_cap, "receive QUIC UDP packet: %s", strerror(saved_errno));
+            (void)snprintf(error, error_cap, "receive QUIC UDP packet: %s",
+                           strerror(saved_errno));
         return -1;
     }
 
     /* Return 1 for every consumed UDP datagram, including a filtered packet. */
     if (msg.msg_namelen < sizeof(source) || source.sin_family != AF_INET ||
         source.sin_addr.s_addr != rt->server_addr.sin_addr.s_addr ||
-        !source_port_is_configured(&rt->hopper, ntohs(source.sin_port))) {
-        free(wrapped);
+        !source_port_is_configured(&rt->hopper, ntohs(source.sin_port)))
         return 1;
-    }
 
     rt->rx_packets++;
     rt->last_rx_wrapped_len = (size_t)nread;
@@ -1193,19 +1196,15 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
         rt->max_rx_wrapped_len = (size_t)nread;
     if ((msg.msg_flags & MSG_TRUNC) != 0 || (size_t)nread > wrapped_cap) {
         rt->rx_truncated_packets++;
-        free(wrapped);
         return 1;
     }
-    if (udpc_xplus_open(wrapped, (size_t)nread, &plain, &plain_len) != 0) {
+    if (udpc_xplus_open_inplace(rt->xplus_ctx, wrapped, (size_t)nread,
+                                &plain_len) != 0) {
         rt->rx_xplus_error_packets++;
-        free(wrapped);
         return 1;
     }
-    free(wrapped);
-    if (plain_len == 0) {
-        free(plain);
-        return 1;
-    }
+    if (plain_len == 0) return 1;
+
     rt->last_rx_quic_payload_len = plain_len;
     if (plain_len > rt->max_rx_quic_payload_len)
         rt->max_rx_quic_payload_len = plain_len;
@@ -1213,8 +1212,7 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
     memset(&pi, 0, sizeof(pi));
     pi.ecn = NGTCP2_ECN_NOT_ECT;
     rv = ngtcp2_conn_read_pkt(rt->conn, &rt->path, &pi,
-                              plain, plain_len, monotonic_ns());
-    free(plain);
+                              wrapped, plain_len, monotonic_ns());
     if (rv == NGTCP2_ERR_DISCARD_PKT) {
         rt->rx_discard_packets++;
         return 1;
@@ -1360,6 +1358,11 @@ static void cleanup_runtime(struct quic_runtime *rt)
     udpc_quic_tls_destroy(&rt->tls);
     if (rt->fd >= 0) close(rt->fd);
     rt->fd = -1;
+    free(rt->rx_wrapped_buffer);
+    rt->rx_wrapped_buffer = NULL;
+    rt->rx_wrapped_capacity = 0;
+    udpc_xplus_ctx_free(rt->xplus_ctx);
+    rt->xplus_ctx = NULL;
     udpc_port_hopper_destroy(&rt->hopper);
 }
 
@@ -1476,6 +1479,19 @@ static int prepare_runtime(struct quic_runtime *rt,
     }
     rt->next_hop_ns = monotonic_ns() +
         (uint64_t)UDPC_QUIC_PORT_HOP_INTERVAL_SEC * NGTCP2_SECONDS;
+
+    /*
+     * Reuse XPlus and receive scratch storage for every packet. The receive
+     * buffer covers the complete UDP datagram size accepted by ngtcp2.
+     */
+    rt->xplus_ctx = udpc_xplus_ctx_new();
+    rt->rx_wrapped_capacity =
+        (size_t)UDPC_QUIC_MAX_RECV_PACKET + UDPC_XPLUS_SALT_SIZE;
+    rt->rx_wrapped_buffer = (uint8_t *)malloc(rt->rx_wrapped_capacity);
+    if (rt->xplus_ctx == NULL || rt->rx_wrapped_buffer == NULL) {
+        set_error(error, error_cap, "allocate reusable QUIC/XPlus packet buffers");
+        return -1;
+    }
 
     if (create_udp_socket(rt, error, error_cap) != 0) return -1;
     rt->logical_remote = rt->server_addr;
@@ -2738,6 +2754,38 @@ static int tcp_consume_rx(struct udpc_hysteria_tcp_stream *stream, size_t len,
         return -1;
     }
     ngtcp2_conn_extend_max_offset(rt->conn, len);
+
+    /*
+     * The receive window bounds queued bytes, not retained malloc capacity.
+     * Release empty buffers and progressively shrink large buffers as data is
+     * consumed so completed bursts do not pin MiBs for the lifetime of a stream.
+     */
+    if (stream->rx_len == 0) {
+        free(stream->rx_data);
+        stream->rx_data = NULL;
+        stream->rx_off = 0;
+        stream->rx_cap = 0;
+    } else if (stream->rx_cap > 256u * 1024u &&
+               stream->rx_len <= stream->rx_cap / 4u) {
+        size_t target_cap = 64u * 1024u;
+        uint8_t *next_data;
+
+        while (target_cap < stream->rx_len && target_cap <= SIZE_MAX / 2u)
+            target_cap *= 2u;
+        if (target_cap < stream->rx_len)
+            target_cap = stream->rx_len;
+        if (stream->rx_off > 0) {
+            memmove(stream->rx_data, stream->rx_data + stream->rx_off,
+                    stream->rx_len);
+            stream->rx_off = 0;
+        }
+        next_data = (uint8_t *)realloc(stream->rx_data, target_cap);
+        if (next_data != NULL) {
+            stream->rx_data = next_data;
+            stream->rx_cap = target_cap;
+        }
+    }
+
     /* Batch receive-credit updates; the SOCKS loop performs one QUIC flush
      * after its bounded per-peer RX drain. */
     (void)error;

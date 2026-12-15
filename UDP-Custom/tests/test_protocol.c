@@ -80,7 +80,30 @@ static void test_xplus(void)
     static const uint8_t golden[] = {0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,
         0x08,0x09,0x0a,0x0b,0x0c,0x0d,0x0e,0x0f,0xdf,0xfd,0x1e,0x4d,0x25,0xc2,0xb9,0x6c};
     uint8_t *wrapped = NULL, *plain = NULL;
+    uint8_t reusable[sizeof(golden)];
     size_t wrapped_len = 0, plain_len = 0;
+    struct udpc_xplus_ctx *ctx = udpc_xplus_ctx_new();
+
+    assert(ctx != NULL);
+    memcpy(reusable, golden, sizeof(golden));
+    assert(udpc_xplus_open_inplace(ctx, reusable, sizeof(golden),
+                                   &plain_len) == 0);
+    assert(plain_len == sizeof(input) &&
+           memcmp(reusable, input, sizeof(input)) == 0);
+
+    assert(udpc_xplus_seal_into(ctx, input, sizeof(input), reusable,
+                                sizeof(reusable), &wrapped_len) == 0);
+    assert(wrapped_len == UDPC_XPLUS_SALT_SIZE + sizeof(input));
+    assert(udpc_xplus_open_inplace(ctx, reusable, wrapped_len,
+                                   &plain_len) == 0);
+    assert(plain_len == sizeof(input) &&
+           memcmp(reusable, input, sizeof(input)) == 0);
+    errno = 0;
+    assert(udpc_xplus_seal_into(ctx, input, sizeof(input), reusable,
+                                sizeof(reusable) - 1u, &wrapped_len) == -1);
+    assert(errno == ENOSPC);
+    udpc_xplus_ctx_free(ctx);
+
     assert(udpc_xplus_open(golden, sizeof(golden), &plain, &plain_len) == 0);
     assert(plain_len == sizeof(input) && memcmp(plain, input, sizeof(input)) == 0);
     free(plain); plain = NULL;
@@ -102,7 +125,22 @@ static void test_ports(void)
     assert(udpc_port_hopper_next(&h, &port) == 0 && port == 444);
     assert(udpc_port_hopper_next(&h, &port) == 0 && port == 445);
     assert(udpc_port_hopper_next(&h, &port) == 0 && port == 53);
+    assert(udpc_port_hopper_contains(&h, 53) == 1);
+    assert(udpc_port_hopper_contains(&h, 80) == 1);
+    assert(udpc_port_hopper_contains(&h, 444) == 1);
+    assert(udpc_port_hopper_contains(&h, 54) == 0);
+    assert(udpc_port_hopper_contains(&h, 0) == 0);
     udpc_port_hopper_destroy(&h);
+
+    assert(udpc_parse_port_spec("1-65535", &ports, &count) == 0);
+    assert(count == 65535);
+    udpc_port_hopper_init(&h, ports, count, 32767);
+    assert(udpc_port_hopper_contains(&h, 1) == 1);
+    assert(udpc_port_hopper_contains(&h, 32768) == 1);
+    assert(udpc_port_hopper_contains(&h, 65535) == 1);
+    assert(udpc_port_hopper_contains(&h, 0) == 0);
+    udpc_port_hopper_destroy(&h);
+
     assert(udpc_parse_port_spec("0-10", &ports, &count) == -1);
     assert(udpc_parse_port_spec("1,,2", &ports, &count) == -1);
     assert(udpc_parse_port_spec("1,   ", &ports, &count) == -1);
@@ -131,6 +169,6 @@ int main(void)
     test_xplus();
     test_ports();
     test_tcp_request();
-    puts("PASS: C protocol codec, fragmentation, XPlus, and port-hopping tests");
+    puts("PASS: C protocol codec, fragmentation, reusable XPlus, and bitmap port tests");
     return 0;
 }
