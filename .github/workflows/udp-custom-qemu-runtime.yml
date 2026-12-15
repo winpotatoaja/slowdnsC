@@ -238,6 +238,26 @@ jobs:
               exit 1
           fi
 
+          echo "=== Fetch UDP Custom APK from isolated host share ==="
+          APK_URL="http://192.168.1.100:8765/udp-custom.apk"
+          APK_READY=0
+          for n in $(seq 1 15); do
+              if wget -qO /tmp/udp-custom.apk "$APK_URL" &&
+                 [ -s /tmp/udp-custom.apk ] &&
+                 file_size="$(wc -c < /tmp/udp-custom.apk)" &&
+                 [ "$file_size" -gt 4096 ]; then
+                  APK_READY=1
+                  break
+              fi
+              rm -f /tmp/udp-custom.apk
+              sleep 2
+          done
+          if [ "$APK_READY" -ne 1 ]; then
+              fail "UDP Custom APK download failed or file is incomplete"
+          else
+              echo "APK downloaded: $(wc -c < /tmp/udp-custom.apk) bytes"
+          fi
+
           echo "=== Install tools and UDP Custom APK ==="
           apk update || fail "apk update failed"
           if [ "$FAILED" -eq 0 ]; then apk add --no-cache curl || fail "curl install failed"; fi
@@ -604,9 +624,8 @@ jobs:
           send -- "echo GUEST_SCRIPT_START; if test -s /tmp/guest-test.sh; then chmod 755 /tmp/guest-test.sh && /bin/ash /tmp/guest-test.sh; else echo GUEST_SCRIPT_MISSING; echo QEMU_RUNTIME_RESULT=FAIL; fi\r"
           set timeout 2700
           expect {
-              -re {QEMU_RUNTIME_RESULT=PASS\r?\n} { set result 0 }
-              -re {QEMU_RUNTIME_RESULT=SMOKE_PASS\r?\n} { set result 0 }
-              -re {QEMU_RUNTIME_RESULT=FAIL\r?\n} { set result 1 }
+              -re {QEMU_RUNTIME_RESULT=(PASS|SMOKE_PASS)} { set result 0 }
+              -re {QEMU_RUNTIME_RESULT=FAIL} { set result 1 }
               timeout {
                   send_user "\nERROR: guest test timed out; interrupting guest\n"
                   send -- "\003"
