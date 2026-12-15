@@ -238,24 +238,11 @@ jobs:
               exit 1
           fi
 
-          echo "=== Fetch UDP Custom APK from isolated host share ==="
-          APK_URL="http://192.168.1.100:8765/udp-custom.apk"
-          APK_READY=0
-          for n in $(seq 1 15); do
-              if wget -qO /tmp/udp-custom.apk "$APK_URL" &&
-                 [ -s /tmp/udp-custom.apk ] &&
-                 file_size="$(wc -c < /tmp/udp-custom.apk)" &&
-                 [ "$file_size" -gt 4096 ]; then
-                  APK_READY=1
-                  break
-              fi
-              rm -f /tmp/udp-custom.apk
-              sleep 2
-          done
-          if [ "$APK_READY" -ne 1 ]; then
-              fail "UDP Custom APK download failed or file is incomplete"
+          echo "=== Verify staged UDP Custom APK ==="
+          if [ ! -s /tmp/udp-custom.apk ]; then
+              fail "UDP Custom APK is missing from the extracted guest payload"
           else
-              echo "APK downloaded: $(wc -c < /tmp/udp-custom.apk) bytes"
+              echo "APK staged: $(wc -c < /tmp/udp-custom.apk) bytes"
           fi
 
           echo "=== Install tools and UDP Custom APK ==="
@@ -270,14 +257,14 @@ jobs:
           apk info -e udp-custom >/dev/null 2>&1 || fail "APK not registered as installed"
           if [ "$FAILED" -ne 0 ]; then echo "QEMU_RUNTIME_RESULT=FAIL"; exit 1; fi
 
-          if ! wget -qO /tmp/udp-custom.conf http://192.168.1.100:8765/udp-custom.conf; then
+          if [ ! -s /tmp/udp-custom.conf ]; then
               echo "LIVE_TEST=SKIPPED (credentials are not configured)"
               echo "QEMU_RUNTIME_RESULT=SMOKE_PASS"
               exit 0
           fi
           chmod 600 /tmp/udp-custom.conf
           ENABLE_NETEM_STRESS=0
-          if wget -qO /tmp/test-settings.env http://192.168.1.100:8765/test-settings.env; then . /tmp/test-settings.env; fi
+          if [ -s /tmp/test-settings.env ]; then . /tmp/test-settings.env; fi
           case "$ENABLE_NETEM_STRESS" in 0|1) ;; *) ENABLE_NETEM_STRESS=0 ;; esac
 
           echo "=== Start UDP Custom ==="
@@ -518,6 +505,17 @@ jobs:
           PY
             LIVE_ENABLED=true
           fi
+          # Package everything the guest needs into one HTTP response.
+          # QEMU guestfwd has proved unreliable for sequential HTTP requests.
+          PAYLOAD="$RUNNER_TEMP/guest-payload.tar"
+          PAYLOAD_FILES=(guest-test.sh udp-custom.apk test-settings.env)
+          if [[ -f "$SHARE_DIR/udp-custom.conf" ]]; then
+            PAYLOAD_FILES+=(udp-custom.conf)
+          fi
+          tar -C "$SHARE_DIR" -cf "$PAYLOAD" "${PAYLOAD_FILES[@]}"
+          test -s "$PAYLOAD"
+          echo "Guest payload size: $(wc -c < "$PAYLOAD") bytes"
+
           echo "live_enabled=$LIVE_ENABLED" >> "$GITHUB_OUTPUT"
           if [[ "$LIVE_ENABLED" == true ]]; then
             echo "Live integration enabled; APK source run $SELECTED_RUN_ID."
@@ -611,17 +609,15 @@ jobs:
               timeout { send_user "\nERROR: no prompt after loopback setup\n"; exit 2 }
               eof { send_user "\nERROR: QEMU exited during loopback setup\n"; exit 2 }
           }
-          send -- "n=0; while test \$n -lt 30; do wget -qO /tmp/guest-test.sh http://192.168.1.100:8765/guest-test.sh >/dev/null 2>&1 && break; n=\$((n+1)); sleep 2; done\r"
+          send -- "wget -qO /tmp/guest-payload.tar http://192.168.1.100:8765/guest-payload.tar && tar -xf /tmp/guest-payload.tar -C /tmp && test -s /tmp/guest-test.sh && test -s /tmp/udp-custom.apk && echo GUEST_PAYLOAD_READY || echo GUEST_PAYLOAD_FETCH_FAILED\r"
           expect {
               -re {root@[^#]*# *$} {}
-              timeout { send_user "\nERROR: guest script download command timeout\n"; exit 2 }
-              eof { send_user "\nERROR: QEMU exited while fetching guest script\n"; exit 2 }
+              timeout { send_user "\nERROR: guest payload download command timeout\n"; exit 2 }
+              eof { send_user "\nERROR: QEMU exited while fetching guest payload\n"; exit 2 }
           }
-          # Avoid a separate prompt/exit-code Expect match here. The guest
-          # did download the file, but prompt matching is fragile under the
-          # serial console's blank-line/CRLF output. Validate and launch it
-          # in one shell command, then wait only for the explicit result marker.
-          send -- "echo GUEST_SCRIPT_START; if test -s /tmp/guest-test.sh; then chmod 755 /tmp/guest-test.sh && /bin/ash /tmp/guest-test.sh; else echo GUEST_SCRIPT_MISSING; echo QEMU_RUNTIME_RESULT=FAIL; fi\r"
+          # APK, config, settings and test script arrive in one HTTP request.
+          # QEMU guestfwd is treated as a single-use transfer channel.
+          send -- "echo GUEST_SCRIPT_START; if test -s /tmp/guest-test.sh && test -s /tmp/udp-custom.apk; then chmod 755 /tmp/guest-test.sh && /bin/ash /tmp/guest-test.sh; else echo GUEST_PAYLOAD_MISSING; echo QEMU_RUNTIME_RESULT=FAIL; fi\r"
           set timeout 2700
           expect {
               -re {QEMU_RUNTIME_RESULT=(PASS|SMOKE_PASS)} { set result 0 }
