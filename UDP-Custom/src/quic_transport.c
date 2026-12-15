@@ -2818,6 +2818,7 @@ int udpc_hysteria_udp_session_send(
     struct udpc_udp_datagram *fragments = NULL;
     size_t host_len, max_wire_size, fragment_count = 0;
     uint8_t random_id[2];
+    uint64_t accepted_before = 0;
     int rv = -1;
 
     if (frames_queued != NULL) *frames_queued = 0;
@@ -2830,6 +2831,7 @@ int udpc_hysteria_udp_session_send(
         return -1;
     }
     rt = session->rt;
+    accepted_before = rt->datagrams_accepted;
     if (rt->conn == NULL || !rt->handshake_complete) {
         set_error(error, error_cap, "Hysteria QUIC connection is not ready");
         return -1;
@@ -2896,6 +2898,20 @@ int udpc_hysteria_udp_session_send(
         goto done;
     }
 
+    if (udpc_debug_log_enabled()) {
+        size_t i;
+        fprintf(stderr,
+                "[QUIC-UDP-TX] session=%u destination=%s:%u payload_bytes=%zu "
+                "message_id=%u fragments=%zu wire_sizes=",
+                session->session_id, host, (unsigned int)port, payload_len,
+                (unsigned int)input.message_id, fragment_count);
+        for (i = 0; i < fragment_count; i++) {
+            size_t wire_len = 14u + fragments[i].host_len + fragments[i].data_len;
+            fprintf(stderr, "%s%zu", i == 0 ? "" : ",", wire_len);
+        }
+        fputc('\n', stderr);
+    }
+
     rt->phase = "Hysteria UDP DATAGRAM send";
     if (queue_udp_tx_fragments(rt, session->session_id,
             fragments, fragment_count, error, error_cap) != 0)
@@ -2903,6 +2919,14 @@ int udpc_hysteria_udp_session_send(
     if (frames_queued != NULL) *frames_queued = fragment_count;
     if (flush_pending_udp_tx(rt, error, error_cap) != 0)
         goto done;
+    if (udpc_debug_log_enabled()) {
+        fprintf(stderr,
+                "[QUIC-UDP-TX] session=%u message_id=%u accepted_immediate=%llu "
+                "queue_remaining=%zu/%zu\n",
+                session->session_id, (unsigned int)input.message_id,
+                (unsigned long long)(rt->datagrams_accepted - accepted_before),
+                rt->udp_tx_queue_count, rt->udp_tx_queue_bytes);
+    }
     rv = 0;
     if (error != NULL && error_cap > 0) error[0] = '\0';
 
