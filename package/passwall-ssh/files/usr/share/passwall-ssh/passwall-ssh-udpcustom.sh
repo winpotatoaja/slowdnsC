@@ -448,7 +448,6 @@ start_core_and_routing() {
     while [ "$STOPPING" = "0" ] && [ "$_wait" -lt "$START_TIMEOUT" ]; do
         if ! pid_running "$_pid"; then
             log_error "Core exited during startup."
-            append_core_log_tail
             diagnose_core_failure
             rm -f "$PID_FILE"
             return 1
@@ -468,7 +467,6 @@ start_core_and_routing() {
 
     if [ "$_socks_ready" != "1" ]; then
         log_error "Timed out waiting for local SOCKS5 listener $SOCKS_ADDR."
-        append_core_log_tail
         diagnose_core_failure
         stop_core
         return 1
