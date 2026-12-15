@@ -3957,10 +3957,25 @@ int udpc_quic_handshake_run(const struct udpc_quic_handshake_config *config,
     start_index %= port_count;
     udpc_port_hopper_init(&rt.hopper, ports, port_count, start_index);
     ports = NULL;
+    if (udpc_port_hopper_next(&rt.hopper, &rt.active_hop_port) != 0) {
+        set_error(error, error_cap, "select initial UDP hop port");
+        goto done;
+    }
+    rt.next_hop_ns = monotonic_ns() +
+        (uint64_t)UDPC_QUIC_PORT_HOP_INTERVAL_SEC * NGTCP2_SECONDS;
+
+    rt.xplus_ctx = udpc_xplus_ctx_new();
+    rt.rx_wrapped_capacity =
+        (size_t)UDPC_QUIC_MAX_RECV_PACKET + UDPC_XPLUS_SALT_SIZE;
+    rt.rx_wrapped_buffer = (uint8_t *)malloc(rt.rx_wrapped_capacity);
+    if (rt.xplus_ctx == NULL || rt.rx_wrapped_buffer == NULL) {
+        set_error(error, error_cap, "allocate reusable QUIC/XPlus packet buffers");
+        goto done;
+    }
 
     if (create_udp_socket(&rt, error, error_cap) != 0) goto done;
     rt.logical_remote = rt.server_addr;
-    rt.logical_remote.sin_port = htons(rt.hopper.ports[0]);
+    rt.logical_remote.sin_port = htons(rt.active_hop_port);
 
     if (initialize_ngtcp2(&rt, server_name, config->allow_insecure,
                           error, error_cap) != 0) goto done;
