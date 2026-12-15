@@ -37,7 +37,6 @@ index 0000000..1111111
 +
 +#endif /* NGTCP2_DEBUG_H */
 diff --git a/lib/ngtcp2_strm.c b/lib/ngtcp2_strm.c
-index 0000000..1111111 100644
 --- a/lib/ngtcp2_strm.c
 +++ b/lib/ngtcp2_strm.c
 @@ -24,5 +24,6 @@
@@ -95,7 +94,6 @@ index 0000000..1111111 100644
    }
  
 diff --git a/lib/ngtcp2_conn.c b/lib/ngtcp2_conn.c
-index 0000000..1111111 100644
 --- a/lib/ngtcp2_conn.c
 +++ b/lib/ngtcp2_conn.c
 @@ -24,5 +24,6 @@
