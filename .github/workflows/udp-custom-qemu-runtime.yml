@@ -597,33 +597,24 @@ jobs:
               timeout { send_user "\nERROR: guest script download command timeout\n"; exit 2 }
               eof { send_user "\nERROR: QEMU exited while fetching guest script\n"; exit 2 }
           }
-          send -- "test -s /tmp/guest-test.sh; echo \$?\r"
-          set downloaded 0
+          # Avoid a separate prompt/exit-code Expect match here. The guest
+          # did download the file, but prompt matching is fragile under the
+          # serial console's blank-line/CRLF output. Validate and launch it
+          # in one shell command, then wait only for the explicit result marker.
+          send -- "echo GUEST_SCRIPT_START; if test -s /tmp/guest-test.sh; then chmod 755 /tmp/guest-test.sh && /bin/ash /tmp/guest-test.sh; else echo GUEST_SCRIPT_MISSING; echo QEMU_RUNTIME_RESULT=FAIL; fi\r"
+          set timeout 2700
           expect {
-              -re {0\r?\nroot@[^#]*# *$} { set downloaded 1 }
-              -re {1\r?\nroot@[^#]*# *$} { set downloaded 0 }
-              timeout { send_user "\nERROR: guest script download verification timeout\n"; exit 2 }
-              eof { send_user "\nERROR: QEMU exited while verifying guest script\n"; exit 2 }
-          }
-          if {$downloaded != 1} {
-              send_user "\nERROR: guest-test.sh was not downloaded via guestfwd\n"
-              set result 1
-          } else {
-              send -- "chmod 755 /tmp/guest-test.sh && /bin/ash /tmp/guest-test.sh\r"
-              set timeout 2700
-              expect {
-                  -re {QEMU_RUNTIME_RESULT=PASS\r?\n} { set result 0 }
-                  -re {QEMU_RUNTIME_RESULT=SMOKE_PASS\r?\n} { set result 0 }
-                  -re {QEMU_RUNTIME_RESULT=FAIL\r?\n} { set result 1 }
-                  timeout {
-                      send_user "\nERROR: guest test timed out; interrupting guest\n"
-                      send -- "\003"
-                      set result 2
-                  }
-                  eof {
-                      send_user "\nERROR: QEMU/guest serial EOF before test marker\n"
-                      set result 2
-                  }
+              -re {QEMU_RUNTIME_RESULT=PASS\r?\n} { set result 0 }
+              -re {QEMU_RUNTIME_RESULT=SMOKE_PASS\r?\n} { set result 0 }
+              -re {QEMU_RUNTIME_RESULT=FAIL\r?\n} { set result 1 }
+              timeout {
+                  send_user "\nERROR: guest test timed out; interrupting guest\n"
+                  send -- "\003"
+                  set result 2
+              }
+              eof {
+                  send_user "\nERROR: QEMU/guest serial EOF before test marker\n"
+                  set result 2
               }
           }
           set timeout 15
