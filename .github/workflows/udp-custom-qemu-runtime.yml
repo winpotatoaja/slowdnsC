@@ -98,7 +98,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: udp-custom-openwrt-25.12.5-x86_64-test
-          run-id: ${{ inputs.artifact_run_id || '49495565517' }}
+          run-id: ${{ inputs.artifact_run_id || '49534653754' }}
           github-token: ${{ github.token }}
           path: dist
 
@@ -106,7 +106,7 @@ jobs:
         id: prepare
         shell: bash
         env:
-          INPUT_RUN_ID: ${{ inputs.artifact_run_id || '49495565517' }}
+          INPUT_RUN_ID: ${{ inputs.artifact_run_id || '49534653754' }}
           UDPC_USERNAME: ${{ secrets.UDPC_USERNAME }}
           UDPC_PASSWORD: ${{ secrets.UDPC_PASSWORD }}
         run: |
@@ -160,7 +160,7 @@ jobs:
           import struct
           import sys
 
-          proxy = ("127.0.0.1", 1080)
+          PROXY = ("127.0.0.1", 1080)
 
           def rx(sock, n):
               data = bytearray()
@@ -171,63 +171,83 @@ jobs:
                   data.extend(part)
               return bytes(data)
 
-          ctrl = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-          ctrl.settimeout(10)
-          ctrl.connect(proxy)
-          ctrl.sendall(b"\x05\x01\x00")
-          if rx(ctrl, 2) != b"\x05\x00":
-              raise RuntimeError("SOCKS5 auth negotiation failed")
+          def open_association(label):
+              ctrl = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+              ctrl.settimeout(10)
+              ctrl.connect(PROXY)
+              ctrl.sendall(b"\x05\x01\x00")
+              if rx(ctrl, 2) != b"\x05\x00":
+                  ctrl.close()
+                  raise RuntimeError(f"{label}: SOCKS5 auth negotiation failed")
 
-          ctrl.sendall(b"\x05\x03\x00\x01\x00\x00\x00\x00\x00\x00")
-          rep = rx(ctrl, 4)
-          if rep[0] != 5 or rep[1] != 0:
-              raise RuntimeError(f"UDP ASSOCIATE rejected: {rep!r}")
+              ctrl.sendall(b"\x05\x03\x00\x01\x00\x00\x00\x00\x00\x00")
+              rep = rx(ctrl, 4)
+              if rep[0] != 5 or rep[1] != 0:
+                  ctrl.close()
+                  raise RuntimeError(f"{label}: UDP ASSOCIATE rejected: {rep!r}")
+              if rep[3] != 1:
+                  ctrl.close()
+                  raise RuntimeError(f"{label}: expected IPv4 relay address, got ATYP={rep[3]}")
 
-          if rep[3] == 1:
-              host = socket.inet_ntop(socket.AF_INET, rx(ctrl, 4))
-          elif rep[3] == 4:
-              host = socket.inet_ntop(socket.AF_INET6, rx(ctrl, 16))
-          elif rep[3] == 3:
-              host = rx(ctrl, rx(ctrl, 1)[0]).decode("ascii")
-          else:
-              raise RuntimeError(f"Unknown UDP relay ATYP: {rep[3]}")
-          port = struct.unpack("!H", rx(ctrl, 2))[0]
-          if host in ("0.0.0.0", "::"):
-              host = "127.0.0.1"
+              host = socket.inet_ntoa(rx(ctrl, 4))
+              port = struct.unpack("!H", rx(ctrl, 2))[0]
+              if host == "0.0.0.0":
+                  host = "127.0.0.1"
+              udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+              udp.settimeout(6)
+              print(f"PASS: {label} UDP ASSOCIATE active at {host}:{port}")
+              return {"label": label, "ctrl": ctrl, "udp": udp, "host": host, "port": port}
 
-          udp = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_DGRAM)
-          udp.settimeout(8)
-          ok = False
-          for dns in ("1.1.1.1", "8.8.8.8"):
-              ident = random.randrange(1, 65535)
-              q = (
-                  struct.pack("!HHHHHH", ident, 0x0100, 1, 0, 0, 0)
-                  + b"\x07example\x03com\x00\x00\x01\x00\x01"
-              )
-              pkt = b"\x00\x00\x00\x01" + socket.inet_aton(dns) + struct.pack("!H", 53) + q
-              try:
-                  udp.sendto(pkt, (host, port))
-                  data, _ = udp.recvfrom(4096)
-                  if len(data) < 12 or data[:3] != b"\x00\x00\x00":
-                      continue
-                  typ = data[3]
-                  off = 10 if typ == 1 else 22 if typ == 4 else (7 + data[4] if typ == 3 else len(data))
-                  reply = data[off:]
-                  if (
-                      len(reply) >= 12
-                      and struct.unpack("!H", reply[:2])[0] == ident
-                      and (reply[2] & 0x80)
-                      and (reply[3] & 0x0F) == 0
-                  ):
-                      print(f"PASS: SOCKS5 UDP DNS relay via {dns}:53 ({len(reply)} bytes)")
-                      ok = True
-                      break
-              except Exception as exc:
-                  print(f"WARN: UDP DNS probe via {dns} failed: {exc}")
-          udp.close()
-          ctrl.close()
-          if not ok:
+          def check_dns(assoc):
+              label = assoc["label"]
+              for dns in ("1.1.1.1", "8.8.8.8"):
+                  ident = random.randrange(1, 65535)
+                  query = (
+                      struct.pack("!HHHHHH", ident, 0x0100, 1, 0, 0, 0)
+                      + b"\x07example\x03com\x00\x00\x01\x00\x01"
+                  )
+                  packet = (
+                      b"\x00\x00\x00\x01"
+                      + socket.inet_aton(dns)
+                      + struct.pack("!H", 53)
+                      + query
+                  )
+                  try:
+                      assoc["udp"].sendto(packet, (assoc["host"], assoc["port"]))
+                      data, _ = assoc["udp"].recvfrom(4096)
+                      if len(data) < 22 or data[:3] != b"\x00\x00\x00" or data[3] != 1:
+                          continue
+                      reply = data[10:]
+                      if (
+                          len(reply) >= 12
+                          and struct.unpack("!H", reply[:2])[0] == ident
+                          and (reply[2] & 0x80)
+                          and (reply[3] & 0x0F) == 0
+                      ):
+                          print(f"PASS: {label} DNS relay via {dns}:53 ({len(reply)} bytes)")
+                          return True
+                  except Exception as exc:
+                      print(f"WARN: {label} DNS probe via {dns} failed: {exc}")
+              return False
+
+          associations = []
+          try:
+              # Keep both control channels open concurrently to exercise independent
+              # SOCKS5 UDP sessions and their session-scoped fragment reassembly.
+              associations.append(open_association("association-1"))
+              associations.append(open_association("association-2"))
+              if not check_dns(associations[0]):
+                  raise RuntimeError("association-1 DNS datagram relay failed")
+              if not check_dns(associations[1]):
+                  raise RuntimeError("association-2 DNS datagram relay failed")
+              print("PASS: two concurrent SOCKS5 UDP associations remained usable")
+          except Exception as exc:
+              print(f"FAIL: concurrent UDP association test: {exc}")
               sys.exit(1)
+          finally:
+              for assoc in associations:
+                  assoc["udp"].close()
+                  assoc["ctrl"].close()
           PYTEST
           chmod 644 "$SHARE_DIR/udp-test.py"
 
@@ -414,6 +434,26 @@ jobs:
           fi
           echo "PASS: SOCKS5 listener active at 127.0.0.1:1080 (PID=$UDPC_PID)"
 
+          echo "=== Verify r10 QUIC UDP socket instrumentation ==="
+          SOCKET_DIAG=""
+          for n in $(seq 1 10); do
+              SOCKET_DIAG="$(grep -F 'receive_buffer_bytes=' /tmp/udp-custom.log 2>/dev/null | tail -n 1)"
+              [ -n "$SOCKET_DIAG" ] && break
+              sleep 1
+          done
+          echo "QUIC_SOCKET_DIAG: ${SOCKET_DIAG:-missing}"
+          [ -n "$SOCKET_DIAG" ] || fail "QUIC UDP socket setup diagnostic missing"
+          case "$SOCKET_DIAG" in
+              *rxq_overflow=enabled*) ;;
+              *) fail "SO_RXQ_OVFL telemetry is not enabled" ;;
+          esac
+          RCVBUF_BYTES="$(printf '%s' "$SOCKET_DIAG" | sed -n 's/.*receive_buffer_bytes=\([0-9][0-9]*\).*/\1/p')"
+          case "$RCVBUF_BYTES" in
+              ''|*[!0-9]*) fail "cannot parse actual SO_RCVBUF size" ;;
+              *) [ "$RCVBUF_BYTES" -ge 2097152 ] || fail "actual SO_RCVBUF is below 2 MiB ($RCVBUF_BYTES bytes)" ;;
+          esac
+          if [ "$FAILED" -ne 0 ]; then emit_result "FAIL"; exit 1; fi
+
           (
               while kill -0 "$UDPC_PID" 2>/dev/null; do
                   mem="$(grep -E '^(VmRSS|VmHWM|Threads):' "/proc/$UDPC_PID/status" 2>/dev/null | tr '\n' ' ' || true)"
@@ -589,6 +629,8 @@ jobs:
           kill -TERM "$UDPC_PID" 2>/dev/null || true
           wait "$UDPC_PID" 2>/dev/null || true
           UDPC_PID=""
+          echo "=== Final r10 per-socket telemetry ==="
+          grep -E '\\[QUIC-UDP\\]|udp_socket_rcvbuf_bytes=|udp_socket_rxq_drops=' /tmp/udp-custom.log | tail -n 20 || true
 
           if [ "$FAILED" -eq 0 ]; then
               emit_result "PASS"
