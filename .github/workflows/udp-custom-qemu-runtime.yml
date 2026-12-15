@@ -1,0 +1,427 @@
+name: UDP Custom - OpenWrt QEMU Runtime Test
+
+on:
+  push:
+    branches:
+      - fix/udpgw-mutex-open-queue-starvation
+    paths:
+      - "UDP-Custom/**"
+      - "package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh"
+      - ".github/workflows/build-udp-custom-openwrt25-x86_64.yml"
+      - ".github/workflows/udp-custom-qemu-runtime.yml"
+  workflow_dispatch:
+    inputs:
+      server:
+        description: UDP Custom server host
+        required: false
+        default: "23.158.72.132"
+        type: string
+      ports:
+        description: UDP Custom server port or port range
+        required: false
+        default: "36712"
+        type: string
+      sni:
+        description: TLS SNI
+        required: false
+        default: "fastssh.com"
+        type: string
+      receive_window_mib:
+        description: Per-stream receive window
+        required: true
+        default: "8"
+        type: choice
+        options:
+          - "4"
+          - "8"
+          - "16"
+      connection_receive_window_mib:
+        description: Connection receive window
+        required: true
+        default: "20"
+        type: choice
+        options:
+          - "8"
+          - "16"
+          - "20"
+          - "32"
+          - "40"
+          - "64"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: udp-custom-qemu-runtime-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build OpenWrt 25.12.5 x86_64 APK
+    uses: ./.github/workflows/build-udp-custom-openwrt25-x86_64.yml
+    permissions:
+      contents: read
+
+  qemu-runtime:
+    name: Boot OpenWrt 25.12.5 in QEMU and test UDP Custom
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      UDPC_SERVER: ${{ inputs.server || vars.UDPC_SERVER || '23.158.72.132' }}
+      UDPC_PORTS: ${{ inputs.ports || vars.UDPC_PORTS || '36712' }}
+      UDPC_SNI: ${{ inputs.sni || vars.UDPC_SNI || 'fastssh.com' }}
+      UDPC_RECEIVE_WINDOW_MIB: ${{ inputs.receive_window_mib || '8' }}
+      UDPC_CONNECTION_RECEIVE_WINDOW_MIB: ${{ inputs.connection_receive_window_mib || '20' }}
+
+    steps:
+      - name: Download UDP Custom build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: udp-custom-openwrt-25.12.5-x86_64-test
+          path: dist
+
+      - name: Install QEMU and prepare the guest payload
+        id: prepare
+        shell: bash
+        env:
+          UDPC_USERNAME: ${{ secrets.UDPC_USERNAME }}
+          UDPC_PASSWORD: ${{ secrets.UDPC_PASSWORD }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 expect curl gzip ca-certificates
+
+          SHARE_DIR="$RUNNER_TEMP/udpc-qemu-share"
+          mkdir -p "$SHARE_DIR"
+          APK_PATH="$(find dist -maxdepth 1 -type f -name 'udp-custom-*.apk' -print -quit)"
+          test -n "$APK_PATH"
+          cp "$APK_PATH" "$SHARE_DIR/udp-custom.apk"
+          chmod 644 "$SHARE_DIR/udp-custom.apk"
+
+          cat > "$SHARE_DIR/guest-test.sh" <<'GUEST'
+          #!/bin/ash
+          set -u
+
+          FAILED=0
+          fail() {
+              echo "FAIL: $*"
+              FAILED=1
+          }
+
+          echo "=== OpenWrt QEMU guest ==="
+          cat /etc/openwrt_release
+          uname -a
+          echo "=== Configure QEMU user-network DHCP ==="
+          for dev in $(ip -o link show | awk -F': ' '$2 != "lo" {split($2,a,"@"); print a[1]}'); do
+              ip link set "$dev" up 2>/dev/null || true
+              udhcpc -i "$dev" -q -n -t 5 -T 2 >/dev/null 2>&1 && break
+          done
+          ip address
+          ip route
+          ip route | grep -q '^default' || fail "QEMU guest did not receive a default route"
+
+          echo "=== Download UDP Custom APK ==="
+          wget -qO /tmp/udp-custom.apk http://10.0.2.2:8765/udp-custom.apk || fail "cannot fetch APK from QEMU host"
+
+          if [ "$FAILED" -eq 0 ]; then
+              echo "=== Install runtime dependencies ==="
+              apk update || fail "apk update failed"
+              apk add --no-cache curl || fail "curl installation failed"
+              apk add --allow-untrusted --no-cache /tmp/udp-custom.apk || fail "UDP Custom APK installation failed"
+          fi
+
+          if [ "$FAILED" -eq 0 ]; then
+              echo "=== Binary and dynamic-loader smoke test ==="
+              /usr/bin/udp-custom --help > /tmp/udp-custom-help.txt 2>&1 || fail "udp-custom --help failed"
+              grep -q 'Usage: udp-custom' /tmp/udp-custom-help.txt || fail "unexpected udp-custom help output"
+              apk info -e udp-custom >/dev/null 2>&1 || fail "udp-custom package is not installed"
+          fi
+
+          if [ "$FAILED" -ne 0 ]; then
+              echo "QEMU_RUNTIME_RESULT=FAIL"
+              exit 1
+          fi
+
+          if ! wget -qO /tmp/udp-custom.conf http://10.0.2.2:8765/udp-custom.conf; then
+              echo "LIVE_TEST=SKIPPED (set repository secrets UDPC_USERNAME and UDPC_PASSWORD)"
+              echo "QEMU_RUNTIME_RESULT=SMOKE_PASS"
+              exit 0
+          fi
+          chmod 600 /tmp/udp-custom.conf
+
+          echo "=== Start UDP Custom against configured Hysteria endpoint ==="
+          DEBUG_LOG=1 /usr/bin/udp-custom -c /tmp/udp-custom.conf >/tmp/udp-custom.log 2>&1 &
+          UDPC_PID=$!
+          CONNECTED=0
+          for n in $(seq 1 75); do
+              if ! kill -0 "$UDPC_PID" 2>/dev/null; then
+                  break
+              fi
+              if netstat -lnt 2>/dev/null | grep -q ':1080'; then
+                  CONNECTED=1
+                  break
+              fi
+              sleep 1
+          done
+
+          if [ "$CONNECTED" -ne 1 ]; then
+              fail "UDP Custom did not establish the SOCKS5 listener within 75 seconds"
+              tail -n 100 /tmp/udp-custom.log 2>/dev/null || true
+          else
+              echo "PASS: UDP Custom SOCKS5 listener is active on port 1080"
+          fi
+
+          proxy_probe() {
+              label="$1"
+              url="$2"
+              expected="$3"
+              echo "START: $label"
+              output="$(curl --silent --show-error --fail --location --http1.1 \
+                  --connect-timeout 20 --max-time 300 \
+                  --proxy socks5h://127.0.0.1:1080 \
+                  --output /dev/null \
+                  --write-out '%{http_code}|%{size_download}|%{speed_download}|%{time_total}' \
+                  "$url" 2>/tmp/udp-custom-curl-error)"
+              rc=$?
+              echo "$label rc=$rc metrics=$output"
+              if [ "$rc" -ne 0 ]; then
+                  cat /tmp/udp-custom-curl-error 2>/dev/null || true
+                  return 1
+              fi
+              http_code="$(printf '%s' "$output" | cut -d'|' -f1)"
+              bytes="$(printf '%s' "$output" | cut -d'|' -f2 | cut -d'.' -f1)"
+              [ -n "$http_code" ] && [ "$http_code" -ge 200 ] && [ "$http_code" -lt 400 ] || return 1
+              [ -n "$bytes" ] && [ "$bytes" -ge "$expected" ] || return 1
+              return 0
+          }
+
+          echo "=== Single-stream 10 MiB transfer ==="
+          proxy_probe "single-10MiB" "https://speed.cloudflare.com/__down?bytes=10485760" 10485760 || fail "single 10 MiB SOCKS5 transfer failed"
+
+          echo "=== Sustained single-stream 50 MiB transfer ==="
+          proxy_probe "long-50MiB" "https://speed.cloudflare.com/__down?bytes=52428800" 52428800 || fail "50 MiB SOCKS5 transfer failed"
+
+          echo "=== Four concurrent TCP streams (4 MiB each) ==="
+          PIDS=""
+          i=1
+          while [ "$i" -le 4 ]; do
+              (
+                  curl --silent --show-error --fail --location --http1.1 \
+                      --connect-timeout 20 --max-time 180 \
+                      --proxy socks5h://127.0.0.1:1080 \
+                      --output /dev/null \
+                      --write-out "parallel-$i http=%{http_code} bytes=%{size_download} speed_Bps=%{speed_download} time_s=%{time_total}\n" \
+                      "https://speed.cloudflare.com/__down?bytes=4194304&stream=$i" \
+                      >"/tmp/parallel-$i.log" 2>&1
+                  echo "$?" > "/tmp/parallel-$i.rc"
+              ) &
+              PIDS="$PIDS $!"
+              i=$((i + 1))
+          done
+          for pid in $PIDS; do
+              wait "$pid" || true
+          done
+          i=1
+          while [ "$i" -le 4 ]; do
+              cat "/tmp/parallel-$i.log" 2>/dev/null || true
+              rc="$(cat "/tmp/parallel-$i.rc" 2>/dev/null || echo 1)"
+              [ "$rc" -eq 0 ] || fail "parallel stream $i failed"
+              i=$((i + 1))
+          done
+
+          echo "=== Post-load recovery request ==="
+          proxy_probe "recovery-1MiB" "https://speed.cloudflare.com/__down?bytes=1048576" 1048576 || fail "post-load recovery request failed"
+
+          if ! kill -0 "$UDPC_PID" 2>/dev/null; then
+              fail "udp-custom process exited during the traffic test"
+          fi
+
+          echo "=== UDP kernel counters inside QEMU ==="
+          grep '^Udp:' /proc/net/snmp || true
+          echo "=== UDP Custom diagnostics ==="
+          tail -n 120 /tmp/udp-custom.log 2>/dev/null || true
+
+          kill -TERM "$UDPC_PID" 2>/dev/null || true
+          wait "$UDPC_PID" 2>/dev/null || true
+
+          if [ "$FAILED" -eq 0 ]; then
+              echo "QEMU_RUNTIME_RESULT=PASS"
+              exit 0
+          fi
+          echo "QEMU_RUNTIME_RESULT=FAIL"
+          exit 1
+          GUEST
+          chmod 644 "$SHARE_DIR/guest-test.sh"
+
+          LIVE_ENABLED=false
+          if [[ -n "$UDPC_USERNAME" && -n "$UDPC_PASSWORD" ]]; then
+            python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          keys = (
+              "UDPC_SERVER",
+              "UDPC_PORTS",
+              "UDPC_SNI",
+              "UDPC_USERNAME",
+              "UDPC_PASSWORD",
+              "UDPC_RECEIVE_WINDOW_MIB",
+              "UDPC_CONNECTION_RECEIVE_WINDOW_MIB",
+          )
+          values = {key: os.environ.get(key, "") for key in keys}
+          if not values["UDPC_SERVER"] or not values["UDPC_PORTS"]:
+              raise SystemExit("UDP Custom server/ports are empty")
+          if any("\n" in value or "\r" in value for value in values.values()):
+              raise SystemExit("newline is not allowed in UDP Custom QEMU test settings")
+
+          config = (
+              f"server={values['UDPC_SERVER']}\n"
+              f"ports={values['UDPC_PORTS']}\n"
+              f"sni={values['UDPC_SNI']}\n"
+              f"username={values['UDPC_USERNAME']}\n"
+              f"password={values['UDPC_PASSWORD']}\n"
+              "allow_insecure=true\n"
+              "socks5_listen=127.0.0.1:1080\n"
+              "send_bps=10000000\n"
+              "recv_bps=10000000\n"
+              f"receive_window_mib={values['UDPC_RECEIVE_WINDOW_MIB']}\n"
+              f"connection_receive_window_mib={values['UDPC_CONNECTION_RECEIVE_WINDOW_MIB']}\n"
+              "udp_idle_timeout_sec=30\n"
+              "disable_pmtud=false\n"
+          )
+          path = Path(os.environ["RUNNER_TEMP"]) / "udpc-qemu-share" / "udp-custom.conf"
+          path.write_text(config)
+          path.chmod(0o600)
+          PY
+            LIVE_ENABLED=true
+          fi
+
+          echo "live_enabled=$LIVE_ENABLED" >> "$GITHUB_OUTPUT"
+          if [[ "$LIVE_ENABLED" == true ]]; then
+            echo "Live Hysteria integration test: enabled."
+            echo "receive_window_mib=$UDPC_RECEIVE_WINDOW_MIB, connection_receive_window_mib=$UDPC_CONNECTION_RECEIVE_WINDOW_MIB" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Live Hysteria integration test: skipped; repository secrets UDPC_USERNAME and UDPC_PASSWORD are not both configured."
+            echo "QEMU smoke test will still boot OpenWrt, install the APK, and load the binary." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Download pinned OpenWrt 25.12.5 QEMU image
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="https://downloads.openwrt.org/releases/25.12.5/targets/x86/64"
+          IMAGE="openwrt-25.12.5-x86-64-generic-ext4-combined.img.gz"
+          KERNEL="openwrt-25.12.5-x86-64-generic-kernel.bin"
+
+          curl -fL --retry 3 "$BASE/$IMAGE" -o "$RUNNER_TEMP/$IMAGE"
+          curl -fL --retry 3 "$BASE/$KERNEL" -o "$RUNNER_TEMP/$KERNEL"
+
+          echo "23e2538e8ab0eb52dfed1c65d608ecdb71ffd432dd54885da138ae67cd9e4461  $RUNNER_TEMP/$IMAGE" | sha256sum -c -
+          echo "e440f082d59550072b1421f10d1a83449c6a4cf356eea5bfa9ac1306978d649b  $RUNNER_TEMP/$KERNEL" | sha256sum -c -
+          gzip -dc "$RUNNER_TEMP/$IMAGE" > "$RUNNER_TEMP/openwrt-qemu.img"
+          test -s "$RUNNER_TEMP/openwrt-qemu.img"
+          test -s "$RUNNER_TEMP/$KERNEL"
+
+      - name: Boot OpenWrt and execute UDP Custom runtime test in QEMU
+        shell: bash
+        timeout-minutes: 30
+        env:
+          QEMU_KERNEL: ${{ runner.temp }}/openwrt-25.12.5-x86-64-generic-kernel.bin
+          QEMU_DISK: ${{ runner.temp }}/openwrt-qemu.img
+          QEMU_SERIAL_LOG: ${{ runner.temp }}/openwrt-qemu-serial.log
+        run: |
+          set -euo pipefail
+          SHARE_DIR="$RUNNER_TEMP/udpc-qemu-share"
+          python3 -m http.server 8765 --bind 0.0.0.0 --directory "$SHARE_DIR" > "$RUNNER_TEMP/udpc-http.log" 2>&1 &
+          HTTP_PID=$!
+          cleanup() {
+            kill "$HTTP_PID" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          cat > "$RUNNER_TEMP/run-openwrt-qemu.exp" <<'EXPECT'
+          set timeout 360
+          log_file -noappend $env(QEMU_SERIAL_LOG)
+          spawn qemu-system-x86_64 \
+              -machine pc,accel=tcg \
+              -cpu qemu64 \
+              -smp 2 \
+              -m 2048 \
+              -kernel $env(QEMU_KERNEL) \
+              -append "root=/dev/sda2 rootfstype=ext4 rootwait console=ttyS0,115200n8" \
+              -drive file=$env(QEMU_DISK),format=raw,if=ide,index=0 \
+              -netdev user,id=net0 \
+              -device e1000,netdev=net0 \
+              -display none \
+              -serial stdio \
+              -monitor none \
+              -no-reboot
+          expect {
+              -re {Please press Enter to activate this console} {
+                  send "\r"
+                  exp_continue
+              }
+              -re {root@OpenWrt[^#]*#} {
+              }
+              timeout {
+                  send_user "\nERROR: timed out waiting for OpenWrt serial console\n"
+                  exit 2
+              }
+              eof {
+                  send_user "\nERROR: QEMU exited before the OpenWrt console became ready\n"
+                  exit 2
+              }
+          }
+
+          send "ip link set lo up; wget -qO /tmp/guest-test.sh http://10.0.2.2:8765/guest-test.sh && chmod 755 /tmp/guest-test.sh && sh /tmp/guest-test.sh\r"
+          set timeout 1800
+          expect {
+              -re {QEMU_RUNTIME_RESULT=PASS} {
+                  set result 0
+              }
+              -re {QEMU_RUNTIME_RESULT=SMOKE_PASS} {
+                  set result 0
+              }
+              -re {QEMU_RUNTIME_RESULT=FAIL} {
+                  set result 1
+              }
+              timeout {
+                  send_user "\nERROR: QEMU guest test timed out\n"
+                  set result 2
+              }
+              eof {
+                  send_user "\nERROR: QEMU guest exited before reporting its test result\n"
+                  set result 2
+              }
+          }
+
+          send "\r"
+          send "poweroff\r"
+          set timeout 30
+          expect eof
+          exit $result
+          EXPECT
+
+          expect "$RUNNER_TEMP/run-openwrt-qemu.exp"
+
+      - name: Upload QEMU runtime diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: udp-custom-openwrt-25.12.5-qemu-runtime
+          path: |
+            ${{ runner.temp }}/openwrt-qemu-serial.log
+            ${{ runner.temp }}/udpc-http.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Publish test mode summary
+        if: always()
+        shell: bash
+        run: |
+          if [[ "${{ steps.prepare.outputs.live_enabled }}" == true ]]; then
+            echo "QEMU live Hysteria traffic test was enabled." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "QEMU OpenWrt boot/install smoke test ran; live Hysteria traffic was skipped because UDPC_USERNAME and/or UDPC_PASSWORD is not configured as a repository secret." >> "$GITHUB_STEP_SUMMARY"
+          fi
