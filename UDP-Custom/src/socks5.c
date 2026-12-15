@@ -127,6 +127,10 @@ static void s5_log_quic_stats(struct udpc_hysteria_client*client,uint64_t start_
         "stream_loss_pkts=%llu active_tcp_streams=%llu "
         "udp_socket_rcvbuf_bytes=%llu udp_socket_rxq_drops=%llu "
         "udp_tx_queue=%llu/%llu udp_tx_queue_dropped=%llu "
+        "udp_dgrams_accepted=%llu udp_dgram_rx_cb/rx=%llu/%llu "
+        "udp_dgram_fragments/reassembled=%llu/%llu "
+        "udp_dgram_decode/session/oversize/queue_drop=%llu/%llu/%llu/%llu "
+        "udp_dgram_last/max_cb=%llu/%llu peer/local_max_frame=%llu/%llu last_dgram_wire=%llu "
         "tx_udp=%llu rx_udp=%llu rx_quic=%llu "
         "rx_discard=%llu rx_error=%llu xplus_error=%llu truncated=%llu "
         "udp_tx_congestion_dropped=%llu\n",
@@ -146,6 +150,20 @@ static void s5_log_quic_stats(struct udpc_hysteria_client*client,uint64_t start_
         (unsigned long long)st.udp_tx_queue_count,
         (unsigned long long)st.udp_tx_queue_bytes,
         (unsigned long long)st.datagrams_tx_queue_dropped,
+        (unsigned long long)st.datagrams_accepted,
+        (unsigned long long)st.datagram_callbacks,
+        (unsigned long long)st.datagrams_received,
+        (unsigned long long)st.datagram_fragments_fed,
+        (unsigned long long)st.datagram_messages_reassembled,
+        (unsigned long long)st.datagrams_decode_failed,
+        (unsigned long long)st.datagrams_session_mismatch,
+        (unsigned long long)st.datagrams_oversize_dropped,
+        (unsigned long long)st.datagrams_queue_dropped,
+        (unsigned long long)st.last_callback_datagram_len,
+        (unsigned long long)st.max_callback_datagram_len,
+        (unsigned long long)st.peer_max_datagram_frame_size,
+        (unsigned long long)st.local_max_datagram_frame_size,
+        (unsigned long long)st.last_datagram_wire_len,
         (unsigned long long)st.tx_packets,
         (unsigned long long)st.rx_packets,
         (unsigned long long)st.quic_rx_packets,
