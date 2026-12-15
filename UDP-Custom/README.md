@@ -30,7 +30,8 @@ successful physical-router test.
 - TLS 1.3 with ALPN `h3`, GnuTLS, certificate validation, and explicit
   Allow Insecure behavior.
 - QUIC v1 with Hysteria/ePro-compatible ClientHello, TCP stream forwarding,
-  UDP DATAGRAM frames, XPlus wrapping, and sequential UDP port hopping.
+  UDP DATAGRAM frames, XPlus wrapping, and periodic UDP port hopping (30-second
+  default; the selected port remains stable between hop intervals).
 - One event loop owns the QUIC connection. SOCKS5 TCP CONNECT and UDP
   ASSOCIATE are non-blocking; multiple UDP associations are demultiplexed by
   their server-issued SessionID.
