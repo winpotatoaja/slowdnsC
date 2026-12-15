@@ -813,6 +813,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # GitHub-hosted runners may contain an optional Microsoft apt source
+          # that intermittently returns 403. It is not needed for these tools.
+          for source in /etc/apt/sources.list.d/*; do
+            if [ -f "$source" ] && grep -q 'packages.microsoft.com' "$source"; then
+              echo "Temporarily disabling unreachable runner source: $source"
+              sudo mv "$source" "${source}.disabled"
+            fi
+          done
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends expect qemu-system-x86 qemu-utils e2fsprogs musl-tools
           cat > "$RUNNER_TEMP/fail-gnutls-rnd.c" <<'SHIM'
