@@ -148,7 +148,7 @@ int udpc_hysteria_next_timeout_ms(
 /* True when the QUIC UDP socket should be polled for POLLOUT. */
 int udpc_hysteria_wants_write(
     const struct udpc_hysteria_client *client);
-/* True while a QUIC packet is waiting in the outbound socket queue. */
+/* True while QUIC socket output or an application UDP DATAGRAM is queued. */
 int udpc_hysteria_output_pending(
     const struct udpc_hysteria_client *client);
 /* Advance QUIC timers and receive events; timeout_ms=0 is nonblocking. */
