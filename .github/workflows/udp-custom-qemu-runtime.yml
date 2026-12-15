@@ -1,6 +1,13 @@
 name: UDP Custom - OpenWrt QEMU Runtime Test
 
 on:
+  # Only workflow-file edits start this QEMU-only run. The APK is reused
+  # from the already completed build run below; no build job is defined.
+  push:
+    branches:
+      - fix/udpgw-mutex-open-queue-starvation
+    paths:
+      - ".github/workflows/udp-custom-qemu-runtime.yml"
   workflow_dispatch:
     inputs:
       artifact_run_id:
@@ -91,7 +98,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: udp-custom-openwrt-25.12.5-x86_64-test
-          run-id: ${{ inputs.artifact_run_id }}
+          run-id: ${{ inputs.artifact_run_id || '49495565517' }}
           github-token: ${{ github.token }}
           path: dist
 
@@ -99,7 +106,7 @@ jobs:
         id: prepare
         shell: bash
         env:
-          INPUT_RUN_ID: ${{ inputs.artifact_run_id || '' }}
+          INPUT_RUN_ID: ${{ inputs.artifact_run_id || '49495565517' }}
           UDPC_USERNAME: ${{ secrets.UDPC_USERNAME }}
           UDPC_PASSWORD: ${{ secrets.UDPC_PASSWORD }}
         run: |
