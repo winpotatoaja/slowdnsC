@@ -302,36 +302,67 @@ jobs:
                   sock.close()
               return False
 
+          def direct_dns_tcp_control(dns, ident, query):
+              sock = None
+              try:
+                  sock = socket.create_connection((dns, 53), timeout=5)
+                  sock.settimeout(5)
+                  sock.sendall(struct.pack("!H", len(query)) + query)
+                  response_len = struct.unpack("!H", rx(sock, 2))[0]
+                  if response_len < 12 or response_len > 65535:
+                      raise RuntimeError(f"invalid DNS-over-TCP response length: {response_len}")
+                  response = rx(sock, response_len)
+                  if struct.unpack("!H", response[:2])[0] != ident:
+                      raise RuntimeError("DNS-over-TCP response ID mismatch")
+                  flags = struct.unpack("!H", response[2:4])[0]
+                  if not (flags & 0x8000) or (flags & 0x000F) != 0:
+                      raise RuntimeError(f"DNS-over-TCP error flags=0x{flags:04x}")
+                  print(
+                      f"PASS: direct large-DNS TCP control resolver={dns} "
+                      f"query_bytes={len(query)} reply_bytes={len(response)}"
+                  )
+                  return True
+              except Exception as exc:
+                  print(f"WARN: direct large-DNS TCP control via {dns} unavailable: {exc}")
+                  return False
+              finally:
+                  if sock is not None:
+                      sock.close()
+
           def check_large_udp_fragments(assoc):
               label = assoc["label"]
-              # UDP-Custom caps each internal UDP wire frame at 1000 bytes.
-              # Keep DNS messages under the 1232-byte operational UDP size while still
-              # exceeding UDP-Custom's 1000-byte internal DATAGRAM frame budget.
-              time.sleep(0.5)  # let prior QUIC ACKs drain before the fragmented probe
+              # The negotiated 1200-byte QUIC DATAGRAM frame limit leaves
+              # 1133 bytes for the Hysteria UDP message after the conservative
+              # framing/packet-overhead reserve (3 + 64 bytes).
+              # 1100-byte DNS query => one Hysteria DATAGRAM (wire size 1121).
+              # 1200-byte DNS query => two Hysteria DATAGRAM fragments.
+              time.sleep(0.5)  # let prior QUIC ACKs drain before the probes
               for padding in (1056, 1156):
                   ident, query = build_dns_query("example.com", 1, padding)
-                  if len(query) <= 1000:
-                      raise RuntimeError(f"fragmentation probe is too small: {len(query)} bytes")
-                  # Send the exact same padded DNS message outside the tunnel first.
-                  # This separates resolver/query acceptance from UDP-Custom fragmentation.
+                  if len(query) <= 1000 or len(query) > 1232:
+                      raise RuntimeError(f"large DNS probe is outside the intended range: {len(query)} bytes")
+                  direct_dns_tcp_control("1.1.1.1", ident, query)
                   direct_dns_control("1.1.1.1", ident, query)
+                  expected_fragments = 1 if (21 + len(query)) <= 1133 else 2
                   success = False
                   errors = []
                   for dns in ("1.1.1.1", "8.8.8.8"):
                       try:
                           reply = exchange_dns(assoc, dns, ident, query, 10)
+                          mode = "single-DATAGRAM" if expected_fragments == 1 else "fragmentation/reassembly"
                           print(
-                              f"PASS: outbound UDP fragmentation/reassembly "
-                              f"query_bytes={len(query)} padding={padding} resolver={dns} "
-                              f"reply_bytes={len(reply)}"
+                              f"PASS: outbound UDP {mode} "
+                              f"query_bytes={len(query)} expected_fragments={expected_fragments} "
+                              f"padding={padding} resolver={dns} reply_bytes={len(reply)}"
                           )
                           success = True
                           break
                       except Exception as exc:
                           errors.append(f"{dns}: {exc}")
                   if not success:
+                      mode = "single-DATAGRAM" if expected_fragments == 1 else "fragmented"
                       raise RuntimeError(
-                          f"{label}: outbound fragmented DNS query failed ({len(query)} bytes): "
+                          f"{label}: outbound {mode} DNS query failed ({len(query)} bytes): "
                           + "; ".join(errors)
                       )
 
@@ -814,7 +845,7 @@ jobs:
           values={k:os.environ.get(k,"") for k in keys}
           if not values["UDPC_SERVER"] or not values["UDPC_PORTS"]: raise SystemExit("server/ports empty")
           if any("\n" in v or "\r" in v for v in values.values()): raise SystemExit("newline in config setting")
-          config=(f"server={values['UDPC_SERVER']}\n" f"ports={values['UDPC_PORTS']}\n" f"sni={values['UDPC_SNI']}\n" f"username={values['UDPC_USERNAME']}\n" f"password={values['UDPC_PASSWORD']}\n" "allow_insecure=true\n" "socks5_listen=127.0.0.1:1080\n" f"send_bps={values['UDPC_SEND_BPS']}\n" f"recv_bps={values['UDPC_RECV_BPS']}\n" f"receive_window_mib={values['UDPC_RECEIVE_WINDOW_MIB']}\n" f"connection_receive_window_mib={values['UDPC_CONNECTION_RECEIVE_WINDOW_MIB']}\n" "udp_idle_timeout_sec=30\n" f"disable_pmtud={values['UDPC_DISABLE_PMTUD']}\n")
+          config=(f"server={values['UDPC_SERVER']}\n" f"ports={values['UDPC_PORTS']}\n" f"sni={values['UDPC_SNI']}\n" f"username={values['UDPC_USERNAME']}\n" f"password={values['UDPC_PASSWORD']}\n" "allow_insecure=true\n" "socks5_listen=127.0.0.1:1080\n" f"send_bps={values['UDPC_SEND_BPS']}\n" f"recv_bps={values['UDPC_RECV_BPS']}\n" f"receive_window_mib={values['UDPC_RECEIVE_WINDOW_MIB']}\n" f"connection_receive_window_mib={values['UDPC_CONNECTION_RECEIVE_WINDOW_MIB']}\n" "udp_idle_timeout_sec=30\n" "max_udp_datagram_wire_size=1133\n" f"disable_pmtud={values['UDPC_DISABLE_PMTUD']}\n")
           p=Path(os.environ["RUNNER_TEMP"])/"udpc-qemu-share"/"udp-custom.conf"
           p.write_text(config); p.chmod(0o600)
           PY
