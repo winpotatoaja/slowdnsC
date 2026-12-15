@@ -97,6 +97,13 @@ static void on_fatal_signal(int signal_number)
     }
     if (message != NULL && length > 0)
         (void)write(STDERR_FILENO, message, length);
+
+    /*
+     * SA_RESETHAND restored the default disposition on entry. Re-raise after
+     * the async-signal-safe log write so fatal signals retain their real
+     * termination status for the supervisor's wait(2).
+     */
+    (void)kill(getpid(), signal_number);
 }
 
 static void install_fatal_signal_handlers(void)
