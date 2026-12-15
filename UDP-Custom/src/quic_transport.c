@@ -2766,7 +2766,7 @@ static int tcp_consume_rx(struct udpc_hysteria_tcp_stream *stream, size_t len,
         stream->rx_off = 0;
         stream->rx_cap = 0;
     } else if (stream->rx_cap > 256u * 1024u &&
-               stream->rx_len <= stream->rx_cap / 4u) {
+               stream->rx_len <= stream->rx_cap / 2u) {
         size_t target_cap = 64u * 1024u;
         uint8_t *next_data;
 
