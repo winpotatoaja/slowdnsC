@@ -37,6 +37,9 @@ successful physical-router test.
   their server-issued SessionID.
 - TCP stream uploads use bounded queues and fair round-robin QUIC writes.
   Half-close and stream backpressure are handled asynchronously.
+- UDP DATAGRAM wire size uses a conservative 1000-byte default. The optional
+  `max_udp_datagram_wire_size` config key accepts 256-1200 and is always
+  clamped to the peer's negotiated QUIC DATAGRAM/frame budget.
 - Receive flow-control defaults in the Passwall-SSH configuration are
   16 MiB per stream and 40 MiB per QUIC connection.
 - Detailed diagnostic output is controlled by the single `DEBUG_LOG=1` setting near the top of `package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh`. It enables SOCKS5 and ngtcp2 internal-error context; normal operation can use `DEBUG_LOG=0`.
