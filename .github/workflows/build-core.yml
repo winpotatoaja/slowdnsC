@@ -212,6 +212,7 @@ jobs:
           grep -Fq 'DEBUG_PATCH=' UDP-Custom/scripts/build-ngtcp2-gnutls.sh
           grep -Fq 'reason=stream_reorder_buffer_fragmented' UDP-Custom/patches/ngtcp2/0001-debug-log-internal-errors.patch
           grep -Fq 'reason=glitch_rate_limit_exceeded' UDP-Custom/patches/ngtcp2/0001-debug-log-internal-errors.patch
+          grep -Fq 'reason=conn_recv_cpkt_internal_error' UDP-Custom/patches/ngtcp2/0001-debug-log-internal-errors.patch
           echo "PASS: UDP-Custom multi-architecture build scripts and ngtcp2 r9 diagnostics"
           if ! sh -n SSH-Core/tools/prepare-libssh2.sh; then
             echo "::error::libssh2 prepare script syntax failed"
@@ -244,7 +245,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential clang flex bison gawk gettext git \
             libncurses-dev libssl-dev python3 rsync unzip wget zstd \
-            curl ca-certificates binutils file cmake zlib1g-dev perl
+            curl ca-certificates binutils file cmake zlib1g-dev perl patch
 
       - name: Download and verify target SDK
         shell: bash
