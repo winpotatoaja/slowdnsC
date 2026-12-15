@@ -1,8 +1,8 @@
 name: UDP Custom - OpenWrt QEMU Runtime Test
 
 on:
-  # Only workflow-file edits start this QEMU-only run. The APK is reused
-  # from the already completed build run below; no build job is defined.
+  # Workflow edits start this QEMU run. Reuse the existing r10 APK for
+  # OpenWrt libraries; compile the patched executable only (skip APK packaging).
   push:
     branches:
       - fix/udpgw-mutex-open-queue-starvation
@@ -80,7 +80,7 @@ jobs:
   qemu-runtime:
     name: Boot OpenWrt 25.12.5 in QEMU and test UDP Custom
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       UDPC_SERVER: ${{ inputs.server || vars.UDPC_SERVER || '23.158.72.132' }}
       UDPC_PORTS: ${{ inputs.ports || vars.UDPC_PORTS || '1-65535' }}
