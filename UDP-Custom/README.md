@@ -42,7 +42,7 @@ successful physical-router test.
 
 ## Build and tests
 
-Build the pinned ngtcp2 1.7.0 GnuTLS dependency, then run the native unit and
+Build the pinned ngtcp2 1.26.0 GnuTLS dependency, then run the native unit and
 transport tests:
 
 ```sh
