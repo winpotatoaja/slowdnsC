@@ -107,6 +107,16 @@ fi
 printf '%s  %s\n' "$NGTCP2_SHA256" "$NGTCP2_ARCHIVE" | sha256sum -c -
 if [ ! -d "$NGTCP2_SOURCE" ]; then tar -xJf "$NGTCP2_ARCHIVE" -C "$DEPS_DIR"; fi
 
+NGTCP2_DEBUG_PATCH="$REPO_ROOT/patches/ngtcp2/0001-debug-log-internal-errors.patch"
+test -s "$NGTCP2_DEBUG_PATCH"
+if ! grep -Fq 'reason=stream_reorder_buffer_fragmented' "$NGTCP2_SOURCE/lib/ngtcp2_strm.c" ||
+   ! grep -Fq 'reason=glitch_rate_limit_exceeded' "$NGTCP2_SOURCE/lib/ngtcp2_conn.c"; then
+  patch -d "$NGTCP2_SOURCE" -p1 --forward --batch < "$NGTCP2_DEBUG_PATCH"
+fi
+grep -Fq 'ngtcp2_debug_log' "$NGTCP2_SOURCE/lib/ngtcp2_conn.c"
+grep -Fq 'reason=stream_reorder_buffer_fragmented' "$NGTCP2_SOURCE/lib/ngtcp2_strm.c"
+grep -Fq 'reason=glitch_rate_limit_exceeded' "$NGTCP2_SOURCE/lib/ngtcp2_conn.c"
+
 export CC="$TARGET_CC" AR="$TARGET_AR" RANLIB="$TARGET_RANLIB"
 export PKG_CONFIG="$HOST_PKG_CONFIG" PKG_CONFIG_SYSROOT_DIR="$SYSROOT"
 export PKG_CONFIG_LIBDIR="$SYSROOT/usr/lib/pkgconfig:$SYSROOT/usr/share/pkgconfig"
