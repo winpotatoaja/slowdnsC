@@ -10,7 +10,6 @@ RUN_DIR="/var/run/passwall-ssh-udpcustom"
 CONFIG_FILE="$RUN_DIR/udp-custom.conf"
 PID_FILE="$RUN_DIR/udp-custom.pid"
 CORE_LOG="$RUN_DIR/udp-custom.log"
-DEBUG_MARKER="$RUN_DIR/debug.enabled"
 SERVER_IPS_FILE="$RUN_DIR/server.ips"
 # HEV now owns tun0; keep the historical PID-file path for init compatibility.
 TUN_ENGINE_PID="/var/run/passwall-ssh-tun2socks.pid"
@@ -446,11 +445,6 @@ write_runtime_config() {
     chmod 600 "$CONFIG_FILE.tmp"
     mv "$CONFIG_FILE.tmp" "$CONFIG_FILE"
 
-    if [ "$DEBUG_LOG" = "1" ]; then
-        : > "$DEBUG_MARKER"
-    else
-        rm -f "$DEBUG_MARKER"
-    fi
 }
 
 start_core_and_routing() {
