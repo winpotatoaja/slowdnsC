@@ -17,7 +17,6 @@ if not m.uci:get("passwall-ssh", "main") then
 		udp_allow_insecure = "0",
         dns_proto = "UDP",
         dns_ip = "1.1.1.1",
-        debug_log = "0"
     })
     m.uci:save("passwall-ssh")
     m.uci:commit("passwall-ssh")
@@ -323,7 +322,6 @@ header_ui.cfgvalue = function()
 	.hide-main-fields #cbi-passwall-ssh-main-hostkey_pin,
 	.hide-main-fields #cbi-passwall-ssh-main-allow_insecure,
 	.hide-main-fields #cbi-passwall-ssh-main-udp_allow_insecure,
-	.hide-main-fields #cbi-passwall-ssh-main-debug_log { display: none !important; }
 
 	.hide-dns-fields #cbi-passwall-ssh-main-dns_proto,
 	.hide-dns-fields #cbi-passwall-ssh-main-dns_ip,
@@ -333,7 +331,6 @@ header_ui.cfgvalue = function()
 	html.pw-mode-not-ssh #cbi-passwall-ssh-main-allow_insecure,
 	html.pw-mode-not-ssh #tab_dns { display: none !important; }
 	html.pw-mode-not-udpcustom #cbi-passwall-ssh-main-udp_allow_insecure,
-	html.pw-mode-not-udpcustom #cbi-passwall-ssh-main-debug_log { display: none !important; }
 
     .cbi-button-reset { display: none !important; }
     .pw-tunnel-filter {
@@ -1243,11 +1240,6 @@ udp_allow_insecure = s:option(Flag, "udp_allow_insecure", translate("Allow Insec
     translate("Skip TLS/QUIC certificate verification for UDP Custom (enable only for self-signed or mismatched certificates)."))
 udp_allow_insecure.default = "0"
 udp_allow_insecure.rmempty = false
-
-debug_log = s:option(Flag, "debug_log", translate("Debug Logging"),
-    translate("Show detailed UDP Custom diagnostic output in the LuCI Log tab. Keep disabled during normal use."))
-debug_log.default = "0"
-debug_log.rmempty = false
 
 dns_proto = s:option(ListValue, "dns_proto", translate("DNS Protocol"))
 dns_proto:value("UDP", "UDP")
