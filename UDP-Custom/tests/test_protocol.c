@@ -143,6 +143,74 @@ static void test_udp_fragment_interleaving(void)
     udpc_defragger_free(d);
 }
 
+static void test_udp_production_wire_boundary(void)
+{
+    static const uint8_t host[] = "1.1.1.1";
+    uint8_t payload[1200];
+    uint8_t single_wire[1200];
+    uint8_t fragment_wire[2][1133];
+    struct udpc_udp_datagram single, input, fragments[8], decoded[8], complete;
+    struct udpc_defragger *d;
+    size_t single_len = 0, count = 0, wire_len[8] = {0}, i;
+    int ready = 0, complete_count = 0;
+
+    for (i = 0; i < sizeof(payload); i++)
+        payload[i] = (uint8_t)((i * 29u + 11u) & 0xffu);
+
+    /* 1100 payload bytes must fit in one 1133-byte protocol datagram. */
+    single = (struct udpc_udp_datagram){
+        19, host, sizeof(host) - 1u, 53, 0x3456, 0, 1,
+        payload, 1100
+    };
+    assert(udpc_encode_udp_datagram(&single, single_wire,
+                                    sizeof(single_wire), &single_len) == 0);
+    assert(single_len == 14u + sizeof(host) - 1u + 1100u);
+    assert(single_len <= 1133u);
+
+    /* 1200 payload bytes must split into exactly two production-size frames. */
+    input = single;
+    input.message_id = 0x4567;
+    input.data_len = sizeof(payload);
+    assert(udpc_fragment_udp_datagram(&input, 1133u, fragments, 8,
+                                      &count) == 0);
+    assert(count == 2u);
+
+    for (i = 0; i < count; i++) {
+        assert(udpc_encode_udp_datagram(&fragments[i], fragment_wire[i],
+                                        sizeof(fragment_wire[i]),
+                                        &wire_len[i]) == 0);
+        assert(wire_len[i] <= 1133u);
+        assert(udpc_decode_udp_datagram(fragment_wire[i], wire_len[i],
+                                        &decoded[i]) == 0);
+        assert(decoded[i].session_id == input.session_id);
+        assert(decoded[i].message_id == input.message_id);
+        assert(decoded[i].fragment == i);
+        assert(decoded[i].fragments == count);
+    }
+    assert(wire_len[0] == 1133u && wire_len[1] == 109u);
+
+    d = udpc_defragger_new();
+    assert(d != NULL);
+    /* Feed the wire-decoded fragments in reverse order. */
+    for (i = count; i > 0; i--) {
+        ready = 0;
+        assert(udpc_defragger_feed(d, &decoded[i - 1u], 3000u + i,
+                                   &complete, &ready) == 0);
+        if (ready) {
+            assert(complete.session_id == input.session_id);
+            assert(complete.message_id == input.message_id);
+            assert(complete.port == input.port);
+            assert(complete.data_len == sizeof(payload));
+            assert(memcmp(complete.host, host, sizeof(host) - 1u) == 0);
+            assert(memcmp(complete.data, payload, sizeof(payload)) == 0);
+            complete_count++;
+            udpc_udp_datagram_free(&complete);
+        }
+    }
+    assert(complete_count == 1);
+    udpc_defragger_free(d);
+}
+
 static void test_xplus(void)
 {
     static const uint8_t input[] = {0x40, 0x01, 0x02, 0x03, 0xde, 0xad, 0xbe, 0xef};
@@ -236,9 +304,10 @@ int main(void)
     test_udp_association();
     test_udp_datagram_and_fragments();
     test_udp_fragment_interleaving();
+    test_udp_production_wire_boundary();
     test_xplus();
     test_ports();
     test_tcp_request();
-    puts("PASS: C protocol codec, out-of-order/interleaved fragmentation, reusable XPlus, and bitmap port tests");
+    puts("PASS: C protocol codec, interleaved and 1133-byte production-boundary fragmentation, reusable XPlus, and bitmap port tests");
     return 0;
 }
