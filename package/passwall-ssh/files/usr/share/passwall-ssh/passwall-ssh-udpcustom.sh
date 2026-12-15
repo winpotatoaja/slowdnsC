@@ -201,16 +201,6 @@ pin_server_hosts() {
     return 0
 }
 
-append_core_log_tail() {
-    [ -s "$CORE_LOG" ] || return 0
-    log "Core log (last 10 lines):"
-    tail -n 10 "$CORE_LOG" | while IFS= read -r _line || [ -n "$_line" ]; do
-        [ -n "$_line" ] || continue
-        _safe=$(printf '%s' "$_line" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')
-        printf '%s\n' "$_safe" >> "$LOG_FILE"
-    done || true
-}
-
 diagnose_core_failure() {
     [ -s "$CORE_LOG" ] || return 0
 
@@ -552,7 +542,6 @@ supervise_loop() {
                 _core_pid=$(cat "$PID_FILE" 2>/dev/null || true)
                 if ! pid_running "$_core_pid"; then
                     log_error "udp-custom process stopped unexpectedly!"
-                    append_core_log_tail
                     diagnose_core_failure
                     break
                 fi
