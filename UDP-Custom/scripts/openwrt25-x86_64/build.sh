@@ -3,7 +3,7 @@ set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../../.." && pwd)
-PROJECT_DIR="$REPO_ROOT/UDP-Custom"
+PROJECT_DIR="$REPO_ROOT/UDP- Custom"
 SDK_ROOT=${OPENWRT_SDK_ROOT:?Set OPENWRT_SDK_ROOT to the extracted OpenWrt 25.12.5 x86/64 SDK}
 SDK_ROOT=$(CDPATH= cd -- "$SDK_ROOT" && pwd)
 JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
