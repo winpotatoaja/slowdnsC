@@ -2,6 +2,7 @@ name: Build UDP Custom - OpenWrt 25.12.5 x86_64 (Test)
 
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
