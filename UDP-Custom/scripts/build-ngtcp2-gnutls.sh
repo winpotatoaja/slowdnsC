@@ -21,11 +21,13 @@ fi
 
 DEBUG_PATCH="$ROOT_DIR/patches/ngtcp2/0001-debug-log-internal-errors.patch"
 test -s "$DEBUG_PATCH"
-if [ ! -f "$SOURCE_DIR/lib/ngtcp2_debug.h" ]; then
-    patch -d "$SOURCE_DIR" -p1 < "$DEBUG_PATCH"
+if ! grep -Fq 'reason=stream_reorder_buffer_fragmented' "$SOURCE_DIR/lib/ngtcp2_strm.c" ||
+   ! grep -Fq 'reason=glitch_rate_limit_exceeded' "$SOURCE_DIR/lib/ngtcp2_conn.c"; then
+    patch -d "$SOURCE_DIR" -p1 --forward --batch < "$DEBUG_PATCH"
 fi
 grep -Fq 'ngtcp2_debug_log' "$SOURCE_DIR/lib/ngtcp2_conn.c"
 grep -Fq 'reason=stream_reorder_buffer_fragmented' "$SOURCE_DIR/lib/ngtcp2_strm.c"
+grep -Fq 'reason=glitch_rate_limit_exceeded' "$SOURCE_DIR/lib/ngtcp2_conn.c"
 cmake -S "$SOURCE_DIR" -B "$BUILD_DIR" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$PREFIX" \
