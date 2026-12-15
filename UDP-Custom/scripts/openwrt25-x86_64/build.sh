@@ -210,6 +210,23 @@ fi
 "$TARGET_READELF" -l "$OUT_DIR/udp-custom" | grep -q 'Requesting program interpreter'
 "$TARGET_READELF" -d "$OUT_DIR/udp-custom" > "$OUT_DIR/dynamic-dependencies.txt"
 
+if [ "${SKIP_PACKAGE_BUILD:-0}" = "1" ]; then
+    {
+        printf '%s\n' "OpenWrt release: 25.12.5"
+        printf '%s\n' "Target: x86/64"
+        printf '%s\n' "Architecture: x86_64"
+        printf '%s\n' "Compiler: $TARGET_CC"
+        printf '%s\n' "ngtcp2: $NGTCP2_VERSION (GnuTLS backend)"
+        printf '%s\n' "Binary: udp-custom"
+        printf '%s\n' "Package: skipped (runtime-only build)"
+        printf '%s\n' "Runtime: OpenWrt-compatible binary only"
+    } > "$OUT_DIR/BUILD_INFO.txt"
+    printf '%s\n' "PASS: OpenWrt 25.12.5 x86_64 UDP Custom runtime binary produced; APK build skipped."
+    printf 'Binary size: '
+    wc -c < "$OUT_DIR/udp-custom"
+    exit 0
+fi
+
 printf '%s\n' "== Build installable OpenWrt 25.12.5 x86_64 APK =="
 PACKAGE_DIR="$SDK_ROOT/package/$PACKAGE_NAME"
 mkdir -p "$PACKAGE_DIR/files"
