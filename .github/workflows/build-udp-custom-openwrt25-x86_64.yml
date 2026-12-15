@@ -1,11 +1,6 @@
 name: Build UDP Custom - OpenWrt 25.12.5 x86_64 (Test)
 
 on:
-  push:
-    branches:
-      - fix/udpgw-mutex-open-queue-starvation
-    paths:
-      - "UDP-Custom/**"
   workflow_dispatch:
   workflow_call:
 
