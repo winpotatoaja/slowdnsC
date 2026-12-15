@@ -159,6 +159,7 @@ jobs:
           import socket
           import struct
           import sys
+          import time
 
           PROXY = ("127.0.0.1", 1080)
 
@@ -230,6 +231,103 @@ jobs:
                       print(f"WARN: {label} DNS probe via {dns} failed: {exc}")
               return False
 
+          def dns_name_wire(name):
+              if name in ("", "."):
+                  return b"\x00"
+              labels = name.rstrip(".").split(".")
+              return b"".join(bytes([len(label)]) + label.encode("ascii") for label in labels) + b"\x00"
+
+          def build_dns_query(name, qtype, padding=0):
+              ident = random.randrange(1, 65535)
+              question = dns_name_wire(name) + struct.pack("!HH", qtype, 1)
+              opt_data = b""
+              if padding:
+                  opt_data = struct.pack("!HH", 12, padding) + (b"\x00" * padding)
+              opt = b"\x00" + struct.pack("!HHIH", 41, 4096, 0x00008000, len(opt_data)) + opt_data
+              header = struct.pack("!HHHHHH", ident, 0x0100, 1, 0, 0, 1)
+              return ident, header + question + opt
+
+          def exchange_dns(assoc, dns, ident, query, timeout=10):
+              packet = (
+                  b"\x00\x00\x00\x01"
+                  + socket.inet_aton(dns)
+                  + struct.pack("!H", 53)
+                  + query
+              )
+              assoc["udp"].settimeout(timeout)
+              assoc["udp"].sendto(packet, (assoc["host"], assoc["port"]))
+              deadline = time.monotonic() + timeout
+              while time.monotonic() < deadline:
+                  data, _ = assoc["udp"].recvfrom(8192)
+                  if len(data) < 22 or data[:3] != b"\x00\x00\x00" or data[3] != 1:
+                      continue
+                  if struct.unpack("!H", data[8:10])[0] != 53:
+                      continue
+                  reply = data[10:]
+                  if len(reply) < 12 or struct.unpack("!H", reply[:2])[0] != ident:
+                      continue
+                  flags = struct.unpack("!H", reply[2:4])[0]
+                  if not (flags & 0x8000) or (flags & 0x000F) != 0:
+                      raise RuntimeError(f"DNS error response from {dns}: flags=0x{flags:04x}")
+                  return reply
+              raise TimeoutError(f"no matching DNS reply from {dns}")
+
+          def check_large_udp_fragments(assoc):
+              label = assoc["label"]
+              # UDP-Custom caps each internal UDP wire frame at 1000 bytes.
+              # Padding forces the outbound DNS payload through 2+ QUIC DATAGRAM fragments.
+              for padding in (1400, 2800):
+                  ident, query = build_dns_query("example.com", 1, padding)
+                  if len(query) <= 1000:
+                      raise RuntimeError(f"fragmentation probe is too small: {len(query)} bytes")
+                  success = False
+                  errors = []
+                  for dns in ("1.1.1.1", "8.8.8.8"):
+                      try:
+                          reply = exchange_dns(assoc, dns, ident, query, 10)
+                          print(
+                              f"PASS: outbound UDP fragmentation/reassembly "
+                              f"query_bytes={len(query)} padding={padding} resolver={dns} "
+                              f"reply_bytes={len(reply)}"
+                          )
+                          success = True
+                          break
+                      except Exception as exc:
+                          errors.append(f"{dns}: {exc}")
+                  if not success:
+                      raise RuntimeError(
+                          f"{label}: outbound fragmented DNS query failed ({len(query)} bytes): "
+                          + "; ".join(errors)
+                      )
+
+              # DNSSEC root-zone DNSKEY answers are intentionally large. A response
+              # above 1000 bytes must be reassembled before SOCKS5 can return it.
+              inbound_ok = False
+              errors = []
+              for name in (".", "com."):
+                  ident, query = build_dns_query(name, 48)
+                  for dns in ("1.1.1.1", "8.8.8.8"):
+                      try:
+                          reply = exchange_dns(assoc, dns, ident, query, 12)
+                          if len(reply) > 1000:
+                              print(
+                                  f"PASS: inbound UDP fragmentation/reassembly "
+                                  f"qname={name} resolver={dns} reply_bytes={len(reply)}"
+                              )
+                              inbound_ok = True
+                              break
+                          errors.append(f"{dns} {name}: only {len(reply)} bytes")
+                      except Exception as exc:
+                          errors.append(f"{dns} {name}: {exc}")
+                  if inbound_ok:
+                      break
+              if not inbound_ok:
+                  raise RuntimeError(
+                      f"{label}: no DNSSEC reply larger than 1000 bytes was reassembled: "
+                      + "; ".join(errors)
+                  )
+              print("PASS: large UDP fragmentation tests completed")
+
           associations = []
           try:
               # Keep both control channels open concurrently to exercise independent
@@ -240,6 +338,7 @@ jobs:
                   raise RuntimeError("association-1 DNS datagram relay failed")
               if not check_dns(associations[1]):
                   raise RuntimeError("association-2 DNS datagram relay failed")
+              check_large_udp_fragments(associations[0])
               print("PASS: two concurrent SOCKS5 UDP associations remained usable")
           except Exception as exc:
               print(f"FAIL: concurrent UDP association test: {exc}")
@@ -331,7 +430,7 @@ jobs:
           free -m || true
 
           echo "=== Copy staged payload ==="
-          for f in udp-custom.apk test-settings.env udp-test.py; do
+          for f in udp-custom.apk test-settings.env udp-test.py fail-gnutls-rnd.so; do
               if [ -s "$PAYLOAD_DIR/$f" ]; then
                   cp "$PAYLOAD_DIR/$f" "/tmp/$f" || fail "cannot copy $f"
               else
@@ -632,6 +731,32 @@ jobs:
           echo "=== Final r10 per-socket telemetry ==="
           grep -E '\\[QUIC-UDP\\]|udp_socket_rcvbuf_bytes=|udp_socket_rxq_drops=' /tmp/udp-custom.log | tail -n 20 || true
 
+          echo "=== RNG fail-closed fault injection ==="
+          RNG_LOG=/tmp/udp-custom-rng-failure.log
+          LD_PRELOAD=/tmp/fail-gnutls-rnd.so DEBUG_LOG=1 /usr/bin/udp-custom -c /tmp/udp-custom.conf >"$RNG_LOG" 2>&1 &
+          RNG_PID=$!
+          sleep 4
+          RNG_STATE="$(awk '/^State:/ {print $2}' "/proc/$RNG_PID/status" 2>/dev/null || true)"
+          if kill -0 "$RNG_PID" 2>/dev/null && [ "$RNG_STATE" != Z ]; then
+              fail "udp-custom stayed alive when GnuTLS RNG was forced to fail"
+              kill -TERM "$RNG_PID" 2>/dev/null || true
+              wait "$RNG_PID" 2>/dev/null || true
+          else
+              wait "$RNG_PID" 2>/dev/null
+              RNG_RC=$?
+              echo "RNG fault-injection exit code: $RNG_RC"
+              if grep -qiE 'generate initial port hop index|random|gnutls' "$RNG_LOG"; then
+                  if (netstat -lnt 2>/dev/null || ss -lnt 2>/dev/null) | grep -q ':1080'; then
+                      fail "SOCKS5 listener opened despite RNG failure"
+                  else
+                      echo "PASS: forced GnuTLS RNG failure aborted startup before SOCKS5 listener"
+                  fi
+              else
+                  fail "RNG shim did not produce a recognizable random-source failure"
+                  tail -n 60 "$RNG_LOG" || true
+              fi
+          fi
+
           if [ "$FAILED" -eq 0 ]; then
               emit_result "PASS"
               exit 0
@@ -687,7 +812,19 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends expect qemu-system-x86 qemu-utils e2fsprogs
+          sudo apt-get install -y --no-install-recommends expect qemu-system-x86 qemu-utils e2fsprogs musl-tools
+          cat > "$RUNNER_TEMP/fail-gnutls-rnd.c" <<'SHIM'
+          #include <errno.h>
+          #include <stddef.h>
+          __attribute__((visibility("default")))
+          int gnutls_rnd(int level, void *data, size_t len) {
+              (void)level; (void)data; (void)len;
+              errno = EIO;
+              return -1;
+          }
+          SHIM
+          musl-gcc -shared -fPIC -O2 -o "$RUNNER_TEMP/udpc-qemu-share/fail-gnutls-rnd.so" "$RUNNER_TEMP/fail-gnutls-rnd.c"
+          file "$RUNNER_TEMP/udpc-qemu-share/fail-gnutls-rnd.so"
           command -v expect
           command -v qemu-system-x86_64
           command -v mkfs.ext4
@@ -712,7 +849,7 @@ jobs:
           fi
           export QEMU_ACCEL QEMU_CPU QEMU_MEMORY_MIB
 
-          for required in guest-test.sh udp-custom.apk test-settings.env udp-test.py; do
+          for required in guest-test.sh udp-custom.apk test-settings.env udp-test.py fail-gnutls-rnd.so; do
             test -s "$SHARE_DIR/$required" || {
               echo "::error::Missing guest payload file: $required"
               exit 1
