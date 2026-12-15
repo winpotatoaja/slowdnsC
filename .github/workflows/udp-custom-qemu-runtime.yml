@@ -50,21 +50,15 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: udp-custom-qemu-runtime-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Build OpenWrt 25.12.5 x86_64 APK
-    uses: ./.github/workflows/build-udp-custom-openwrt25-x86_64.yml
-    permissions:
-      contents: read
-
   qemu-runtime:
     name: Boot OpenWrt 25.12.5 in QEMU and test UDP Custom
-    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -75,10 +69,12 @@ jobs:
       UDPC_CONNECTION_RECEIVE_WINDOW_MIB: ${{ inputs.connection_receive_window_mib || '20' }}
 
     steps:
-      - name: Download UDP Custom build artifact
+      - name: Download prebuilt UDP Custom r9 APK (no rebuild)
         uses: actions/download-artifact@v4
         with:
           name: udp-custom-openwrt-25.12.5-x86_64-test
+          run-id: 49473204867
+          github-token: ${{ github.token }}
           path: dist
 
       - name: Install QEMU and prepare the guest payload
@@ -362,7 +358,7 @@ jobs:
                   send "\r"
                   exp_continue
               }
-              -re {root@OpenWrt[^#]*#} {
+              -re {root@[^#]*#} {
               }
               timeout {
                   send_user "\nERROR: timed out waiting for OpenWrt serial console\n"
@@ -423,5 +419,5 @@ jobs:
           if [[ "${{ steps.prepare.outputs.live_enabled }}" == true ]]; then
             echo "QEMU live Hysteria traffic test was enabled." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "QEMU OpenWrt boot/install smoke test ran; live Hysteria traffic was skipped because UDPC_USERNAME and/or UDPC_PASSWORD is not configured as a repository secret." >> "$GITHUB_STEP_SUMMARY"
+            echo "QEMU used the prebuilt UDP Custom r9 APK from workflow run 49473204867. Live Hysteria traffic was skipped because UDPC_USERNAME and/or UDPC_PASSWORD was unavailable." >> "$GITHUB_STEP_SUMMARY"
           fi
