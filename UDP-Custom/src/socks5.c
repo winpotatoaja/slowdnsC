@@ -653,7 +653,7 @@ static void s5_process_udp(struct s5_udp_assoc*ua){
             }else{
                 ua->outbound_packets++;
                 if(ua->outbound_packets==1)
-                    fprintf(stderr,"[SOCKS5-UDP] first client datagram accepted: destination=%s:%u payload_bytes=%zu\n",
+                    fprintf(stderr,"[SOCKS5-UDP] first client datagram queued for QUIC: destination=%s:%u payload_bytes=%zu\n",
                             p.host,(unsigned int)p.port,p.payload_len);
             }
         }
