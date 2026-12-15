@@ -49,6 +49,14 @@ struct udpc_pending_datagram {
     uint32_t session_id;
 };
 
+struct udpc_pending_tx_datagram {
+    struct udpc_pending_tx_datagram *next;
+    uint8_t *data;
+    size_t len;
+    uint32_t session_id;
+    uint64_t dgram_id;
+};
+
 struct udpc_quic_outbound_packet {
     struct sockaddr_in destination;
     size_t len;
@@ -117,6 +125,9 @@ struct udpc_hysteria_tcp_stream {
 
 #define UDPC_MAX_QUEUED_DATAGRAMS 512u
 #define UDPC_MAX_QUEUED_DATAGRAM_BYTES (2u * 1024u * 1024u)
+#define UDPC_MAX_QUEUED_TX_DATAGRAMS 512u
+#define UDPC_MAX_QUEUED_TX_DATAGRAM_BYTES (2u * 1024u * 1024u)
+#define UDPC_UDP_TX_FLUSH_BATCH 32u
 /* One bootstrap/default association plus 64 local SOCKS5 associations. */
 #define UDPC_MAX_UDP_SESSIONS 65u
 #define UDPC_UDP_SESSION_RESPONSE_MAX (7u + UINT16_MAX)
@@ -150,6 +161,10 @@ static struct udpc_hysteria_udp_session *find_udp_session_id(
     const struct udpc_hysteria_udp_session *exclude);
 static void discard_pending_datagrams_for_session(
     struct quic_runtime *rt, uint32_t session_id);
+static void discard_pending_tx_datagrams_for_session(
+    struct quic_runtime *rt, uint32_t session_id);
+static int flush_pending_udp_tx(struct quic_runtime *rt,
+                                char *error, size_t error_cap);
 
 struct quic_runtime {
     int fd;
@@ -197,9 +212,14 @@ struct quic_runtime {
     struct udpc_pending_datagram *datagram_tail;
     size_t datagram_queue_count;
     size_t datagram_queue_bytes;
+    struct udpc_pending_tx_datagram *udp_tx_head;
+    struct udpc_pending_tx_datagram *udp_tx_tail;
+    size_t udp_tx_queue_count;
+    size_t udp_tx_queue_bytes;
     uint64_t datagrams_received;
     uint64_t datagrams_accepted;
     uint64_t datagrams_tx_congestion_dropped;
+    uint64_t datagrams_tx_queue_dropped;
     uint64_t datagram_callbacks;
     uint64_t datagrams_oversize_dropped;
     uint64_t datagrams_queue_dropped;
@@ -1224,7 +1244,7 @@ static int flush_quic_packets(struct quic_runtime *rt, char *error, size_t error
         nwrite = ngtcp2_conn_write_pkt(rt->conn, &rt->path, &pi,
                                       packet, sizeof(packet), now);
         if (check_rng_failure(rt, error, error_cap) != 0) return -1;
-        if (nwrite == 0) return 0;
+        if (nwrite == 0) break;
         if (nwrite < 0) {
             if (error && error_cap)
                 (void)snprintf(error, error_cap, "ngtcp2_conn_write_pkt: %s",
@@ -1237,7 +1257,13 @@ static int flush_quic_packets(struct quic_runtime *rt, char *error, size_t error
         if (send_rv > 0) return 0;
         ngtcp2_conn_update_pkt_tx_time(rt->conn, now);
     }
-    return 0;
+
+    /*
+     * Flush application UDP datagrams only after already-due QUIC control
+     * packets. A congestion-blocked DATAGRAM remains queued and is retried
+     * by the next timer/ACK-driven QUIC pump.
+     */
+    return flush_pending_udp_tx(rt, error, error_cap);
 }
 
 static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t error_cap)
@@ -1468,6 +1494,7 @@ static int wait_for_quic_event(struct quic_runtime *rt, uint64_t deadline_ns)
 static void cleanup_runtime(struct quic_runtime *rt)
 {
     struct udpc_pending_datagram *entry;
+    struct udpc_pending_tx_datagram *tx_entry;
     struct udpc_hysteria_udp_session *udp_session;
     if (rt->conn != NULL) {
         ngtcp2_conn_del(rt->conn);
@@ -1484,6 +1511,14 @@ static void cleanup_runtime(struct quic_runtime *rt)
         free(entry);
     }
     rt->datagram_tail = NULL;
+    while ((tx_entry = rt->udp_tx_head) != NULL) {
+        rt->udp_tx_head = tx_entry->next;
+        free(tx_entry->data);
+        free(tx_entry);
+    }
+    rt->udp_tx_tail = NULL;
+    rt->udp_tx_queue_count = 0;
+    rt->udp_tx_queue_bytes = 0;
     while ((udp_session = rt->udp_sessions) != NULL) {
         rt->udp_sessions = udp_session->next;
         udp_session->next = NULL;
@@ -1765,7 +1800,9 @@ int udpc_hysteria_wants_write(
 int udpc_hysteria_output_pending(
     const struct udpc_hysteria_client *client)
 {
-    return client != NULL && client->rt.outbound_count > 0;
+    return client != NULL &&
+           (client->rt.outbound_count > 0 ||
+            client->rt.udp_tx_queue_count > 0);
 }
 
 int udpc_hysteria_flush(struct udpc_hysteria_client *client,
@@ -2360,6 +2397,7 @@ void udpc_hysteria_udp_session_close(
     }
     if (rt != NULL) {
         discard_pending_datagrams_for_session(rt, session->session_id);
+        discard_pending_tx_datagrams_for_session(rt, session->session_id);
         unlink_udp_session(rt, session);
     }
     else
@@ -2396,6 +2434,9 @@ void udpc_hysteria_get_transport_stats(
     stats->datagrams_accepted = rt->datagrams_accepted;
     stats->datagrams_tx_congestion_dropped =
         rt->datagrams_tx_congestion_dropped;
+    stats->datagrams_tx_queue_dropped = rt->datagrams_tx_queue_dropped;
+    stats->udp_tx_queue_count = rt->udp_tx_queue_count;
+    stats->udp_tx_queue_bytes = rt->udp_tx_queue_bytes;
     stats->datagram_callbacks = rt->datagram_callbacks;
     stats->datagrams_oversize_dropped = rt->datagrams_oversize_dropped;
     stats->datagrams_queue_dropped = rt->datagrams_queue_dropped;
@@ -2534,9 +2575,37 @@ static void discard_pending_datagrams_for_session(
     }
 }
 
+static void discard_pending_tx_datagrams_for_session(
+    struct quic_runtime *rt, uint32_t session_id)
+{
+    struct udpc_pending_tx_datagram **cursor;
+    struct udpc_pending_tx_datagram *previous = NULL;
+
+    if (rt == NULL) return;
+    cursor = &rt->udp_tx_head;
+    while (*cursor != NULL) {
+        struct udpc_pending_tx_datagram *entry = *cursor;
+        if (entry->session_id != session_id) {
+            previous = entry;
+            cursor = &entry->next;
+            continue;
+        }
+
+        *cursor = entry->next;
+        if (rt->udp_tx_tail == entry) rt->udp_tx_tail = previous;
+        if (rt->udp_tx_queue_count > 0) rt->udp_tx_queue_count--;
+        if (rt->udp_tx_queue_bytes >= entry->len)
+            rt->udp_tx_queue_bytes -= entry->len;
+        else
+            rt->udp_tx_queue_bytes = 0;
+        free(entry->data);
+        free(entry);
+    }
+}
+
 /*
- * Submit one QUIC DATAGRAM without waiting for congestion control or peer I/O.
- * Return 0=accepted, 1=dropped because ngtcp2 could not accept it, -1=fatal.
+ * Submit one QUIC DATAGRAM without blocking the SOCKS5 event loop.
+ * Return 0=accepted, 1=temporarily blocked (caller must retry), -1=fatal.
  */
 static int send_one_quic_datagram(struct quic_runtime *rt,
                                   const uint8_t *wire, size_t wire_len,
@@ -2550,10 +2619,8 @@ static int send_one_quic_datagram(struct quic_runtime *rt,
     uint64_t now;
     int accepted = 0;
 
-    if (rt->outbound_count > 0) {
-        rt->datagrams_tx_congestion_dropped++;
+    if (rt->outbound_count > 0)
         return 1;
-    }
     vec.base = (uint8_t *)wire;
     vec.len = wire_len;
     memset(&pi, 0, sizeof(pi));
@@ -2578,12 +2645,164 @@ static int send_one_quic_datagram(struct quic_runtime *rt,
         if (send_rv == 0)
             ngtcp2_conn_update_pkt_tx_time(rt->conn, now);
     }
-    if (accepted == 0) {
-        rt->datagrams_tx_congestion_dropped++;
+    if (accepted == 0)
         return 1;
-    }
     rt->datagrams_accepted++;
     rt->last_datagram_wire_len = wire_len;
+    return 0;
+}
+
+
+
+/*
+ * Build a complete fragment batch before publishing it to the TX queue.
+ * This guarantees that a datagram is either queued in full or not queued at
+ * all; callers never leave a half-fragmented message on transient backpressure.
+ */
+static int queue_udp_tx_fragments(
+    struct quic_runtime *rt, uint32_t session_id,
+    const struct udpc_udp_datagram *fragments, size_t fragment_count,
+    char *error, size_t error_cap)
+{
+    struct udpc_pending_tx_datagram *head = NULL;
+    struct udpc_pending_tx_datagram *tail = NULL;
+    size_t total_bytes = 0;
+    size_t i;
+
+    if (rt == NULL || fragments == NULL || fragment_count == 0) {
+        set_error(error, error_cap, "invalid Hysteria UDP TX fragment batch");
+        return -1;
+    }
+    if (fragment_count >
+        UDPC_MAX_QUEUED_TX_DATAGRAMS - rt->udp_tx_queue_count) {
+        rt->datagrams_tx_queue_dropped += fragment_count;
+        errno = ENOBUFS;
+        set_error(error, error_cap, "Hysteria UDP transmit queue is full");
+        return -1;
+    }
+
+    for (i = 0; i < fragment_count; i++) {
+        size_t wire_len;
+        if (fragments[i].host_len > SIZE_MAX - 14u ||
+            fragments[i].data_len >
+                SIZE_MAX - 14u - fragments[i].host_len) {
+            errno = EOVERFLOW;
+            set_error(error, error_cap, "Hysteria UDP wire length overflow");
+            return -1;
+        }
+        wire_len = 14u + fragments[i].host_len + fragments[i].data_len;
+        if (wire_len > UDPC_MAX_QUEUED_TX_DATAGRAM_BYTES - total_bytes) {
+            rt->datagrams_tx_queue_dropped += fragment_count;
+            errno = ENOBUFS;
+            set_error(error, error_cap, "Hysteria UDP transmit batch exceeds queue capacity");
+            return -1;
+        }
+        total_bytes += wire_len;
+    }
+    if (total_bytes >
+        UDPC_MAX_QUEUED_TX_DATAGRAM_BYTES - rt->udp_tx_queue_bytes) {
+        rt->datagrams_tx_queue_dropped += fragment_count;
+        errno = ENOBUFS;
+        set_error(error, error_cap, "Hysteria UDP transmit queue byte limit reached");
+        return -1;
+    }
+
+    for (i = 0; i < fragment_count; i++) {
+        struct udpc_pending_tx_datagram *entry;
+        size_t wire_cap = 14u + fragments[i].host_len + fragments[i].data_len;
+        size_t encoded_len = 0;
+
+        entry = (struct udpc_pending_tx_datagram *)calloc(1, sizeof(*entry));
+        if (entry == NULL) {
+            set_error(error, error_cap, "allocate Hysteria UDP TX queue entry");
+            goto fail;
+        }
+        entry->data = (uint8_t *)malloc(wire_cap ? wire_cap : 1u);
+        if (entry->data == NULL) {
+            free(entry);
+            set_error(error, error_cap, "allocate Hysteria UDP TX wire buffer");
+            goto fail;
+        }
+        if (udpc_encode_udp_datagram(&fragments[i], entry->data,
+                                     wire_cap, &encoded_len) != 0) {
+            int saved_errno = errno;
+            free(entry->data);
+            free(entry);
+            errno = saved_errno;
+            if (error != NULL && error_cap > 0)
+                (void)snprintf(error, error_cap,
+                    "encode Hysteria UDP TX fragment: %s", strerror(saved_errno));
+            goto fail;
+        }
+        entry->len = encoded_len;
+        entry->session_id = session_id;
+        entry->dgram_id = ++rt->next_datagram_id;
+        if (entry->dgram_id == 0)
+            entry->dgram_id = ++rt->next_datagram_id;
+        if (tail != NULL)
+            tail->next = entry;
+        else
+            head = entry;
+        tail = entry;
+    }
+
+    if (rt->udp_tx_tail != NULL)
+        rt->udp_tx_tail->next = head;
+    else
+        rt->udp_tx_head = head;
+    rt->udp_tx_tail = tail;
+    rt->udp_tx_queue_count += fragment_count;
+    rt->udp_tx_queue_bytes += total_bytes;
+    if (error != NULL && error_cap > 0) error[0] = '\0';
+    return 0;
+
+fail:
+    while (head != NULL) {
+        struct udpc_pending_tx_datagram *entry = head;
+        head = entry->next;
+        free(entry->data);
+        free(entry);
+    }
+    return -1;
+}
+
+/* Retry queued UDP DATAGRAMs until the QUIC/socket layer applies backpressure. */
+static int flush_pending_udp_tx(struct quic_runtime *rt,
+                                char *error, size_t error_cap)
+{
+    unsigned int batch = 0;
+
+    if (rt == NULL) {
+        set_error(error, error_cap, "Hysteria UDP TX runtime is unavailable");
+        return -1;
+    }
+    while (rt->udp_tx_head != NULL && batch < UDPC_UDP_TX_FLUSH_BATCH) {
+        struct udpc_pending_tx_datagram *entry = rt->udp_tx_head;
+        int rv;
+
+        if (rt->outbound_count > 0)
+            break;
+        rv = send_one_quic_datagram(rt, entry->data, entry->len,
+                                    entry->dgram_id, error, error_cap);
+        if (rv < 0)
+            return -1;
+        if (rv > 0)
+            break;
+
+        rt->udp_tx_head = entry->next;
+        if (rt->udp_tx_head == NULL)
+            rt->udp_tx_tail = NULL;
+        if (rt->udp_tx_queue_count > 0)
+            rt->udp_tx_queue_count--;
+        if (rt->udp_tx_queue_bytes >= entry->len)
+            rt->udp_tx_queue_bytes -= entry->len;
+        else
+            rt->udp_tx_queue_bytes = 0;
+        free(entry->data);
+        free(entry);
+        batch++;
+    }
+    if (error != NULL && error_cap > 0) error[0] = '\0';
     return 0;
 }
 
@@ -2597,7 +2816,7 @@ int udpc_hysteria_udp_session_send(
     const ngtcp2_transport_params *remote_params;
     struct udpc_udp_datagram input;
     struct udpc_udp_datagram *fragments = NULL;
-    size_t host_len, max_wire_size, fragment_count = 0, i, sent_count = 0;
+    size_t host_len, max_wire_size, fragment_count = 0;
     uint8_t random_id[2];
     int rv = -1;
 
@@ -2678,39 +2897,12 @@ int udpc_hysteria_udp_session_send(
     }
 
     rt->phase = "Hysteria UDP DATAGRAM send";
-    for (i = 0; i < fragment_count; i++) {
-        size_t wire_cap = 14u + host_len + fragments[i].data_len;
-        size_t wire_len = 0;
-        uint8_t *wire = (uint8_t *)malloc(wire_cap ? wire_cap : 1u);
-        if (wire == NULL) {
-            set_error(error, error_cap, "allocate Hysteria UDP wire frame");
-            goto done;
-        }
-        if (udpc_encode_udp_datagram(&fragments[i], wire, wire_cap, &wire_len) != 0) {
-            free(wire);
-            set_error(error, error_cap, "encode Hysteria UDP DATAGRAM frame");
-            goto done;
-        }
-        {
-            int send_rv = send_one_quic_datagram(
-                rt, wire, wire_len, ++rt->next_datagram_id, error, error_cap);
-            free(wire);
-            if (send_rv < 0)
-                goto done;
-            if (send_rv > 0) {
-                /* A fragmented datagram cannot be reassembled if one fragment
-                 * is rejected. Discard the remainder rather than blocking. */
-                rt->datagrams_tx_congestion_dropped +=
-                    (uint64_t)(fragment_count - i - 1u);
-                rv = 0;
-                if (frames_queued != NULL) *frames_queued = 0;
-                if (error != NULL && error_cap > 0) error[0] = '\0';
-                goto done;
-            }
-        }
-        sent_count++;
-        if (frames_queued != NULL) *frames_queued = sent_count;
-    }
+    if (queue_udp_tx_fragments(rt, session->session_id,
+            fragments, fragment_count, error, error_cap) != 0)
+        goto done;
+    if (frames_queued != NULL) *frames_queued = fragment_count;
+    if (flush_pending_udp_tx(rt, error, error_cap) != 0)
+        goto done;
     rv = 0;
     if (error != NULL && error_cap > 0) error[0] = '\0';
 
