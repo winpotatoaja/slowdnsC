@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..1111111
 --- /dev/null
 +++ b/lib/ngtcp2_debug.h
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,32 @@
 +#ifndef NGTCP2_DEBUG_H
 +#define NGTCP2_DEBUG_H
 +
@@ -40,14 +40,14 @@ diff --git a/lib/ngtcp2_strm.c b/lib/ngtcp2_strm.c
 index 0000000..1111111 100644
 --- a/lib/ngtcp2_strm.c
 +++ b/lib/ngtcp2_strm.c
-@@ -25,6 +25,7 @@
+@@ -24,5 +24,6 @@
   */
  #include "ngtcp2_strm.h"
 +#include "ngtcp2_debug.h"
  
  #include <string.h>
  #include <assert.h>
-@@ -153,7 +154,18 @@ ngtcp2_ssize ngtcp2_strm_recv_reordering(ngtcp2_strm *strm, const uint8_t *data,
+@@ -154,6 +155,19 @@ ngtcp2_ssize ngtcp2_strm_recv_reordering(ngtcp2_strm *strm, const uint8_t *data,
    }
  
    if (strm_rob_heavily_fragmented(strm)) {
@@ -67,7 +67,7 @@ index 0000000..1111111 100644
      return NGTCP2_ERR_INTERNAL;
    }
  
-@@ -199,8 +211,15 @@ int ngtcp2_strm_streamfrq_push(ngtcp2_strm *strm, ngtcp2_frame_chain *frc) {
+@@ -200,6 +214,13 @@ int ngtcp2_strm_streamfrq_push(ngtcp2_strm *strm, ngtcp2_frame_chain *frc) {
        return rv;
      }
    } else if (ngtcp2_ksl_len(strm->tx.streamfrq) >= 8000) {
@@ -81,7 +81,7 @@ index 0000000..1111111 100644
      return NGTCP2_ERR_INTERNAL;
    }
  
-@@ -706,7 +725,13 @@ int ngtcp2_strm_ack_data(ngtcp2_strm *strm, uint64_t offset, uint64_t len) {
+@@ -706,6 +727,12 @@ int ngtcp2_strm_ack_data(ngtcp2_strm *strm, uint64_t offset, uint64_t len) {
    }
  
    if (ngtcp2_ksl_len(&strm->tx.acked_offset->gap) >= 4000) {
@@ -98,14 +98,14 @@ diff --git a/lib/ngtcp2_conn.c b/lib/ngtcp2_conn.c
 index 0000000..1111111 100644
 --- a/lib/ngtcp2_conn.c
 +++ b/lib/ngtcp2_conn.c
-@@ -24,6 +24,7 @@
+@@ -24,5 +24,6 @@
   */
  #include "ngtcp2_conn.h"
 +#include "ngtcp2_debug.h"
  
  #include <string.h>
  #include <assert.h>
-@@ -48,6 +49,26 @@
+@@ -44,6 +45,23 @@
  #include "ngtcp2_frame_chain.h"
  #include "ngtcp2_conn_info.h"
  
@@ -126,10 +126,10 @@ index 0000000..1111111 100644
 +  return 0;
 +}
 +
- /* NGTCP2_FLOW_WINDOW_RTT_FACTOR is the factor of RTT when
-    flow control window auto-tuning is triggered. */
+ /* NGTCP2_FLOW_WINDOW_RTT_FACTOR is the factor of RTT when flow
+    control window auto-tuning is triggered. */
  #define NGTCP2_FLOW_WINDOW_RTT_FACTOR 2
-@@ -5869,7 +5890,10 @@ static int conn_recv_max_stream_data(ngtcp2_conn *conn,
+@@ -5869,7 +5887,9 @@ static int conn_recv_max_stream_data(ngtcp2_conn *conn,
    if (strm == NULL) {
      if (local_stream) {
        /* Stream has been closed. */
@@ -140,7 +140,7 @@ index 0000000..1111111 100644
          return NGTCP2_ERR_INTERNAL;
        }
  
-@@ -5883,7 +5907,10 @@ static int conn_recv_max_stream_data(ngtcp2_conn *conn,
+@@ -5883,7 +5903,9 @@ static int conn_recv_max_stream_data(ngtcp2_conn *conn,
        }
        assert(rv == NGTCP2_ERR_STREAM_IN_USE);
        /* Stream has been closed. */
@@ -151,7 +151,7 @@ index 0000000..1111111 100644
          return NGTCP2_ERR_INTERNAL;
        }
  
-@@ -7469,8 +7496,10 @@ static int conn_recv_crypto(ngtcp2_conn *conn,
+@@ -7469,7 +7491,9 @@ static int conn_recv_crypto(ngtcp2_conn *conn,
  
    if (fr->datacnt == 0) {
      if (encryption_level != NGTCP2_ENCRYPTION_LEVEL_INITIAL &&
@@ -162,7 +162,7 @@ index 0000000..1111111 100644
        return NGTCP2_ERR_INTERNAL;
      }
  
-@@ -7507,8 +7536,10 @@ static int conn_recv_crypto(ngtcp2_conn *conn,
+@@ -7507,7 +7531,9 @@ static int conn_recv_crypto(ngtcp2_conn *conn,
  
    if (fr_end_offset <= rx_offset) {
      if (encryption_level != NGTCP2_ENCRYPTION_LEVEL_INITIAL &&
@@ -173,7 +173,7 @@ index 0000000..1111111 100644
        return NGTCP2_ERR_INTERNAL;
      }
  
-@@ -7574,8 +7605,10 @@ static int conn_recv_crypto(ngtcp2_conn *conn,
+@@ -7574,7 +7600,9 @@ static int conn_recv_crypto(ngtcp2_conn *conn,
    }
  
    if (encryption_level != NGTCP2_ENCRYPTION_LEVEL_INITIAL && nwrite == 0 &&
@@ -184,7 +184,7 @@ index 0000000..1111111 100644
      return NGTCP2_ERR_INTERNAL;
    }
  
-@@ -7660,7 +7693,10 @@ static int conn_recv_stream(ngtcp2_conn *conn, const ngtcp2_stream *fr,
+@@ -7660,7 +7688,9 @@ static int conn_recv_stream(ngtcp2_conn *conn, const ngtcp2_stream *fr,
    if (strm == NULL) {
      if (local_stream) {
        /* The stream has been closed. */
@@ -195,10 +195,10 @@ index 0000000..1111111 100644
          return NGTCP2_ERR_INTERNAL;
        }
  
-@@ -7674,7 +7710,10 @@ static int conn_recv_stream(ngtcp2_conn *conn, const ngtcp2_stream *fr,
+@@ -7674,7 +7704,9 @@ static int conn_recv_stream(ngtcp2_conn *conn, const ngtcp2_stream *fr,
        }
        assert(rv == NGTCP2_ERR_STREAM_IN_USE);
-       /* Stream has been closed. */
+       /* The stream has been closed. */
 -      if (ngtcp2_ratelim_drain(&conn->glitch_rlim, 1, ts) != 0) {
 +      if (conn_debug_glitch_rlim_drain(
 +            conn, "STREAM.remote_stream_closed", fr->stream_id,
@@ -206,7 +206,7 @@ index 0000000..1111111 100644
          return NGTCP2_ERR_INTERNAL;
        }
  
-@@ -7928,7 +7967,10 @@ static int conn_recv_reset_stream(ngtcp2_conn *conn,
+@@ -7928,7 +7960,9 @@ static int conn_recv_reset_stream(ngtcp2_conn *conn,
    strm = ngtcp2_conn_find_stream(conn, fr->stream_id);
    if (strm == NULL) {
      if (local_stream) {
@@ -217,7 +217,7 @@ index 0000000..1111111 100644
          return NGTCP2_ERR_INTERNAL;
        }
  
-@@ -7942,7 +7984,10 @@ static int conn_recv_reset_stream(ngtcp2_conn *conn,
+@@ -7942,7 +7976,9 @@ static int conn_recv_reset_stream(ngtcp2_conn *conn,
        }
        assert(rv == NGTCP2_ERR_STREAM_IN_USE);
  
@@ -228,7 +228,7 @@ index 0000000..1111111 100644
          return NGTCP2_ERR_INTERNAL;
        }
  
-@@ -8063,7 +8108,10 @@ static int conn_recv_stop_sending(ngtcp2_conn *conn,
+@@ -8063,7 +8099,9 @@ static int conn_recv_stop_sending(ngtcp2_conn *conn,
    strm = ngtcp2_conn_find_stream(conn, fr->stream_id);
    if (strm == NULL) {
      if (local_stream) {
@@ -239,7 +239,7 @@ index 0000000..1111111 100644
          return NGTCP2_ERR_INTERNAL;
        }
  
-@@ -8076,7 +8124,10 @@ static int conn_recv_stop_sending(ngtcp2_conn *conn,
+@@ -8076,7 +8114,9 @@ static int conn_recv_stop_sending(ngtcp2_conn *conn,
        }
        assert(rv == NGTCP2_ERR_STREAM_IN_USE);
  
@@ -250,7 +250,7 @@ index 0000000..1111111 100644
          return NGTCP2_ERR_INTERNAL;
        }
  
-@@ -10599,7 +10650,12 @@ int ngtcp2_conn_read_pkt_versioned(ngtcp2_conn *conn, const ngtcp2_path *path,
+@@ -10657,5 +10697,11 @@ int ngtcp2_conn_read_pkt_versioned(ngtcp2_conn *conn, const ngtcp2_path *path,
  
    rv = conn_recv_cpkt(conn, path, pi, pkt, pktlen, ts);
    if (rv != 0) {
