@@ -110,15 +110,15 @@ jobs:
           test -s "$OUT_DIR/BUILD_INFO.txt"
           test -s "$OUT_DIR/dynamic-dependencies.txt"
 
-          readelf -h "$OUT_DIR/udp-custom" | grep -Fq 'Class:                             ELF64'
-          readelf -h "$OUT_DIR/udp-custom" | grep -Fq 'Machine:                           Advanced Micro Devices X86-64'
+          readelf -h "$OUT_DIR/udp-custom" | grep -Eq 'Class:.*ELF64'
+          readelf -h "$OUT_DIR/udp-custom" | grep -Eq 'Machine:.*X86-64'
           grep -Fq 'libngtcp2.so.16' "$OUT_DIR/dynamic-dependencies.txt"
           grep -Fq 'libngtcp2_crypto_gnutls.so.8' "$OUT_DIR/dynamic-dependencies.txt"
 
           mapfile -t PACKAGES < <(find "$OUT_DIR" -maxdepth 1 -type f -name 'udp-custom*.apk' -print | sort)
           if [[ "${#PACKAGES[@]}" -ne 1 ]]; then
             echo "::error::Expected exactly one UDP Custom APK; found ${#PACKAGES[@]}."
-            printf '%s\\n' "${PACKAGES[@]}"
+            printf '%s\n' "${PACKAGES[@]}"
             exit 1
           fi
 
