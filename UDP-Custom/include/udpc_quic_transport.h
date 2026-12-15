@@ -35,6 +35,9 @@ struct udpc_hysteria_transport_stats {
     uint64_t datagrams_received;
     uint64_t datagrams_accepted;
     uint64_t datagrams_tx_congestion_dropped;
+    uint64_t datagrams_tx_queue_dropped;
+    size_t udp_tx_queue_count;
+    size_t udp_tx_queue_bytes;
     uint64_t datagram_callbacks;
     uint64_t datagrams_oversize_dropped;
     uint64_t datagrams_queue_dropped;
@@ -159,14 +162,14 @@ int udpc_hysteria_flush(struct udpc_hysteria_client *client,
 int udpc_hysteria_udp_session_has_pending(
     const struct udpc_hysteria_udp_session *session);
 /* Send a UDP payload through the default authenticated association.
- * Congestion-blocked DATAGRAM frames are dropped rather than blocking the caller. */
+ * Frames are placed in a bounded queue and retried after transient congestion. */
 int udpc_hysteria_send_udp(struct udpc_hysteria_client *client,
                            const char *host, uint16_t port,
                            const uint8_t *payload, size_t payload_len,
                            size_t *frames_queued,
                            char *error, size_t error_cap);
 /* Submit a UDP payload through a selected local SOCKS5 association without
- * waiting for congestion control; frames_queued reports accepted QUIC frames. */
+ * blocking; frames_queued reports fragments accepted into the bounded TX queue. */
 int udpc_hysteria_udp_session_send(
     struct udpc_hysteria_udp_session *session,
     const char *host, uint16_t port,
