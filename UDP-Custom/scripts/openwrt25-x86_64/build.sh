@@ -132,6 +132,14 @@ if [ ! -d "$NGTCP2_SOURCE" ]; then
     tar -xJf "$NGTCP2_ARCHIVE" -C "$DEPS_DIR"
 fi
 
+NGTCP2_DEBUG_PATCH="$PROJECT_DIR/patches/ngtcp2/0001-debug-log-internal-errors.patch"
+test -s "$NGTCP2_DEBUG_PATCH"
+if [ ! -f "$NGTCP2_SOURCE/lib/ngtcp2_debug.h" ]; then
+    patch -d "$NGTCP2_SOURCE" -p1 < "$NGTCP2_DEBUG_PATCH"
+fi
+grep -Fq 'ngtcp2_debug_log' "$NGTCP2_SOURCE/lib/ngtcp2_conn.c"
+grep -Fq 'reason=stream_reorder_buffer_fragmented' "$NGTCP2_SOURCE/lib/ngtcp2_strm.c"
+
 export CC="$TARGET_CC"
 export AR="$TARGET_AR"
 export RANLIB="$TARGET_RANLIB"
