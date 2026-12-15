@@ -153,14 +153,100 @@ jobs:
           printf 'ENABLE_NETEM_STRESS=%s\n' "$NETEM_VALUE" > "$SHARE_DIR/test-settings.env"
           chmod 600 "$SHARE_DIR/test-settings.env"
 
+          # Simpan script Python sebagai file terpisah agar bebas dari bug nested heredoc
+          cat > "$SHARE_DIR/udp-test.py" <<'PYTEST'
+          import random
+          import socket
+          import struct
+          import sys
+
+          proxy = ("127.0.0.1", 1080)
+
+          def rx(sock, n):
+              data = bytearray()
+              while len(data) < n:
+                  part = sock.recv(n - len(data))
+                  if not part:
+                      raise RuntimeError("SOCKS control socket closed")
+                  data.extend(part)
+              return bytes(data)
+
+          ctrl = socket.create_connection(proxy, timeout=10)
+          ctrl.settimeout(10)
+          ctrl.sendall(b"\x05\x01\x00")
+          if rx(ctrl, 2) != b"\x05\x00":
+              raise RuntimeError("SOCKS5 auth negotiation failed")
+
+          ctrl.sendall(b"\x05\x03\x00\x01\x00\x00\x00\x00\x00\x00")
+          rep = rx(ctrl, 4)
+          if rep[0] != 5 or rep[1] != 0:
+              raise RuntimeError(f"UDP ASSOCIATE rejected: {rep!r}")
+
+          if rep[3] == 1:
+              host = socket.inet_ntop(socket.AF_INET, rx(ctrl, 4))
+          elif rep[3] == 4:
+              host = socket.inet_ntop(socket.AF_INET6, rx(ctrl, 16))
+          elif rep[3] == 3:
+              host = rx(ctrl, rx(ctrl, 1)[0]).decode("ascii")
+          else:
+              raise RuntimeError(f"Unknown UDP relay ATYP: {rep[3]}")
+          port = struct.unpack("!H", rx(ctrl, 2))[0]
+          if host in ("0.0.0.0", "::"):
+              host = "127.0.0.1"
+
+          udp = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_DGRAM)
+          udp.settimeout(8)
+          ok = False
+          for dns in ("1.1.1.1", "8.8.8.8"):
+              ident = random.randrange(1, 65535)
+              q = (
+                  struct.pack("!HHHHHH", ident, 0x0100, 1, 0, 0, 0)
+                  + b"\x07example\x03com\x00\x00\x01\x00\x01"
+              )
+              pkt = b"\x00\x00\x00\x01" + socket.inet_aton(dns) + struct.pack("!H", 53) + q
+              try:
+                  udp.sendto(pkt, (host, port))
+                  data, _ = udp.recvfrom(4096)
+                  if len(data) < 12 or data[:3] != b"\x00\x00\x00":
+                      continue
+                  typ = data[3]
+                  off = 10 if typ == 1 else 22 if typ == 4 else (7 + data[4] if typ == 3 else len(data))
+                  reply = data[off:]
+                  if (
+                      len(reply) >= 12
+                      and struct.unpack("!H", reply[:2])[0] == ident
+                      and (reply[2] & 0x80)
+                      and (reply[3] & 0x0F) == 0
+                  ):
+                      print(f"PASS: SOCKS5 UDP DNS relay via {dns}:53 ({len(reply)} bytes)")
+                      ok = True
+                      break
+              except Exception as exc:
+                  print(f"WARN: UDP DNS probe via {dns} failed: {exc}")
+          udp.close()
+          ctrl.close()
+          if not ok:
+              sys.exit(1)
+          PYTEST
+          chmod 644 "$SHARE_DIR/udp-test.py"
+
           cat > "$SHARE_DIR/guest-test.sh" <<'GUEST'
           #!/bin/ash
           set -u
+          PAYLOAD_DIR="/mnt/guest-payload"
           FAILED=0
           UDPC_PID=""
           HEARTBEAT_PID=""
           WAN_DEVICE=""
           NETEM_READY=0
+          RESULT_EMITTED=0
+
+          emit_result() {
+              if [ "$RESULT_EMITTED" -eq 0 ]; then
+                  RESULT_EMITTED=1
+                  echo "===UDPC_QEMU_STATUS:$1==="
+              fi
+          }
 
           dump_diagnostics() {
               echo "=== Process state ==="
@@ -174,7 +260,9 @@ jobs:
               echo "=== UDP counters ==="
               grep '^Udp:' /proc/net/snmp || true
               echo "=== qdisc ==="
-              tc -s qdisc show dev "$WAN_DEVICE" 2>/dev/null || true
+              if [ -n "$WAN_DEVICE" ]; then
+                  tc -s qdisc show dev "$WAN_DEVICE" 2>/dev/null || true
+              fi
               tc -s qdisc show dev ifb0 2>/dev/null || true
               echo "=== OOM/kernel diagnostics ==="
               dmesg | grep -iE 'oom-kill|out of memory|killed process|segfault' | tail -n 30 || true
@@ -183,11 +271,13 @@ jobs:
               echo "=== curl error ==="
               cat /tmp/udp-custom-curl-error 2>/dev/null || true
           }
+
           fail() {
               echo "FAIL: $*"
               FAILED=1
               dump_diagnostics
           }
+
           check_udpc_alive() {
               if [ -z "$UDPC_PID" ] || ! kill -0 "$UDPC_PID" 2>/dev/null; then
                   fail "udp-custom exited during $1"
@@ -195,14 +285,22 @@ jobs:
               fi
               return 0
           }
+
           guest_exit_diagnostics() {
               rc=$?
               if [ -n "$HEARTBEAT_PID" ]; then
                   kill "$HEARTBEAT_PID" 2>/dev/null || true
                   wait "$HEARTBEAT_PID" 2>/dev/null || true
               fi
+              if [ -n "$UDPC_PID" ] && kill -0 "$UDPC_PID" 2>/dev/null; then
+                  kill -TERM "$UDPC_PID" 2>/dev/null || true
+                  wait "$UDPC_PID" 2>/dev/null || true
+              fi
               echo "GUEST_SCRIPT_EXIT rc=$rc"
-              if [ "$rc" -ne 0 ]; then dump_diagnostics; fi
+              if [ "$rc" -ne 0 ]; then
+                  dump_diagnostics
+                  emit_result "FAIL"
+              fi
           }
           trap guest_exit_diagnostics EXIT
 
@@ -210,6 +308,24 @@ jobs:
           cat /etc/openwrt_release
           uname -a
           free -m || true
+
+          echo "=== Copy staged payload ==="
+          for f in udp-custom.apk test-settings.env udp-test.py; do
+              if [ -s "$PAYLOAD_DIR/$f" ]; then
+                  cp "$PAYLOAD_DIR/$f" "/tmp/$f" || fail "cannot copy $f"
+              else
+                  fail "missing staged payload file: $f"
+              fi
+          done
+          if [ -s "$PAYLOAD_DIR/udp-custom.conf" ]; then
+              cp "$PAYLOAD_DIR/udp-custom.conf" /tmp/udp-custom.conf
+              chmod 600 /tmp/udp-custom.conf
+          fi
+          if [ "$FAILED" -ne 0 ]; then
+              emit_result "FAIL"
+              exit 1
+          fi
+          echo "APK staged: $(wc -c < /tmp/udp-custom.apk) bytes"
 
           echo "=== WAN readiness ==="
           WAN_DEVICE="$(uci -q get network.wan.device || uci -q get network.wan.ifname || true)"
@@ -234,35 +350,46 @@ jobs:
           [ -n "$WAN_ADDRESS" ] || fail "QEMU WAN did not receive IPv4 address"
           [ -n "$DEFAULT_ROUTE" ] || fail "QEMU WAN did not receive default route"
           if [ "$FAILED" -ne 0 ]; then
-              echo "QEMU_RUNTIME_RESULT=FAIL"
+              emit_result "FAIL"
               exit 1
           fi
 
-          echo "=== Verify staged UDP Custom APK ==="
-          if [ ! -s /tmp/udp-custom.apk ]; then
-              fail "UDP Custom APK is missing from the extracted guest payload"
-          else
-              echo "APK staged: $(wc -c < /tmp/udp-custom.apk) bytes"
-          fi
-
           echo "=== Install tools and UDP Custom APK ==="
-          apk update || fail "apk update failed"
-          if [ "$FAILED" -eq 0 ]; then apk add --no-cache curl || fail "curl install failed"; fi
-          if [ "$FAILED" -eq 0 ]; then apk add --allow-untrusted --no-cache /tmp/udp-custom.apk || fail "UDP Custom APK install failed"; fi
-          if [ "$FAILED" -ne 0 ]; then echo "QEMU_RUNTIME_RESULT=FAIL"; exit 1; fi
+          APK_UPDATED=0
+          for attempt in 1 2 3; do
+              if apk update; then
+                  APK_UPDATED=1
+                  break
+              fi
+              sleep 3
+          done
+          [ "$APK_UPDATED" -eq 1 ] || fail "apk update failed"
+          if [ "$FAILED" -eq 0 ]; then
+              apk add --no-cache curl || fail "curl install failed"
+          fi
+          if [ "$FAILED" -eq 0 ]; then
+              apk add --allow-untrusted --no-cache /tmp/udp-custom.apk || fail "UDP Custom APK install failed"
+          fi
+          if [ "$FAILED" -ne 0 ]; then
+              emit_result "FAIL"
+              exit 1
+          fi
 
           echo "=== Binary smoke test ==="
           /usr/bin/udp-custom --help >/tmp/udp-custom-help.txt 2>&1 || fail "udp-custom --help failed"
           grep -q 'Usage: udp-custom' /tmp/udp-custom-help.txt || fail "unexpected help output"
           apk info -e udp-custom >/dev/null 2>&1 || fail "APK not registered as installed"
-          if [ "$FAILED" -ne 0 ]; then echo "QEMU_RUNTIME_RESULT=FAIL"; exit 1; fi
+          if [ "$FAILED" -ne 0 ]; then
+              emit_result "FAIL"
+              exit 1
+          fi
 
           if [ ! -s /tmp/udp-custom.conf ]; then
               echo "LIVE_TEST=SKIPPED (credentials are not configured)"
-              echo "QEMU_RUNTIME_RESULT=SMOKE_PASS"
+              emit_result "SMOKE_PASS"
               exit 0
           fi
-          chmod 600 /tmp/udp-custom.conf
+
           ENABLE_NETEM_STRESS=0
           if [ -s /tmp/test-settings.env ]; then . /tmp/test-settings.env; fi
           case "$ENABLE_NETEM_STRESS" in 0|1) ;; *) ENABLE_NETEM_STRESS=0 ;; esac
@@ -273,21 +400,23 @@ jobs:
           CONNECTED=0
           for n in $(seq 1 75); do
               if ! kill -0 "$UDPC_PID" 2>/dev/null; then break; fi
-              if (netstat -lnt 2>/dev/null || ss -lnt 2>/dev/null) | grep -q ':1080'; then CONNECTED=1; break; fi
+              if (netstat -lnt 2>/dev/null || ss -lnt 2>/dev/null) | grep -q ':1080'; then
+                  CONNECTED=1
+                  break
+              fi
               sleep 1
           done
           if [ "$CONNECTED" -ne 1 ]; then
               fail "SOCKS5 listener unavailable after 75 seconds"
-              echo "QEMU_RUNTIME_RESULT=FAIL"
+              emit_result "FAIL"
               exit 1
           fi
           echo "PASS: SOCKS5 listener active at 127.0.0.1:1080 (PID=$UDPC_PID)"
+
           (
               while kill -0 "$UDPC_PID" 2>/dev/null; do
-                  echo "HEARTBEAT: $(date +%s) UDP Custom process alive"
-                  grep -E '^(VmRSS|VmHWM|Threads):' "/proc/$UDPC_PID/status" 2>/dev/null | tr '\n' ' ' || true
-                  echo
-                  dmesg | tail -n 3 || true
+                  mem="$(grep -E '^(VmRSS|VmHWM|Threads):' "/proc/$UDPC_PID/status" 2>/dev/null | tr '\n' ' ' || true)"
+                  echo "HEARTBEAT: $(date +%s) alive | $mem"
                   sleep 10
               done
               echo "HEARTBEAT: UDP Custom process exited"
@@ -297,7 +426,6 @@ jobs:
           proxy_probe() {
               label="$1"; url="$2"; expected="$3"; max_time="${4:-300}"
               echo "START: $label"
-              echo "PROCESS_BEFORE: $(kill -0 "$UDPC_PID" 2>/dev/null && echo alive || echo exited)"
               output="$(curl --silent --show-error --fail --location --http1.1 \
                   --connect-timeout 20 --max-time "$max_time" \
                   --proxy socks5h://127.0.0.1:1080 --output /dev/null \
@@ -305,7 +433,10 @@ jobs:
                   "$url" 2>/tmp/udp-custom-curl-error)"
               rc=$?
               echo "$label rc=$rc metrics=$output"
-              if [ "$rc" -ne 0 ]; then cat /tmp/udp-custom-curl-error 2>/dev/null || true; return 1; fi
+              if [ "$rc" -ne 0 ]; then
+                  cat /tmp/udp-custom-curl-error 2>/dev/null || true
+                  return 1
+              fi
               http_code="$(printf '%s' "$output" | cut -d'|' -f1)"
               bytes="$(printf '%s' "$output" | cut -d'|' -f2 | cut -d'.' -f1)"
               case "$http_code" in [0-9][0-9][0-9]) ;; *) return 1 ;; esac
@@ -341,6 +472,7 @@ jobs:
 
           CONNTRACK_BEFORE="$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || echo n/a)"
           echo "nf_conntrack_count before=$CONNTRACK_BEFORE"
+
           echo "=== [1/6] 10 MiB baseline ==="
           proxy_probe "single-10MiB" "https://speed.cloudflare.com/__down?bytes=10485760" 10485760 180 || fail "10 MiB baseline failed"
           check_udpc_alive "10 MiB baseline"
@@ -379,49 +511,14 @@ jobs:
           if [ "$FAILED" -eq 0 ]; then
               echo "=== [5/6] UDP ASSOCIATE and slow local reader ==="
               if apk add --no-cache python3-light >/tmp/python-install.log 2>&1; then
-                  python3 - <<'PY' || fail "UDP ASSOCIATE or slow-reader test failed"
-          import random, socket, struct, time
-          proxy = ("127.0.0.1", 1080)
-          def rx(sock, n):
-              data = bytearray()
-              while len(data) < n:
-                  part = sock.recv(n-len(data))
-                  if not part: raise RuntimeError("SOCKS control socket closed")
-                  data.extend(part)
-              return bytes(data)
-          ctrl = socket.create_connection(proxy, timeout=10); ctrl.settimeout(10)
-          ctrl.sendall(b"\x05\x01\x00"); assert rx(ctrl,2) == b"\x05\x00"
-          ctrl.sendall(b"\x05\x03\x00\x01\x00\x00\x00\x00\x00\x00")
-          rep = rx(ctrl,4); assert rep[0] == 5 and rep[1] == 0, rep
-          if rep[3] == 1: host = socket.inet_ntop(socket.AF_INET,rx(ctrl,4))
-          elif rep[3] == 4: host = socket.inet_ntop(socket.AF_INET6,rx(ctrl,16))
-          elif rep[3] == 3: host = rx(ctrl,rx(ctrl,1)[0]).decode()
-          else: raise RuntimeError("unknown UDP relay ATYP")
-          port = struct.unpack("!H",rx(ctrl,2))[0]
-          if host in ("0.0.0.0","::"): host = "127.0.0.1"
-          udp = socket.socket(socket.AF_INET,socket.SOCK_DGRAM); udp.settimeout(8)
-          ok = False
-          for dns in ("1.1.1.1","8.8.8.8"):
-              ident=random.randrange(1,65535)
-              q=struct.pack("!HHHHHH",ident,0x0100,1,0,0,0)+b"\x07example\x03com\x00\x00\x01\x00\x01"
-              pkt=b"\x00\x00\x00\x01"+socket.inet_aton(dns)+struct.pack("!H",53)+q
-              try:
-                  udp.sendto(pkt,(host,port)); data,_=udp.recvfrom(4096)
-                  if len(data)<12 or data[:3]!=b"\x00\x00\x00": continue
-                  typ=data[3]
-                  off=10 if typ==1 else 22 if typ==4 else 7+data[4] if typ==3 else len(data)
-                  reply=data[off:]
-                  if len(reply)>=12 and struct.unpack("!H",reply[:2])[0]==ident and reply[2]&0x80 and (reply[3]&0x0f)==0:
-                      print("PASS: SOCKS5 UDP DNS relay",dns); ok=True; break
-              except Exception as exc: print("WARN:",dns,exc)
-          udp.close(); ctrl.close(); assert ok, "UDP DNS association failed"
-          PY
+                  python3 /tmp/udp-test.py || fail "UDP ASSOCIATE test failed"
                   check_udpc_alive "UDP ASSOCIATE"
               else
                   echo "WARN: python3-light unavailable; UDP ASSOCIATE check skipped"
                   cat /tmp/python-install.log 2>/dev/null || true
               fi
           fi
+
           if [ "$FAILED" -eq 0 ]; then
               echo "=== Slow local reader / SOCKS backpressure (64 KiB/s) ==="
               slow_output="$(curl --silent --show-error --fail --location --http1.1 \
@@ -441,7 +538,8 @@ jobs:
           if [ "$FAILED" -eq 0 ] && [ "$ENABLE_NETEM_STRESS" = "1" ]; then
               echo "=== [6/6] MTU 1420 / 240ms RTT / ingress loss stress ==="
               ip link set dev "$WAN_DEVICE" mtu 1420 || true
-              if apk add --no-cache tc-tiny kmod-ifb kmod-sched-core kmod-netem kmod-act-mirred >/tmp/netem-install.log 2>&1; then
+              if (apk add --no-cache tc-full kmod-ifb kmod-sched-core kmod-netem kmod-act-mirred >/tmp/netem-install.log 2>&1 || \
+                  apk add --no-cache tc-tiny kmod-ifb kmod-sched-core kmod-netem kmod-act-mirred >/tmp/netem-install.log 2>&1); then
                   ip link del ifb0 2>/dev/null || true
                   if ip link add ifb0 type ifb 2>/dev/null && ip link set ifb0 up &&
                      tc qdisc add dev "$WAN_DEVICE" handle ffff: ingress &&
@@ -449,11 +547,12 @@ jobs:
                      tc qdisc replace dev ifb0 root netem delay 120ms 20ms loss 3% &&
                      tc qdisc replace dev "$WAN_DEVICE" root netem delay 120ms 20ms; then
                       NETEM_READY=1
-                      echo "PASS: ingress loss 3%; ingress and egress delay 120ms +/-20ms; MTU 1420"
-                      tc -s qdisc show dev "$WAN_DEVICE" || true
-                      tc -s qdisc show dev ifb0 || true
+                      echo "PASS: ingress loss 3%; ingress/egress delay 120ms +/-20ms; MTU 1420"
+                  elif tc qdisc replace dev "$WAN_DEVICE" root netem delay 240ms 30ms loss 2% 2>/dev/null; then
+                      NETEM_READY=1
+                      echo "PASS: fallback egress netem (delay 240ms +/-30ms, loss 2%); MTU 1420"
                   else
-                      echo "WARN: IFB ingress netem unavailable; only MTU 1420 will be tested"
+                      echo "WARN: netem qdisc setup failed; only MTU 1420 will be tested"
                       cat /tmp/netem-install.log 2>/dev/null || true
                   fi
               else
@@ -478,14 +577,21 @@ jobs:
               proxy_probe recovery-1MiB "https://speed.cloudflare.com/__down?bytes=1048576&recovery=1" 1048576 180 || fail "final recovery failed"
           fi
           check_udpc_alive "final recovery"
+
           echo "=== Final memory/conntrack/kernel diagnostics ==="
           dump_diagnostics
           kill "$HEARTBEAT_PID" 2>/dev/null || true
           wait "$HEARTBEAT_PID" 2>/dev/null || true
+          HEARTBEAT_PID=""
           kill -TERM "$UDPC_PID" 2>/dev/null || true
           wait "$UDPC_PID" 2>/dev/null || true
-          if [ "$FAILED" -eq 0 ]; then echo "QEMU_RUNTIME_RESULT=PASS"; exit 0; fi
-          echo "QEMU_RUNTIME_RESULT=FAIL"
+          UDPC_PID=""
+
+          if [ "$FAILED" -eq 0 ]; then
+              emit_result "PASS"
+              exit 0
+          fi
+          emit_result "FAIL"
           exit 1
           GUEST
           chmod 644 "$SHARE_DIR/guest-test.sh"
@@ -561,9 +667,7 @@ jobs:
           fi
           export QEMU_ACCEL QEMU_CPU QEMU_MEMORY_MIB
 
-          # Use a read-only ext4 disk for guest payload transfer. This avoids
-          # QEMU user-network/guestfwd routing, which failed with EPERM in guest wget.
-          for required in guest-test.sh udp-custom.apk test-settings.env; do
+          for required in guest-test.sh udp-custom.apk test-settings.env udp-test.py; do
             test -s "$SHARE_DIR/$required" || {
               echo "::error::Missing guest payload file: $required"
               exit 1
@@ -576,7 +680,7 @@ jobs:
           mkfs.ext4 -F -q -L UDPCPAYLOAD -d "$SHARE_DIR" "$QEMU_PAYLOAD_DISK"
           echo "Guest payload filesystem: ${PAYLOAD_MIB} MiB"
           e2fsck -fn "$QEMU_PAYLOAD_DISK" >/dev/null
-          
+
           cat > "$RUNNER_TEMP/run-openwrt-qemu.exp" <<'EXPECT'
           set timeout 360
           log_file -noappend $env(QEMU_SERIAL_LOG)
@@ -602,27 +706,34 @@ jobs:
               eof { send_user "\nERROR: QEMU exited before console prompt\n"; exit 2 }
           }
 
-          # Short serial commands only. The guest downloads the test script
-          # after the NIC/bridge is ready, instead of injecting a long shell line.
           send -- "ip link set lo up\r"
           expect {
               -re {root@[^#]*# *$} {}
               timeout { send_user "\nERROR: no prompt after loopback setup\n"; exit 2 }
               eof { send_user "\nERROR: QEMU exited during loopback setup\n"; exit 2 }
           }
-          send -- "mkdir -p /mnt/guest-payload; if mount -t ext4 -o ro /dev/vda /mnt/guest-payload; then cp /mnt/guest-payload/guest-test.sh /tmp/guest-test.sh && cp /mnt/guest-payload/udp-custom.apk /tmp/udp-custom.apk && cp /mnt/guest-payload/test-settings.env /tmp/test-settings.env && if test -s /mnt/guest-payload/udp-custom.conf; then cp /mnt/guest-payload/udp-custom.conf /tmp/udp-custom.conf; fi && echo GUEST_PAYLOAD_READY; else echo GUEST_PAYLOAD_MOUNT_FAILED; fi; test -s /tmp/guest-test.sh && test -s /tmp/udp-custom.apk && echo GUEST_PAYLOAD_VERIFIED || echo GUEST_PAYLOAD_MISSING\r"
+
+          send -- "mkdir -p /mnt/guest-payload && mount -t ext4 -o ro /dev/vda /mnt/guest-payload\r"
           expect {
               -re {root@[^#]*# *$} {}
-              timeout { send_user "\nERROR: guest payload mount command timeout\n"; exit 2 }
+              timeout { send_user "\nERROR: guest payload mount timeout\n"; exit 2 }
               eof { send_user "\nERROR: QEMU exited while mounting guest payload\n"; exit 2 }
           }
-          # Payload is attached as a second read-only ext4 disk; no HTTP,
-          # guestfwd or second network request is involved.
-          send -- "echo GUEST_SCRIPT_START; if test -s /tmp/guest-test.sh && test -s /tmp/udp-custom.apk; then chmod 755 /tmp/guest-test.sh && /bin/ash /tmp/guest-test.sh; else echo GUEST_PAYLOAD_MISSING; echo QEMU_RUNTIME_RESULT=FAIL; fi\r"
+
+          send -- "ls -la /mnt/guest-payload\r"
+          expect {
+              -re {root@[^#]*# *$} {}
+              timeout { send_user "\nERROR: payload listing timeout\n"; exit 2 }
+              eof { send_user "\nERROR: QEMU exited during payload listing\n"; exit 2 }
+          }
+
+          # Jangan pernah menulis string ===UDPC_QEMU_STATUS:...=== pada perintah send
+          send -- "/bin/ash /mnt/guest-payload/guest-test.sh\r"
           set timeout 2700
           expect {
-              -re {QEMU_RUNTIME_RESULT=(PASS|SMOKE_PASS)} { set result 0 }
-              -re {QEMU_RUNTIME_RESULT=FAIL} { set result 1 }
+              -re {===UDPC_QEMU_STATUS:(PASS|SMOKE_PASS)===} { set result 0 }
+              -re {===UDPC_QEMU_STATUS:FAIL===} { set result 1 }
+              -re {can't open '/mnt/guest-payload/guest-test\.sh'} { set result 1 }
               timeout {
                   send_user "\nERROR: guest test timed out; interrupting guest\n"
                   send -- "\003"
@@ -633,6 +744,7 @@ jobs:
                   set result 2
               }
           }
+
           set timeout 15
           expect {
               -re {root@[^#]*# *$} {}
@@ -640,7 +752,7 @@ jobs:
               eof { exit $result }
           }
           send -- "poweroff\r"
-          set timeout 30
+          set timeout 45
           expect eof
           exit $result
           EXPECT
