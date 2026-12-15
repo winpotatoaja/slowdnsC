@@ -58,6 +58,13 @@ jobs:
             libncurses-dev libssl-dev python3 rsync unzip wget zstd \
             curl ca-certificates binutils file cmake zlib1g-dev perl pkg-config
 
+      - name: Run UDP Custom protocol unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -C UDP-Custom clean
+          make -C UDP-Custom test
+
       - name: Download and verify OpenWrt 25.12.5 x86_64 SDK
         shell: bash
         run: |
