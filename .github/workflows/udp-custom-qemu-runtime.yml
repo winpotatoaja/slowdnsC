@@ -250,14 +250,14 @@ jobs:
           apk info -e udp-custom >/dev/null 2>&1 || fail "APK not registered as installed"
           if [ "$FAILED" -ne 0 ]; then echo "QEMU_RUNTIME_RESULT=FAIL"; exit 1; fi
 
-          if ! wget -qO /tmp/udp-custom.conf http://192.168.1.2:8765/udp-custom.conf; then
+          if ! wget -qO /tmp/udp-custom.conf http://192.168.1.100:8765/udp-custom.conf; then
               echo "LIVE_TEST=SKIPPED (credentials are not configured)"
               echo "QEMU_RUNTIME_RESULT=SMOKE_PASS"
               exit 0
           fi
           chmod 600 /tmp/udp-custom.conf
           ENABLE_NETEM_STRESS=0
-          if wget -qO /tmp/test-settings.env http://192.168.1.2:8765/test-settings.env; then . /tmp/test-settings.env; fi
+          if wget -qO /tmp/test-settings.env http://192.168.1.100:8765/test-settings.env; then . /tmp/test-settings.env; fi
           case "$ENABLE_NETEM_STRESS" in 0|1) ;; *) ENABLE_NETEM_STRESS=0 ;; esac
 
           echo "=== Start UDP Custom ==="
@@ -570,7 +570,7 @@ jobs:
               -kernel $env(QEMU_KERNEL) \
               -append "root=/dev/sda2 rootfstype=ext4 rootwait console=ttyS0,115200n8" \
               -drive file=$env(QEMU_DISK),format=raw,if=ide,index=0 \
-              -netdev user,id=lan,net=192.168.1.0/24,host=192.168.1.2,guestfwd=tcp:192.168.1.2:8765-tcp:127.0.0.1:8765 \
+              -netdev user,id=lan,net=192.168.1.0/24,host=192.168.1.2,guestfwd=tcp:192.168.1.100:8765-tcp:127.0.0.1:8765 \
               -device virtio-net-pci,id=devlan,netdev=lan,mac=52:54:00:12:34:01 \
               -netdev user,id=wan \
               -device virtio-net-pci,id=devwan,netdev=wan,mac=52:54:00:12:34:02 \
@@ -591,7 +591,7 @@ jobs:
               timeout { send_user "\nERROR: no prompt after loopback setup\n"; exit 2 }
               eof { send_user "\nERROR: QEMU exited during loopback setup\n"; exit 2 }
           }
-          send -- "n=0; while test \$n -lt 30; do wget -qO /tmp/guest-test.sh http://192.168.1.2:8765/guest-test.sh >/dev/null 2>&1 && break; n=\$((n+1)); sleep 2; done\r"
+          send -- "n=0; while test \$n -lt 30; do wget -qO /tmp/guest-test.sh http://192.168.1.100:8765/guest-test.sh >/dev/null 2>&1 && break; n=\$((n+1)); sleep 2; done\r"
           expect {
               -re {root@[^#]*# *$} {}
               timeout { send_user "\nERROR: guest script download command timeout\n"; exit 2 }
