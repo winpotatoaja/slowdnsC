@@ -702,6 +702,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
     int listener,quic_fd;size_t i;
     size_t tx_rr_cursor=0;
     int need_immediate_poll=0;
+    int fatal_error=0;
     struct s5_io_stats io_stats;
     uint64_t stats_start_ms,next_stats_ms;
     if(!client||!address){s5_error(error,cap,"Hysteria client and SOCKS5 listen address are required");return-1;}
@@ -793,7 +794,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
         if(pr>0)io_stats.poll_wakeups++;
         else if(pr==0)io_stats.poll_timeouts++;
         if(pr<0&&errno==EINTR&&stop&&*stop)break;
-        if(pr<0&&errno!=EINTR){if(error&&cap)snprintf(error,cap,"poll SOCKS5: %s",strerror(errno));break;}
+        if(pr<0&&errno!=EINTR){if(error&&cap)snprintf(error,cap,"poll SOCKS5: %s",strerror(errno));fatal_error=1;break;}
         /*
          * Drain QUIC input/ACKs and process due timers before handling local UDP
          * relays, even when another fd woke poll or the timer just expired.
@@ -803,6 +804,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
            udpc_hysteria_next_timeout_ms(client)==0)) {
             if(udpc_hysteria_poll(client,0,error,cap)){
                 if(error&&cap)fprintf(stderr,"SOCKS5 QUIC pump: %s\n",error);
+                fatal_error=1;
                 break;
             }
         }
@@ -1159,6 +1161,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
         /* Send batched MAX_STREAM_DATA/MAX_DATA updates without a second RX drain. */
         if(udpc_hysteria_flush(client,error,cap)){
             if(error&&cap)fprintf(stderr,"SOCKS5 QUIC flush: %s\n",error);
+            fatal_error=1;
             break;
         }
         {
@@ -1174,6 +1177,11 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
     for(i=0;i<S5_MAX_TCP;i++)s5_drop_peer(&peers[i]);
     for(i=0;i<S5_MAX_UDP_ASSOC;i++)s5_drop_udp(&uas[i]);
     for(i=0;i<S5_MAX_PENDING;i++)s5_pending_drop(&pending[i]);
+    if(fatal_error){
+        if(error&&cap&&error[0]=='\0')
+            s5_error(error,cap,"SOCKS5 event loop stopped after a fatal transport error");
+        return -1;
+    }
     if(error&&cap)error[0]=0;
     return 0;
 }
