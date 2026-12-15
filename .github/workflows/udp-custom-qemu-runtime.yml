@@ -505,17 +505,6 @@ jobs:
           PY
             LIVE_ENABLED=true
           fi
-          # Package everything the guest needs into one HTTP response.
-          # QEMU guestfwd has proved unreliable for sequential HTTP requests.
-          PAYLOAD="$SHARE_DIR/guest-payload.tar"
-          PAYLOAD_FILES=(guest-test.sh udp-custom.apk test-settings.env)
-          if [[ -f "$SHARE_DIR/udp-custom.conf" ]]; then
-            PAYLOAD_FILES+=(udp-custom.conf)
-          fi
-          tar -C "$SHARE_DIR" -cf "$PAYLOAD" "${PAYLOAD_FILES[@]}"
-          test -s "$PAYLOAD"
-          echo "Guest payload size: $(wc -c < "$PAYLOAD") bytes"
-
           echo "live_enabled=$LIVE_ENABLED" >> "$GITHUB_OUTPUT"
           if [[ "$LIVE_ENABLED" == true ]]; then
             echo "Live integration enabled; APK source run $SELECTED_RUN_ID."
@@ -547,9 +536,10 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends expect qemu-system-x86 qemu-utils
+          sudo apt-get install -y --no-install-recommends expect qemu-system-x86 qemu-utils e2fsprogs
           command -v expect
           command -v qemu-system-x86_64
+          command -v mkfs.ext4
 
       - name: Boot OpenWrt and run UDP Custom tests
         shell: bash
@@ -557,6 +547,7 @@ jobs:
         env:
           QEMU_KERNEL: ${{ runner.temp }}/openwrt-25.12.5-x86-64-generic-kernel.bin
           QEMU_DISK: ${{ runner.temp }}/openwrt-qemu.img
+          QEMU_PAYLOAD_DISK: ${{ runner.temp }}/guest-payload.ext4
           QEMU_SERIAL_LOG: ${{ runner.temp }}/openwrt-qemu-serial.log
         run: |
           set -euo pipefail
@@ -570,13 +561,22 @@ jobs:
           fi
           export QEMU_ACCEL QEMU_CPU QEMU_MEMORY_MIB
 
-          # Guestfwd exposes only this guest-to-host service; the HTTP daemon
-          # itself listens on loopback and is not reachable on runner interfaces.
-          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$SHARE_DIR" > "$RUNNER_TEMP/udpc-http.log" 2>&1 &
-          HTTP_PID=$!
-          cleanup() { kill "$HTTP_PID" 2>/dev/null || true; }
-          trap cleanup EXIT
-
+          # Use a read-only ext4 disk for guest payload transfer. This avoids
+          # QEMU user-network/guestfwd routing, which failed with EPERM in guest wget.
+          for required in guest-test.sh udp-custom.apk test-settings.env; do
+            test -s "$SHARE_DIR/$required" || {
+              echo "::error::Missing guest payload file: $required"
+              exit 1
+            }
+          done
+          PAYLOAD_BYTES="$(du -sb "$SHARE_DIR" | awk '{print $1}')"
+          PAYLOAD_MIB=$(( (PAYLOAD_BYTES + 1048575) / 1048576 + 16 ))
+          if (( PAYLOAD_MIB < 64 )); then PAYLOAD_MIB=64; fi
+          truncate -s "${PAYLOAD_MIB}M" "$QEMU_PAYLOAD_DISK"
+          mkfs.ext4 -F -q -L UDPCPAYLOAD -d "$SHARE_DIR" "$QEMU_PAYLOAD_DISK"
+          echo "Guest payload filesystem: ${PAYLOAD_MIB} MiB"
+          e2fsck -fn "$QEMU_PAYLOAD_DISK" >/dev/null
+          
           cat > "$RUNNER_TEMP/run-openwrt-qemu.exp" <<'EXPECT'
           set timeout 360
           log_file -noappend $env(QEMU_SERIAL_LOG)
@@ -588,7 +588,8 @@ jobs:
               -kernel $env(QEMU_KERNEL) \
               -append "root=/dev/sda2 rootfstype=ext4 rootwait console=ttyS0,115200n8" \
               -drive file=$env(QEMU_DISK),format=raw,if=ide,index=0 \
-              -netdev user,id=lan,net=192.168.1.0/24,host=192.168.1.2,guestfwd=tcp:192.168.1.100:8765-tcp:127.0.0.1:8765 \
+              -drive file=$env(QEMU_PAYLOAD_DISK),format=raw,if=virtio \
+              -netdev user,id=lan,net=192.168.1.0/24,host=192.168.1.2 \
               -device virtio-net-pci,id=devlan,netdev=lan,mac=52:54:00:12:34:01 \
               -netdev user,id=wan \
               -device virtio-net-pci,id=devwan,netdev=wan,mac=52:54:00:12:34:02 \
@@ -609,14 +610,14 @@ jobs:
               timeout { send_user "\nERROR: no prompt after loopback setup\n"; exit 2 }
               eof { send_user "\nERROR: QEMU exited during loopback setup\n"; exit 2 }
           }
-          send -- "wget -qO /tmp/guest-payload.tar http://192.168.1.100:8765/guest-payload.tar && tar -xf /tmp/guest-payload.tar -C /tmp && test -s /tmp/guest-test.sh && test -s /tmp/udp-custom.apk && echo GUEST_PAYLOAD_READY || echo GUEST_PAYLOAD_FETCH_FAILED\r"
+          send -- "mkdir -p /mnt/guest-payload; if mount -t ext4 -o ro /dev/vda /mnt/guest-payload; then cp /mnt/guest-payload/guest-test.sh /tmp/guest-test.sh && cp /mnt/guest-payload/udp-custom.apk /tmp/udp-custom.apk && cp /mnt/guest-payload/test-settings.env /tmp/test-settings.env && if test -s /mnt/guest-payload/udp-custom.conf; then cp /mnt/guest-payload/udp-custom.conf /tmp/udp-custom.conf; fi && echo GUEST_PAYLOAD_READY; else echo GUEST_PAYLOAD_MOUNT_FAILED; fi; test -s /tmp/guest-test.sh && test -s /tmp/udp-custom.apk && echo GUEST_PAYLOAD_VERIFIED || echo GUEST_PAYLOAD_MISSING\r"
           expect {
               -re {root@[^#]*# *$} {}
-              timeout { send_user "\nERROR: guest payload download command timeout\n"; exit 2 }
-              eof { send_user "\nERROR: QEMU exited while fetching guest payload\n"; exit 2 }
+              timeout { send_user "\nERROR: guest payload mount command timeout\n"; exit 2 }
+              eof { send_user "\nERROR: QEMU exited while mounting guest payload\n"; exit 2 }
           }
-          # APK, config, settings and test script arrive in one HTTP request.
-          # QEMU guestfwd is treated as a single-use transfer channel.
+          # Payload is attached as a second read-only ext4 disk; no HTTP,
+          # guestfwd or second network request is involved.
           send -- "echo GUEST_SCRIPT_START; if test -s /tmp/guest-test.sh && test -s /tmp/udp-custom.apk; then chmod 755 /tmp/guest-test.sh && /bin/ash /tmp/guest-test.sh; else echo GUEST_PAYLOAD_MISSING; echo QEMU_RUNTIME_RESULT=FAIL; fi\r"
           set timeout 2700
           expect {
@@ -653,7 +654,6 @@ jobs:
           name: udp-custom-openwrt-25.12.5-qemu-runtime
           path: |
             ${{ runner.temp }}/openwrt-qemu-serial.log
-            ${{ runner.temp }}/udpc-http.log
           if-no-files-found: warn
           retention-days: 14
 
