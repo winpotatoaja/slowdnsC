@@ -30,6 +30,8 @@ struct udpc_hysteria_transport_stats {
     uint64_t tx_packets;
     uint64_t rx_packets;
     uint64_t quic_rx_packets;
+    size_t udp_socket_rcvbuf_bytes;
+    uint64_t udp_socket_rxq_drops;
     uint64_t datagrams_received;
     uint64_t datagrams_accepted;
     uint64_t datagrams_tx_congestion_dropped;

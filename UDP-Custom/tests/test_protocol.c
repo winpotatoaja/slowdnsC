@@ -74,6 +74,75 @@ static void test_udp_datagram_and_fragments(void)
     udpc_defragger_free(d);
 }
 
+
+static void test_udp_fragment_interleaving(void)
+{
+    static const uint8_t host_a[] = "dns-one.example";
+    static const uint8_t host_b[] = "dns-two.example";
+    uint8_t payload_a[1500], payload_b[1100];
+    struct udpc_udp_datagram input_a = {
+        77, host_a, sizeof(host_a) - 1u, 53, 0x1111, 0, 1,
+        payload_a, sizeof(payload_a)
+    };
+    struct udpc_udp_datagram input_b = {
+        77, host_b, sizeof(host_b) - 1u, 5353, 0x2222, 0, 1,
+        payload_b, sizeof(payload_b)
+    };
+    struct udpc_udp_datagram fragments_a[16], fragments_b[16], complete;
+    struct udpc_defragger *d;
+    size_t count_a = 0, count_b = 0, i, max_count;
+    int ready = 0, complete_a = 0, complete_b = 0;
+
+    for (i = 0; i < sizeof(payload_a); i++)
+        payload_a[i] = (uint8_t)((i * 7u) & 0xffu);
+    for (i = 0; i < sizeof(payload_b); i++)
+        payload_b[i] = (uint8_t)((i * 13u + 3u) & 0xffu);
+
+    assert(udpc_fragment_udp_datagram(&input_a, 300, fragments_a, 16,
+                                      &count_a) == 0);
+    assert(udpc_fragment_udp_datagram(&input_b, 240, fragments_b, 16,
+                                      &count_b) == 0);
+    assert(count_a > 1 && count_b > 1);
+    d = udpc_defragger_new();
+    assert(d != NULL);
+    max_count = count_a > count_b ? count_a : count_b;
+
+    /* Feed both messages in alternating order to model QUIC DATAGRAM reordering. */
+    for (i = 0; i < max_count; i++) {
+        if (i < count_a) {
+            assert(udpc_defragger_feed(d, &fragments_a[i], 2000u + i,
+                                       &complete, &ready) == 0);
+            if (ready) {
+                assert(complete.message_id == input_a.message_id);
+                assert(complete.port == input_a.port);
+                assert(complete.data_len == sizeof(payload_a));
+                assert(memcmp(complete.host, host_a, sizeof(host_a) - 1u) == 0);
+                assert(memcmp(complete.data, payload_a, sizeof(payload_a)) == 0);
+                complete_a++;
+                udpc_udp_datagram_free(&complete);
+                ready = 0;
+            }
+        }
+        if (i < count_b) {
+            assert(udpc_defragger_feed(d, &fragments_b[i], 2000u + i,
+                                       &complete, &ready) == 0);
+            if (ready) {
+                assert(complete.message_id == input_b.message_id);
+                assert(complete.port == input_b.port);
+                assert(complete.data_len == sizeof(payload_b));
+                assert(memcmp(complete.host, host_b, sizeof(host_b) - 1u) == 0);
+                assert(memcmp(complete.data, payload_b, sizeof(payload_b)) == 0);
+                complete_b++;
+                udpc_udp_datagram_free(&complete);
+                ready = 0;
+            }
+        }
+    }
+
+    assert(complete_a == 1 && complete_b == 1);
+    udpc_defragger_free(d);
+}
+
 static void test_xplus(void)
 {
     static const uint8_t input[] = {0x40, 0x01, 0x02, 0x03, 0xde, 0xad, 0xbe, 0xef};
@@ -166,9 +235,10 @@ int main(void)
     test_server_hello();
     test_udp_association();
     test_udp_datagram_and_fragments();
+    test_udp_fragment_interleaving();
     test_xplus();
     test_ports();
     test_tcp_request();
-    puts("PASS: C protocol codec, fragmentation, reusable XPlus, and bitmap port tests");
+    puts("PASS: C protocol codec, out-of-order/interleaved fragmentation, reusable XPlus, and bitmap port tests");
     return 0;
 }

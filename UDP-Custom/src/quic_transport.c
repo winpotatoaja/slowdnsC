@@ -30,6 +30,17 @@
 #define UDPC_QUIC_CONNECTION_ID_LEN 18u
 #define UDPC_QUIC_OUTBOUND_QUEUE_CAP 32u
 #define UDPC_QUIC_OUTBOUND_RETRY_MS 5u
+#define UDPC_QUIC_SOCKET_RCVBUF_BYTES (2u * 1024u * 1024u)
+
+/* Linux socket ABI values; guard them for older musl headers. */
+#if defined(__linux__)
+#ifndef SO_RCVBUFFORCE
+#define SO_RCVBUFFORCE 33
+#endif
+#ifndef SO_RXQ_OVFL
+#define SO_RXQ_OVFL 40
+#endif
+#endif
 
 struct udpc_pending_datagram {
     struct udpc_pending_datagram *next;
@@ -142,6 +153,11 @@ static void discard_pending_datagrams_for_session(
 
 struct quic_runtime {
     int fd;
+    size_t udp_socket_rcvbuf_bytes;
+    uint32_t udp_socket_rxq_overflow_last;
+    uint64_t udp_socket_rxq_drops;
+    int udp_socket_rxq_overflow_enabled;
+    int rng_failed;
     struct sockaddr_in server_addr;
     struct sockaddr_in local_addr;
     struct sockaddr_in logical_remote;
@@ -247,6 +263,16 @@ static int runtime_stopped(const struct quic_runtime *rt)
     return rt != NULL && rt->stop_flag != NULL && *rt->stop_flag != 0;
 }
 
+static int check_rng_failure(const struct quic_runtime *rt,
+                             char *error, size_t error_cap)
+{
+    if (rt == NULL || !rt->rng_failed) return 0;
+    set_error(error, error_cap,
+              "ngtcp2 random callback failed: GnuTLS and /dev/urandom unavailable");
+    errno = EIO;
+    return -1;
+}
+
 static unsigned int elapsed_ms(uint64_t start_ns)
 {
     uint64_t now = monotonic_ns();
@@ -304,6 +330,45 @@ static int create_udp_socket(struct quic_runtime *rt, char *error, size_t error_
             return -1;
         }
     }
+    {
+        int requested = (int)UDPC_QUIC_SOCKET_RCVBUF_BYTES;
+        int actual = 0;
+        socklen_t actual_len = sizeof(actual);
+        int configured = 0;
+
+#ifdef SO_RCVBUFFORCE
+        if (setsockopt(rt->fd, SOL_SOCKET, SO_RCVBUFFORCE,
+                       &requested, sizeof(requested)) == 0)
+            configured = 1;
+#endif
+        if (!configured &&
+            setsockopt(rt->fd, SOL_SOCKET, SO_RCVBUF,
+                       &requested, sizeof(requested)) != 0) {
+            fprintf(stderr, "[QUIC-UDP] SO_RCVBUF configuration failed: %s\\n",
+                    strerror(errno));
+        }
+        if (getsockopt(rt->fd, SOL_SOCKET, SO_RCVBUF,
+                       &actual, &actual_len) == 0 && actual > 0)
+            rt->udp_socket_rcvbuf_bytes = (size_t)actual;
+
+#ifdef SO_RXQ_OVFL
+        {
+            int enabled = 1;
+            if (setsockopt(rt->fd, SOL_SOCKET, SO_RXQ_OVFL,
+                           &enabled, sizeof(enabled)) == 0)
+                rt->udp_socket_rxq_overflow_enabled = 1;
+            else
+                fprintf(stderr, "[QUIC-UDP] SO_RXQ_OVFL telemetry unavailable: %s\\n",
+                        strerror(errno));
+        }
+#endif
+        fprintf(stderr,
+                "[QUIC-UDP] receive_buffer_bytes=%zu requested_bytes=%u rxq_overflow=%s\\n",
+                rt->udp_socket_rcvbuf_bytes,
+                (unsigned int)UDPC_QUIC_SOCKET_RCVBUF_BYTES,
+                rt->udp_socket_rxq_overflow_enabled ? "enabled" : "unavailable");
+    }
+
     memset(&rt->local_addr, 0, sizeof(rt->local_addr));
     rt->local_addr.sin_family = AF_INET;
     rt->local_addr.sin_addr.s_addr = htonl(INADDR_ANY);
@@ -321,13 +386,39 @@ static int create_udp_socket(struct quic_runtime *rt, char *error, size_t error_
     return 0;
 }
 
+static int read_system_random(uint8_t *dest, size_t destlen)
+{
+    int fd;
+    size_t offset = 0;
+
+    fd = open("/dev/urandom", O_RDONLY);
+    if (fd < 0) return -1;
+    while (offset < destlen) {
+        ssize_t n = read(fd, dest + offset, destlen - offset);
+        if (n > 0) {
+            offset += (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        close(fd);
+        return -1;
+    }
+    close(fd);
+    return 0;
+}
+
 static void quic_rand_cb(uint8_t *dest, size_t destlen,
                          const ngtcp2_rand_ctx *rand_ctx)
 {
-    (void)rand_ctx;
     if (dest == NULL || destlen == 0) return;
-    if (gnutls_rnd(GNUTLS_RND_NONCE, dest, destlen) < 0)
-        memset(dest, 0, destlen);
+    if (gnutls_rnd(GNUTLS_RND_NONCE, dest, destlen) >= 0) return;
+    /* ngtcp2 documents this callback as non-cryptographic randomness. */
+    if (read_system_random(dest, destlen) == 0) return;
+
+    if (rand_ctx != NULL && rand_ctx->native_handle != NULL)
+        *(int *)rand_ctx->native_handle = 1;
+    /* Satisfy the callback contract; the runtime aborts before sending output. */
+    memset(dest, 0, destlen);
 }
 
 static int quic_new_connection_id_cb(ngtcp2_conn *conn, ngtcp2_cid *cid,
@@ -893,6 +984,7 @@ static int initialize_ngtcp2(struct quic_runtime *rt, const char *server_name,
 
     ngtcp2_settings_default(&settings);
     settings.initial_ts = monotonic_ns();
+    settings.rand_ctx.native_handle = &rt->rng_failed;
     /*
      * PMTUD normally permits the path to grow beyond the 1200-byte QUIC
      * baseline. When explicitly disabled, keep every transmitted UDP packet
@@ -934,6 +1026,7 @@ static int initialize_ngtcp2(struct quic_runtime *rt, const char *server_name,
             (void)snprintf(error, error_cap, "ngtcp2_conn_client_new: %s", ngtcp2_strerror(rv));
         return -1;
     }
+    if (check_rng_failure(rt, error, error_cap) != 0) return -1;
 
     if (udpc_quic_tls_init(&rt->tls, server_name, allow_insecure,
                            error, error_cap) != 0) return -1;
@@ -1042,6 +1135,7 @@ static int send_quic_packet(struct quic_runtime *rt, const uint8_t *packet,
         set_error(error, error_cap, "invalid QUIC packet or XPlus runtime context");
         return -1;
     }
+    if (check_rng_failure(rt, error, error_cap) != 0) return -1;
 
     now_ns = monotonic_ns();
     if (rt->hopper.count > 1 && rt->next_hop_ns != 0 &&
@@ -1116,6 +1210,7 @@ static int flush_quic_packets(struct quic_runtime *rt, char *error, size_t error
     unsigned int i;
     uint8_t packet[UDPC_QUIC_MAX_PACKET];
 
+    if (check_rng_failure(rt, error, error_cap) != 0) return -1;
     if (flush_outbound_queue(rt, error, error_cap) != 0) return -1;
     if (rt->outbound_count > 0) return 0;
 
@@ -1128,6 +1223,7 @@ static int flush_quic_packets(struct quic_runtime *rt, char *error, size_t error
         memset(&pi, 0, sizeof(pi));
         nwrite = ngtcp2_conn_write_pkt(rt->conn, &rt->path, &pi,
                                       packet, sizeof(packet), now);
+        if (check_rng_failure(rt, error, error_cap) != 0) return -1;
         if (nwrite == 0) return 0;
         if (nwrite < 0) {
             if (error && error_cap)
@@ -1152,6 +1248,8 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
     struct sockaddr_in source;
     struct iovec iov;
     struct msghdr msg;
+    uint8_t control[CMSG_SPACE(sizeof(uint32_t))];
+    struct cmsghdr *cmsg;
     ssize_t nread;
     ngtcp2_pkt_info pi;
     int rv;
@@ -1166,12 +1264,15 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
 
     memset(&msg, 0, sizeof(msg));
     memset(&source, 0, sizeof(source));
+    memset(control, 0, sizeof(control));
     iov.iov_base = wrapped;
     iov.iov_len = wrapped_cap;
     msg.msg_name = &source;
     msg.msg_namelen = sizeof(source);
     msg.msg_iov = &iov;
     msg.msg_iovlen = 1;
+    msg.msg_control = control;
+    msg.msg_controllen = sizeof(control);
     /*
      * The receive loop drains a bounded batch. MSG_DONTWAIT is essential:
      * after the last queued datagram, the next recvmsg must return EAGAIN
@@ -1189,6 +1290,25 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
                            strerror(saved_errno));
         return -1;
     }
+
+#ifdef SO_RXQ_OVFL
+    if (rt->udp_socket_rxq_overflow_enabled) {
+        for (cmsg = CMSG_FIRSTHDR(&msg); cmsg != NULL;
+             cmsg = CMSG_NXTHDR(&msg, cmsg)) {
+            if (cmsg->cmsg_level == SOL_SOCKET &&
+                cmsg->cmsg_type == SO_RXQ_OVFL &&
+                cmsg->cmsg_len >= CMSG_LEN(sizeof(uint32_t))) {
+                uint32_t current_drops;
+                memcpy(&current_drops, CMSG_DATA(cmsg), sizeof(current_drops));
+                rt->udp_socket_rxq_drops +=
+                    (uint32_t)(current_drops - rt->udp_socket_rxq_overflow_last);
+                rt->udp_socket_rxq_overflow_last = current_drops;
+            }
+        }
+    }
+#else
+    (void)cmsg;
+#endif
 
     /* Return 1 for every consumed UDP datagram, including a filtered packet. */
     if (msg.msg_namelen < sizeof(source) || source.sin_family != AF_INET ||
@@ -1545,6 +1665,7 @@ static int pump_quic_event(struct quic_runtime *rt, uint64_t deadline_ns,
         errno = ECANCELED;
         return -1;
     }
+    if (check_rng_failure(rt, error, error_cap) != 0) return -1;
     expiry = ngtcp2_conn_get_expiry(rt->conn);
     if (expiry < wait_until) wait_until = expiry;
     if (rt->outbound_count > 0 && rt->outbound_retry_timer) {
@@ -1585,6 +1706,7 @@ static int pump_quic_event(struct quic_runtime *rt, uint64_t deadline_ns,
             return -1;
         }
     }
+    if (check_rng_failure(rt, error, error_cap) != 0) return -1;
     if (rt->callback_error[0] != '\0') {
         set_error(error, error_cap, rt->callback_error);
         return -1;
@@ -2268,6 +2390,8 @@ void udpc_hysteria_get_transport_stats(
     stats->tx_packets = rt->tx_packets;
     stats->rx_packets = rt->rx_packets;
     stats->quic_rx_packets = rt->rx_quic_packets;
+    stats->udp_socket_rcvbuf_bytes = rt->udp_socket_rcvbuf_bytes;
+    stats->udp_socket_rxq_drops = rt->udp_socket_rxq_drops;
     stats->datagrams_received = rt->datagrams_received;
     stats->datagrams_accepted = rt->datagrams_accepted;
     stats->datagrams_tx_congestion_dropped =

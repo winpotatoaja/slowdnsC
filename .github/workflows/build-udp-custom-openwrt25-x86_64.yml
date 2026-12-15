@@ -1,6 +1,11 @@
 name: Build UDP Custom - OpenWrt 25.12.5 x86_64 (Test)
 
 on:
+  push:
+    branches:
+      - fix/udpgw-mutex-open-queue-starvation
+    paths:
+      - "UDP-Custom/**"
   workflow_dispatch:
   workflow_call:
 
@@ -49,8 +54,8 @@ jobs:
           sh -n UDP-Custom/scripts/build-ngtcp2-gnutls.sh
           sh -n package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh
           grep -Fxq 'NGTCP2_VERSION=1.26.0' UDP-Custom/scripts/openwrt25-x86_64/build.sh
-          grep -Fxq 'PKG_RELEASE:=9' UDP-Custom/scripts/openwrt25-x86_64/package/Makefile
-          grep -Fxq 'PKG_RELEASE:=9' UDP-Custom/openwrt-package/Makefile
+          grep -Fxq 'PKG_RELEASE:=10' UDP-Custom/scripts/openwrt25-x86_64/package/Makefile
+          grep -Fxq 'PKG_RELEASE:=10' UDP-Custom/openwrt-package/Makefile
           test "$(grep -c '^DEBUG_LOG=' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh)" -eq 1
           grep -Fxq 'DEBUG_LOG=1' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh
           grep -Fq 'DEBUG_LOG="$DEBUG_LOG" "$UDP_BIN"' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh
