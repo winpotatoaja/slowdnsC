@@ -50,7 +50,12 @@ jobs:
           grep -Fxq 'NGTCP2_VERSION=1.26.0' UDP-Custom/scripts/openwrt25-x86_64/build.sh
           grep -Fxq 'PKG_RELEASE:=9' UDP-Custom/scripts/openwrt25-x86_64/package/Makefile
           grep -Fxq 'PKG_RELEASE:=9' UDP-Custom/openwrt-package/Makefile
+          test "$(grep -c '^DEBUG_LOG=' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh)" -eq 1
           grep -Fxq 'DEBUG_LOG=1' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh
+          grep -Fq 'DEBUG_LOG="$DEBUG_LOG" "$UDP_BIN"' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh
+          grep -Fq 'DEBUG_LOG core log tail (last 20 lines)' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh
+          grep -Fq '[DEBUG_LOG][QUIC-RX]' UDP-Custom/src/quic_transport.c
+          grep -Fq 'getenv("DEBUG_LOG")' UDP-Custom/src/quic_transport.c
           grep -Fq 'NGTCP2_DEBUG_PATCH=' UDP-Custom/scripts/openwrt25-x86_64/build.sh
           grep -Fq 'DEBUG_PATCH=' UDP-Custom/scripts/build-ngtcp2-gnutls.sh
           grep -Fq 'reason=stream_reorder_buffer_fragmented' UDP-Custom/patches/ngtcp2/0001-debug-log-internal-errors.patch
@@ -61,6 +66,14 @@ jobs:
           fi
           if grep -Fq 's:option(Flag, "debug_log"' package/passwall-ssh/files/usr/lib/lua/luci/model/cbi/passwall-ssh/main.lua; then
             echo "::error::Debug logging must not have a LuCI checkbox."
+            false
+          fi
+          if grep -R -n 'debug.enabled' package/passwall-ssh; then
+            echo "::error::The temporary debug marker must not remain."
+            false
+          fi
+          if grep -E -n 'passwall-ssh\.main\.debug_log|debug_log.*uci' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh; then
+            echo "::error::DEBUG_LOG must not be read from UCI."
             false
           fi
           grep -Fq 'PROJECT_DIR="$REPO_ROOT/UDP-Custom"' UDP-Custom/scripts/openwrt25-x86_64/build.sh
@@ -75,7 +88,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential clang flex bison gawk gettext git \
             libncurses-dev libssl-dev python3 rsync unzip wget zstd \
-            curl ca-certificates binutils file cmake zlib1g-dev perl pkg-config
+            curl ca-certificates binutils file cmake zlib1g-dev perl pkg-config patch
 
       - name: Run UDP Custom protocol unit tests
         shell: bash
@@ -155,9 +168,11 @@ jobs:
           cp "$OUT_DIR/dynamic-dependencies.txt" "$GITHUB_WORKSPACE/dist/"
           cp "$OUT_DIR/package-file-info.txt" "$GITHUB_WORKSPACE/dist/"
           cp "$GITHUB_WORKSPACE/sdk-info.txt" "$GITHUB_WORKSPACE/dist/"
+          cp "$GITHUB_WORKSPACE/package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh" \
+            "$GITHUB_WORKSPACE/dist/passwall-ssh-udpcustom.sh"
 
           cd "$GITHUB_WORKSPACE/dist"
-          sha256sum ./*.apk udp-custom BUILD_INFO.txt dynamic-dependencies.txt package-file-info.txt sdk-info.txt > SHA256SUMS
+          sha256sum ./*.apk udp-custom BUILD_INFO.txt dynamic-dependencies.txt package-file-info.txt sdk-info.txt passwall-ssh-udpcustom.sh > SHA256SUMS
           sha256sum -c SHA256SUMS
 
           echo "PASS: OpenWrt 25.12.5 x86_64 UDP Custom APK and runtime binary verified."
