@@ -171,8 +171,9 @@ jobs:
                   data.extend(part)
               return bytes(data)
 
-          ctrl = socket.create_connection(proxy, timeout=10)
+          ctrl = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
           ctrl.settimeout(10)
+          ctrl.connect(proxy)
           ctrl.sendall(b"\x05\x01\x00")
           if rx(ctrl, 2) != b"\x05\x00":
               raise RuntimeError("SOCKS5 auth negotiation failed")
@@ -510,7 +511,8 @@ jobs:
 
           if [ "$FAILED" -eq 0 ]; then
               echo "=== [5/6] UDP ASSOCIATE and slow local reader ==="
-              if apk add --no-cache python3-light >/tmp/python-install.log 2>&1; then
+              if (apk add --no-cache python3-light python3-codecs >/tmp/python-install.log 2>&1 || \
+                  apk add --no-cache python3-light >/tmp/python-install.log 2>&1); then
                   python3 /tmp/udp-test.py || fail "UDP ASSOCIATE test failed"
                   check_udpc_alive "UDP ASSOCIATE"
               else
@@ -538,8 +540,9 @@ jobs:
           if [ "$FAILED" -eq 0 ] && [ "$ENABLE_NETEM_STRESS" = "1" ]; then
               echo "=== [6/6] MTU 1420 / 240ms RTT / ingress loss stress ==="
               ip link set dev "$WAN_DEVICE" mtu 1420 || true
-              if (apk add --no-cache tc-full kmod-ifb kmod-sched-core kmod-netem kmod-act-mirred >/tmp/netem-install.log 2>&1 || \
-                  apk add --no-cache tc-tiny kmod-ifb kmod-sched-core kmod-netem kmod-act-mirred >/tmp/netem-install.log 2>&1); then
+              if (apk add --no-cache tc-full kmod-ifb kmod-sched-core kmod-sched kmod-netem >/tmp/netem-install.log 2>&1 || \
+                  apk add --no-cache tc-tiny kmod-ifb kmod-sched-core kmod-sched kmod-netem >/tmp/netem-install.log 2>&1 || \
+                  apk add --no-cache tc-tiny kmod-sched-core kmod-sched kmod-netem >/tmp/netem-install.log 2>&1); then
                   ip link del ifb0 2>/dev/null || true
                   if ip link add ifb0 type ifb 2>/dev/null && ip link set ifb0 up &&
                      tc qdisc add dev "$WAN_DEVICE" handle ffff: ingress &&
