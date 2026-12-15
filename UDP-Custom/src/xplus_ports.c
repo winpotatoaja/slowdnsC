@@ -75,11 +75,12 @@ int udpc_xplus_seal_into(struct udpc_xplus_ctx *ctx,
         errno = ENOSPC;
         return -1;
     }
-    if (RAND_bytes(wrapped, UDPC_XPLUS_SALT_SIZE) != 1 ||
-        xplus_mask(ctx, wrapped, mask) != 0) {
-        if (errno == 0) errno = EIO;
+    if (RAND_bytes(wrapped, UDPC_XPLUS_SALT_SIZE) != 1) {
+        errno = EIO;
         return -1;
     }
+    if (xplus_mask(ctx, wrapped, mask) != 0)
+        return -1;
     for (i = 0; i < plain_len; i++)
         wrapped[UDPC_XPLUS_SALT_SIZE + i] =
             plain[i] ^ mask[i % sizeof(mask)];
@@ -261,7 +262,8 @@ int udpc_port_hopper_next(struct udpc_port_hopper *h, uint16_t *port)
 
 int udpc_port_hopper_contains(const struct udpc_port_hopper *h, uint16_t port)
 {
-    if (h == NULL || port == 0) return 0;
+    if (h == NULL || h->ports == NULL || h->count == 0 || port == 0)
+        return 0;
     return (h->port_bitmap[(size_t)port >> 3] &
             (uint8_t)(1u << (port & 7u))) != 0;
 }
