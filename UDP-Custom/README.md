@@ -39,7 +39,7 @@ successful physical-router test.
   Half-close and stream backpressure are handled asynchronously.
 - Receive flow-control defaults in the Passwall-SSH configuration are
   16 MiB per stream and 40 MiB per QUIC connection.
-- Optional diagnostic output is controlled by `UDPC_DEBUG=1`.
+- Detailed diagnostic output is controlled by the single `DEBUG_LOG=1` setting near the top of `package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh`. It enables SOCKS5 and ngtcp2 internal-error context; normal operation can use `DEBUG_LOG=0`.
 
 ## Build and tests
 
