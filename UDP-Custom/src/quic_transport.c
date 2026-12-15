@@ -56,6 +56,7 @@ struct udpc_quic_outbound_packet {
 #define UDPC_TCP_STREAM_TX_QUEUE_MAX_BYTES (4u * 1024u * 1024u)
 #define UDPC_TCP_CONNECTION_TX_QUEUE_MAX_BYTES (16u * 1024u * 1024u)
 #define UDPC_DEFAULT_IDLE_TIMEOUT_SEC 30u
+#define UDPC_QUIC_PORT_HOP_INTERVAL_SEC 30u
 #define UDPC_MIN_IDLE_TIMEOUT_SEC 30u
 #define UDPC_MAX_IDLE_TIMEOUT_SEC 300u
 #define UDPC_KEEP_ALIVE_MAX (12u * NGTCP2_SECONDS)
@@ -148,6 +149,8 @@ struct quic_runtime {
     ngtcp2_conn *conn;
     struct udpc_quic_tls tls;
     struct udpc_port_hopper hopper;
+    uint16_t active_hop_port;
+    uint64_t next_hop_ns;
     struct udpc_quic_outbound_packet outbound_queue[UDPC_QUIC_OUTBOUND_QUEUE_CAP];
     size_t outbound_head;
     size_t outbound_count;
@@ -1025,11 +1028,23 @@ static int send_quic_packet(struct quic_runtime *rt, const uint8_t *packet,
     uint8_t *wrapped = NULL;
     size_t wrapped_len = 0;
     uint16_t port;
+    uint64_t now_ns;
     struct sockaddr_in destination;
     ssize_t sent;
 
-    if (udpc_port_hopper_next(&rt->hopper, &port) != 0) {
-        set_error(error, error_cap, "get next UDP hop port");
+    now_ns = monotonic_ns();
+    if (rt->hopper.count > 1 && rt->next_hop_ns != 0 &&
+        now_ns >= rt->next_hop_ns) {
+        if (udpc_port_hopper_next(&rt->hopper, &rt->active_hop_port) != 0) {
+            set_error(error, error_cap, "advance UDP port hop");
+            return -1;
+        }
+        rt->next_hop_ns = now_ns +
+            (uint64_t)UDPC_QUIC_PORT_HOP_INTERVAL_SEC * NGTCP2_SECONDS;
+    }
+    port = rt->active_hop_port;
+    if (port == 0) {
+        set_error(error, error_cap, "active UDP hop port is not initialized");
         return -1;
     }
     if (udpc_xplus_seal(packet, packet_len, &wrapped, &wrapped_len) != 0) {
@@ -1454,10 +1469,17 @@ static int prepare_runtime(struct quic_runtime *rt,
                   ((size_t)random_start[2] << 8) | random_start[3];
     start_index %= port_count;
     udpc_port_hopper_init(&rt->hopper, ports, port_count, start_index);
+    if (udpc_port_hopper_next(&rt->hopper, &rt->active_hop_port) != 0) {
+        set_error(error, error_cap, "select initial UDP hop port");
+        udpc_port_hopper_destroy(&rt->hopper);
+        return -1;
+    }
+    rt->next_hop_ns = monotonic_ns() +
+        (uint64_t)UDPC_QUIC_PORT_HOP_INTERVAL_SEC * NGTCP2_SECONDS;
 
     if (create_udp_socket(rt, error, error_cap) != 0) return -1;
     rt->logical_remote = rt->server_addr;
-    rt->logical_remote.sin_port = htons(rt->hopper.ports[0]);
+    rt->logical_remote.sin_port = htons(rt->active_hop_port);
 
     if (initialize_ngtcp2(rt, server_name, config->allow_insecure,
                           error, error_cap) != 0) return -1;
