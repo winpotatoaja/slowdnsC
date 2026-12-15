@@ -117,11 +117,12 @@ jobs:
           [ -n "$WAN_DEVICE" ] || WAN_DEVICE="eth1"
           echo "OpenWrt WAN device: $WAN_DEVICE"
           ip link show "$WAN_DEVICE" >/dev/null 2>&1 || fail "expected WAN device $WAN_DEVICE is missing"
+          DEFAULT_ROUTE=""
           if [ "$FAILED" -eq 0 ]; then
               ip link set "$WAN_DEVICE" up
-              ifup wan || true
               for n in $(seq 1 30); do
-                  ip route | grep -q '^default' && break
+                  DEFAULT_ROUTE="$(ip route | awk '$1 == "default" {print; exit}')"
+                  [ -n "$DEFAULT_ROUTE" ] && break
                   sleep 1
               done
           fi
@@ -131,7 +132,6 @@ jobs:
           ip route
           echo "--- WAN status ---"
           ifstatus wan 2>/dev/null || true
-          DEFAULT_ROUTE="$(ip route | grep '^default' || true)"
           echo "Default route check: ${DEFAULT_ROUTE:-missing}"
           [ -n "$DEFAULT_ROUTE" ] || fail "OpenWrt WAN did not receive a default route through QEMU DHCP"
 
