@@ -61,7 +61,7 @@ jobs:
           grep -Fq 'reason=stream_reorder_buffer_fragmented' UDP-Custom/patches/ngtcp2/0001-debug-log-internal-errors.patch
           grep -Fq 'reason=glitch_rate_limit_exceeded' UDP-Custom/patches/ngtcp2/0001-debug-log-internal-errors.patch
           # Only the newly added debug header may have a zero pre-image index.
-          test "$(grep -c '^index 0000000\\.\\.' UDP-Custom/patches/ngtcp2/0001-debug-log-internal-errors.patch)" -eq 1
+          test "$(grep -F -c 'index 0000000..1111111 100644' UDP-Custom/patches/ngtcp2/0001-debug-log-internal-errors.patch)" -eq 1
           if grep -R -n 'UDPC_DEBUG' UDP-Custom package/passwall-ssh; then
             echo "::error::The old UDPC_DEBUG switch must not remain."
             false
