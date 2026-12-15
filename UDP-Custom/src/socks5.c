@@ -126,6 +126,7 @@ static void s5_log_quic_stats(struct udpc_hysteria_client*client,uint64_t start_
         "cwnd_bytes=%llu ssthresh_bytes=%llu in_flight_bytes=%llu pto_ms=%.3f "
         "stream_loss_pkts=%llu active_tcp_streams=%llu "
         "udp_socket_rcvbuf_bytes=%llu udp_socket_rxq_drops=%llu "
+        "udp_tx_queue=%llu/%llu udp_tx_queue_dropped=%llu "
         "tx_udp=%llu rx_udp=%llu rx_quic=%llu "
         "rx_discard=%llu rx_error=%llu xplus_error=%llu truncated=%llu "
         "udp_tx_congestion_dropped=%llu\n",
@@ -142,6 +143,9 @@ static void s5_log_quic_stats(struct udpc_hysteria_client*client,uint64_t start_
         (unsigned long long)st.active_tcp_streams,
         (unsigned long long)st.udp_socket_rcvbuf_bytes,
         (unsigned long long)st.udp_socket_rxq_drops,
+        (unsigned long long)st.udp_tx_queue_count,
+        (unsigned long long)st.udp_tx_queue_bytes,
+        (unsigned long long)st.datagrams_tx_queue_dropped,
         (unsigned long long)st.tx_packets,
         (unsigned long long)st.rx_packets,
         (unsigned long long)st.quic_rx_packets,
