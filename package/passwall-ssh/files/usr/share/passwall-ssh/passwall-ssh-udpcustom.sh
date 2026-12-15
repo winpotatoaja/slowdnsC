@@ -10,6 +10,7 @@ RUN_DIR="/var/run/passwall-ssh-udpcustom"
 CONFIG_FILE="$RUN_DIR/udp-custom.conf"
 PID_FILE="$RUN_DIR/udp-custom.pid"
 CORE_LOG="$RUN_DIR/udp-custom.log"
+DEBUG_MARKER="$RUN_DIR/debug.enabled"
 SERVER_IPS_FILE="$RUN_DIR/server.ips"
 # HEV now owns tun0; keep the historical PID-file path for init compatibility.
 TUN_ENGINE_PID="/var/run/passwall-ssh-tun2socks.pid"
@@ -33,7 +34,9 @@ RECV_BPS=""
 # QUIC receive flow-control windows: per-stream and connection-wide.
 RECEIVE_WINDOW_MIB=""
 CONNECTION_RECEIVE_WINDOW_MIB=""
-DEBUG_LOG="0"
+# Single diagnostic switch for UDP Custom and the bundled ngtcp2 runtime.
+# Set to 1 temporarily when collecting a diagnostic log; set back to 0 afterward.
+DEBUG_LOG=1
 
 mkdir -p "$RUN_DIR" /tmp/etc
 umask 077
@@ -152,13 +155,14 @@ wait_for_upstream() {
 }
 
 append_core_log_tail() {
+    [ "$DEBUG_LOG" = "1" ] || return 0
     [ -s "$CORE_LOG" ] || return 0
-    log "Core log (last 20 lines):"
+    log "DEBUG_LOG core log tail (last 20 lines):"
     tail -n 20 "$CORE_LOG" |
         while IFS= read -r _core_line || [ -n "$_core_line" ]; do
             _safe_line=$(printf '%s' "$_core_line" |
                 sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')
-            printf '%s\n' "$_safe_line" >> "$LOG_FILE"
+            printf '[DEBUG_LOG] %s\n' "$_safe_line" >> "$LOG_FILE"
         done || true
 }
 
@@ -330,7 +334,6 @@ write_runtime_config() {
     PASSWORD=$(uci_value password)
     SEND_BPS=$(uci_value send_bps)
     RECV_BPS=$(uci_value recv_bps)
-    DEBUG_LOG=$(uci -q get "$UCI_PACKAGE.main.debug_log" 2>/dev/null || true)
     RECEIVE_WINDOW_MIB=$(uci_value receive_window_mib)
     CONNECTION_RECEIVE_WINDOW_MIB=$(uci_value connection_receive_window_mib)
     UDP_IDLE_TIMEOUT_SEC=$(uci_value udp_idle_timeout_sec)
@@ -340,7 +343,6 @@ write_runtime_config() {
     [ -n "$ALLOW_INSECURE" ] || ALLOW_INSECURE="0"
     [ -n "$SEND_BPS" ] || SEND_BPS="2500000"
     [ -n "$RECV_BPS" ] || RECV_BPS="1875000"
-    [ -n "$DEBUG_LOG" ] || DEBUG_LOG="0"
     [ -n "$RECEIVE_WINDOW_MIB" ] || RECEIVE_WINDOW_MIB="16"
     [ -n "$CONNECTION_RECEIVE_WINDOW_MIB" ] || CONNECTION_RECEIVE_WINDOW_MIB="40"
     [ -n "$UDP_IDLE_TIMEOUT_SEC" ] || UDP_IDLE_TIMEOUT_SEC="30"
@@ -425,15 +427,6 @@ write_runtime_config() {
             ;;
     esac
 
-    case "$DEBUG_LOG" in
-        1|true|TRUE|yes|YES) DEBUG_LOG="1" ;;
-        0|false|FALSE|no|NO|"") DEBUG_LOG="0" ;;
-        *)
-            log_error "Debug Logging must be enabled or disabled."
-            return 1
-            ;;
-    esac
-
     {
         printf 'server=%s\n' "$SERVER"
         printf 'ports=%s\n' "$PORTS"
@@ -452,6 +445,12 @@ write_runtime_config() {
 
     chmod 600 "$CONFIG_FILE.tmp"
     mv "$CONFIG_FILE.tmp" "$CONFIG_FILE"
+
+    if [ "$DEBUG_LOG" = "1" ]; then
+        : > "$DEBUG_MARKER"
+    else
+        rm -f "$DEBUG_MARKER"
+    fi
 }
 
 start_core_and_routing() {
@@ -481,12 +480,7 @@ start_core_and_routing() {
 
     : > "$CORE_LOG"
     log "Starting UDP Custom core ($SERVER:$PORTS)..."
-    if [ "$DEBUG_LOG" = "1" ]; then
-        UDPC_DEBUG=1 "$UDP_BIN" -c "$CONFIG_FILE" >> "$CORE_LOG" 2>&1 </dev/null &
-    else
-        unset UDPC_DEBUG
-        "$UDP_BIN" -c "$CONFIG_FILE" >> "$CORE_LOG" 2>&1 </dev/null &
-    fi
+    DEBUG_LOG="$DEBUG_LOG" "$UDP_BIN" -c "$CONFIG_FILE" >> "$CORE_LOG" 2>&1 </dev/null &
     _pid=$!
     printf '%s\n' "$_pid" > "$PID_FILE"
     chmod 600 "$PID_FILE"
