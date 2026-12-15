@@ -256,7 +256,7 @@ index 0000000..1111111 100644
    if (rv != 0) {
 +    if (rv == NGTCP2_ERR_INTERNAL) {
 +      ngtcp2_debug_log(
-+        "reason=unclassified_conn_recv_cpkt_internal_error packet_len=%zu "
++        "reason=conn_recv_cpkt_internal_error packet_len=%zu "
 +        "connection_state=%d timestamp=%llu\n",
 +        pktlen, (int)conn->state, (unsigned long long)ts);
 +    }
