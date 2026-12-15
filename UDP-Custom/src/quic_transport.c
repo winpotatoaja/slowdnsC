@@ -1235,7 +1235,7 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
                 "active_tcp_streams=%zu udp_sessions=%zu "
                 "tcp_rx_buffered=%zu tcp_tx_queued=%zu "
                 "control_rx_len=%zu datagram_queue=%zu/%zu "
-                "callback_error=%s\\n",
+                "callback_error=%s\n",
                 rv, ngtcp2_strerror(rv),
                 rt->phase != NULL ? rt->phase : "unknown",
                 source_ip, (unsigned int)ntohs(source.sin_port),
@@ -1245,7 +1245,7 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
                 rt->tcp_stream_tx_queued_bytes,
                 rt->control_rx_len, rt->datagram_queue_count,
                 rt->datagram_queue_bytes,
-                rt->callback_error[0] != '\\0'
+                rt->callback_error[0] != '\0'
                     ? rt->callback_error : "none");
         }
         rt->rx_error_packets++;
