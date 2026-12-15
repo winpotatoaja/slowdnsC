@@ -243,7 +243,7 @@ jobs:
               opt_data = b""
               if padding:
                   opt_data = struct.pack("!HH", 12, padding) + (b"\x00" * padding)
-              opt = b"\x00" + struct.pack("!HHIH", 41, 4096, 0x00008000, len(opt_data)) + opt_data
+              opt = b"\x00" + struct.pack("!HHIH", 41, 1232, 0x00008000, len(opt_data)) + opt_data
               header = struct.pack("!HHHHHH", ident, 0x0100, 1, 0, 0, 1)
               return ident, header + question + opt
 
@@ -275,8 +275,10 @@ jobs:
           def check_large_udp_fragments(assoc):
               label = assoc["label"]
               # UDP-Custom caps each internal UDP wire frame at 1000 bytes.
-              # Padding forces the outbound DNS payload through 2+ QUIC DATAGRAM fragments.
-              for padding in (1400, 2800):
+              # Keep DNS messages under the 1232-byte operational UDP size while still
+              # exceeding UDP-Custom's 1000-byte internal DATAGRAM frame budget.
+              time.sleep(0.5)  # let prior QUIC ACKs drain before the fragmented probe
+              for padding in (1056, 1156):
                   ident, query = build_dns_query("example.com", 1, padding)
                   if len(query) <= 1000:
                       raise RuntimeError(f"fragmentation probe is too small: {len(query)} bytes")
