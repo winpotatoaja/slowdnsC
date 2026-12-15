@@ -507,7 +507,7 @@ jobs:
           fi
           # Package everything the guest needs into one HTTP response.
           # QEMU guestfwd has proved unreliable for sequential HTTP requests.
-          PAYLOAD="$RUNNER_TEMP/guest-payload.tar"
+          PAYLOAD="$SHARE_DIR/guest-payload.tar"
           PAYLOAD_FILES=(guest-test.sh udp-custom.apk test-settings.env)
           if [[ -f "$SHARE_DIR/udp-custom.conf" ]]; then
             PAYLOAD_FILES+=(udp-custom.conf)
