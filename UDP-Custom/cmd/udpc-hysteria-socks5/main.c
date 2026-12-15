@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <unistd.h>
 
 #define DEFAULT_CONFIG_FILE "/etc/udp-custom.conf"
 
@@ -28,11 +29,103 @@ struct app_config {
 };
 
 static volatile sig_atomic_t stopped = 0;
+static volatile sig_atomic_t stop_signal = 0;
+
+static const char *signal_name(int signal_number)
+{
+    switch (signal_number) {
+    case SIGHUP: return "SIGHUP";
+    case SIGINT: return "SIGINT";
+    case SIGQUIT: return "SIGQUIT";
+    case SIGILL: return "SIGILL";
+    case SIGABRT: return "SIGABRT";
+    case SIGFPE: return "SIGFPE";
+    case SIGKILL: return "SIGKILL";
+    case SIGSEGV: return "SIGSEGV";
+    case SIGPIPE: return "SIGPIPE";
+    case SIGALRM: return "SIGALRM";
+    case SIGTERM: return "SIGTERM";
+#ifdef SIGBUS
+    case SIGBUS: return "SIGBUS";
+#endif
+    default: return "unknown signal";
+    }
+}
 
 static void on_signal(int signal_number)
 {
-    (void)signal_number;
+    stop_signal = signal_number;
     stopped = 1;
+}
+
+static void on_fatal_signal(int signal_number)
+{
+    const char *message = NULL;
+    size_t length = 0;
+
+    switch (signal_number) {
+    case SIGILL:
+        message = "FATAL: udp-custom received SIGILL\n";
+        length = sizeof("FATAL: udp-custom received SIGILL\n") - 1u;
+        break;
+    case SIGABRT:
+        message = "FATAL: udp-custom received SIGABRT\n";
+        length = sizeof("FATAL: udp-custom received SIGABRT\n") - 1u;
+        break;
+    case SIGFPE:
+        message = "FATAL: udp-custom received SIGFPE\n";
+        length = sizeof("FATAL: udp-custom received SIGFPE\n") - 1u;
+        break;
+    case SIGSEGV:
+        message = "FATAL: udp-custom received SIGSEGV\n";
+        length = sizeof("FATAL: udp-custom received SIGSEGV\n") - 1u;
+        break;
+    case SIGPIPE:
+        message = "FATAL: udp-custom received SIGPIPE\n";
+        length = sizeof("FATAL: udp-custom received SIGPIPE\n") - 1u;
+        break;
+#ifdef SIGBUS
+    case SIGBUS:
+        message = "FATAL: udp-custom received SIGBUS\n";
+        length = sizeof("FATAL: udp-custom received SIGBUS\n") - 1u;
+        break;
+#endif
+    default:
+        message = "FATAL: udp-custom received a fatal signal\n";
+        length = sizeof("FATAL: udp-custom received a fatal signal\n") - 1u;
+        break;
+    }
+    if (message != NULL && length > 0)
+        (void)write(STDERR_FILENO, message, length);
+}
+
+static void install_fatal_signal_handlers(void)
+{
+    static const int fatal_signals[] = {
+        SIGILL, SIGABRT, SIGFPE, SIGSEGV, SIGPIPE,
+#ifdef SIGBUS
+        SIGBUS,
+#endif
+    };
+    struct sigaction action;
+    size_t i;
+
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = on_fatal_signal;
+    action.sa_flags = SA_RESETHAND;
+    sigemptyset(&action.sa_mask);
+    for (i = 0; i < sizeof(fatal_signals) / sizeof(fatal_signals[0]); i++) {
+        if (sigaction(fatal_signals[i], &action, NULL) != 0)
+            fprintf(stderr, "WARN: cannot install diagnostic handler for %s: %s\n",
+                    signal_name(fatal_signals[i]), strerror(errno));
+    }
+}
+
+static void log_requested_shutdown(void)
+{
+    if (stopped && stop_signal != 0)
+        fprintf(stderr, "INFO: UDP Custom shutdown requested by %s (%d)\n",
+                signal_name(stop_signal), (int)stop_signal);
 }
 
 static char *trim(char *value)
@@ -389,15 +482,20 @@ int main(int argc, char **argv)
     sigemptyset(&signal_action.sa_mask);
     (void)sigaction(SIGINT, &signal_action, NULL);
     (void)sigaction(SIGTERM, &signal_action, NULL);
+    install_fatal_signal_handlers();
 
     if (udpc_hysteria_connect(&client_config, &client, &result,
                               error, sizeof(error)) != 0) {
-        if (stopped) return 0;
+        if (stopped) {
+            log_requested_shutdown();
+            return 0;
+        }
         fprintf(stderr, "ERROR: UDP Custom connect: %s\n", error);
         return 1;
     }
     if (stopped) {
         udpc_hysteria_close(client);
+        log_requested_shutdown();
         return 0;
     }
 
@@ -416,9 +514,11 @@ int main(int argc, char **argv)
                           error, sizeof(error)) != 0) {
         fprintf(stderr, "ERROR: SOCKS5: %s\n", error);
         udpc_hysteria_close(client);
+        log_requested_shutdown();
         return 1;
     }
 
     udpc_hysteria_close(client);
+    log_requested_shutdown();
     return 0;
 }
