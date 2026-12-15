@@ -229,6 +229,12 @@ static void set_error(char *dst, size_t cap, const char *message)
         (void)snprintf(dst, cap, "%s", message ? message : "unknown error");
 }
 
+static int udpc_debug_log_enabled(void)
+{
+    const char *value = getenv("DEBUG_LOG");
+    return value != NULL && strcmp(value, "1") == 0;
+}
+
 static uint64_t monotonic_ns(void)
 {
     struct timespec ts;
@@ -1218,6 +1224,30 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
         return 1;
     }
     if (rv != 0) {
+        if (udpc_debug_log_enabled()) {
+            char source_ip[INET_ADDRSTRLEN] = "unknown";
+            (void)inet_ntop(AF_INET, &source.sin_addr,
+                            source_ip, sizeof(source_ip));
+            fprintf(stderr,
+                "[DEBUG_LOG][QUIC-RX] ngtcp2_conn_read_pkt failed "
+                "rv=%d error=%s phase=%s source=%s:%u "
+                "wrapped_len=%zd quic_len=%zu tcp_streams=%zu "
+                "active_tcp_streams=%zu udp_sessions=%zu "
+                "tcp_rx_buffered=%zu tcp_tx_queued=%zu "
+                "control_rx_len=%zu datagram_queue=%zu/%zu "
+                "callback_error=%s\\n",
+                rv, ngtcp2_strerror(rv),
+                rt->phase != NULL ? rt->phase : "unknown",
+                source_ip, (unsigned int)ntohs(source.sin_port),
+                nread, plain_len, rt->tcp_stream_count,
+                rt->tcp_active_stream_count, rt->udp_session_count,
+                rt->tcp_stream_buffered_bytes,
+                rt->tcp_stream_tx_queued_bytes,
+                rt->control_rx_len, rt->datagram_queue_count,
+                rt->datagram_queue_bytes,
+                rt->callback_error[0] != '\\0'
+                    ? rt->callback_error : "none");
+        }
         rt->rx_error_packets++;
         if (rv == NGTCP2_ERR_DRAINING || rv == NGTCP2_ERR_CLOSING) {
             const ngtcp2_ccerr *ccerr = ngtcp2_conn_get_ccerr(rt->conn);
