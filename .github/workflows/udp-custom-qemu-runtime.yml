@@ -331,45 +331,52 @@ jobs:
 
           def check_large_udp_fragments(assoc):
               label = assoc["label"]
-              # The negotiated 1200-byte QUIC DATAGRAM frame limit leaves
-              # 1133 bytes for the Hysteria UDP message after the conservative
-              # framing/packet-overhead reserve (3 + 64 bytes).
-              # 1100-byte DNS query => one Hysteria DATAGRAM (wire size 1121).
-              # 1200-byte DNS query => two Hysteria DATAGRAM fragments.
+              # 1100-byte DNS query must fit one Hysteria DATAGRAM.
+              # 1200-byte DNS query must be split into two Hysteria DATAGRAMs.
+              outcomes = []
               time.sleep(0.5)  # let prior QUIC ACKs drain before the probes
               for padding in (1056, 1156):
                   ident, query = build_dns_query("example.com", 1, padding)
                   if len(query) <= 1000 or len(query) > 1232:
                       raise RuntimeError(f"large DNS probe is outside the intended range: {len(query)} bytes")
-                  direct_dns_tcp_control("1.1.1.1", ident, query)
-                  direct_dns_control("1.1.1.1", ident, query)
                   expected_fragments = 1 if (21 + len(query)) <= 1133 else 2
+                  mode = "single-DATAGRAM" if expected_fragments == 1 else "two-fragment"
+
+                  # These controls are diagnostic only. Public runner egress may
+                  # block large UDP while allowing DNS-over-TCP; never let that
+                  # prevent the tunneled one-frame and fragmented probes running.
+                  tcp_ok = direct_dns_tcp_control("1.1.1.1", ident, query)
+                  direct_udp_ok = direct_dns_control("1.1.1.1", ident, query)
+                  print(
+                      f"CONTROL: query_bytes={len(query)} direct_udp={int(direct_udp_ok)} "
+                      f"direct_tcp={int(tcp_ok)} expected_fragments={expected_fragments}"
+                  )
+
                   success = False
                   errors = []
                   for dns in ("1.1.1.1", "8.8.8.8"):
                       try:
                           reply = exchange_dns(assoc, dns, ident, query, 10)
-                          mode = "single-DATAGRAM" if expected_fragments == 1 else "fragmentation/reassembly"
                           print(
-                              f"PASS: outbound UDP {mode} "
-                              f"query_bytes={len(query)} expected_fragments={expected_fragments} "
-                              f"padding={padding} resolver={dns} reply_bytes={len(reply)}"
+                              f"PASS: outbound UDP {mode} query_bytes={len(query)} "
+                              f"expected_fragments={expected_fragments} padding={padding} "
+                              f"resolver={dns} reply_bytes={len(reply)}"
                           )
                           success = True
                           break
                       except Exception as exc:
                           errors.append(f"{dns}: {exc}")
                   if not success:
-                      mode = "single-DATAGRAM" if expected_fragments == 1 else "fragmented"
-                      raise RuntimeError(
-                          f"{label}: outbound {mode} DNS query failed ({len(query)} bytes): "
-                          + "; ".join(errors)
+                      print(
+                          f"FAIL: outbound UDP {mode} query_bytes={len(query)} "
+                          f"expected_fragments={expected_fragments}: " + "; ".join(errors)
                       )
+                  outcomes.append((mode, len(query), success, "; ".join(errors)))
 
-              # DNSSEC root-zone DNSKEY answers are intentionally large. A response
-              # above 1000 bytes must be reassembled before SOCKS5 can return it.
+              # Run inbound reassembly even if outbound UDP probes failed. This
+              # keeps TX fragmentation and RX reassembly results independent.
               inbound_ok = False
-              errors = []
+              inbound_errors = []
               for name in (".", "com."):
                   ident, query = build_dns_query(name, 48)
                   for dns in ("1.1.1.1", "8.8.8.8"):
@@ -382,17 +389,26 @@ jobs:
                               )
                               inbound_ok = True
                               break
-                          errors.append(f"{dns} {name}: only {len(reply)} bytes")
+                          inbound_errors.append(f"{dns} {name}: only {len(reply)} bytes")
                       except Exception as exc:
-                          errors.append(f"{dns} {name}: {exc}")
+                          inbound_errors.append(f"{dns} {name}: {exc}")
                   if inbound_ok:
                       break
               if not inbound_ok:
-                  raise RuntimeError(
-                      f"{label}: no DNSSEC reply larger than 1000 bytes was reassembled: "
-                      + "; ".join(errors)
+                  print(
+                      "FAIL: inbound UDP fragmentation/reassembly did not return "
+                      "a DNSSEC response >1000 bytes: " + "; ".join(inbound_errors)
                   )
-              print("PASS: large UDP fragmentation tests completed")
+
+              failures = [
+                  f"{mode} ({size} bytes): {err or 'no reply'}"
+                  for mode, size, ok, err in outcomes if not ok
+              ]
+              if not inbound_ok:
+                  failures.append("inbound DNSSEC UDP reassembly: " + "; ".join(inbound_errors))
+              if failures:
+                  raise RuntimeError(f"{label}: large UDP checks failed: " + " | ".join(failures))
+              print("PASS: outbound single-DATAGRAM, outbound two-fragment, and inbound reassembly tests completed")
 
           associations = []
           try:
