@@ -25,6 +25,7 @@ struct app_config {
     unsigned int receive_window_mib;
     unsigned int connection_receive_window_mib;
     unsigned int udp_idle_timeout_sec;
+    unsigned int max_udp_datagram_wire_size;
     int disable_pmtud;
 };
 
@@ -319,6 +320,16 @@ static int load_config(const char *path, struct app_config *config,
                 goto done;
             }
             config->udp_idle_timeout_sec = (unsigned int)parsed;
+        } else if (strcmp(key, "max_udp_datagram_wire_size") == 0) {
+            uint64_t parsed;
+            if (parse_u64(value, &parsed) != 0 || parsed < 256 || parsed > 1200) {
+                if (error && error_cap)
+                    (void)snprintf(error, error_cap,
+                        "config line %lu: max_udp_datagram_wire_size must be 256-1200",
+                        line_number);
+                goto done;
+            }
+            config->max_udp_datagram_wire_size = (unsigned int)parsed;
         } else if (strcmp(key, "disable_pmtud") == 0) {
             if (strcmp(value, "true") == 0 || strcmp(value, "1") == 0)
                 config->disable_pmtud = 1;
@@ -482,6 +493,8 @@ int main(int argc, char **argv)
     client_config.connection_receive_window_mib =
         config.connection_receive_window_mib;
     client_config.udp_idle_timeout_sec = config.udp_idle_timeout_sec;
+    client_config.max_udp_datagram_wire_size =
+        config.max_udp_datagram_wire_size;
     client_config.disable_pmtud = config.disable_pmtud;
 
     memset(&signal_action, 0, sizeof(signal_action));
