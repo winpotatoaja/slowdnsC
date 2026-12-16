@@ -536,7 +536,7 @@ jobs:
           for soname in libngtcp2.so.16 libngtcp2_crypto_gnutls.so.8; do
             if [[ ! -s "$UDPC_ROOT/lib/$soname" ]]; then
               echo "::error::Missing UDP-Custom runtime SONAME: $UDPC_ROOT/lib/$soname"
-              find "$UDPC_ROOT/lib" -maxdepth 1 -name 'libngtcp2*' -printf '%f -> %l\\n' | sort
+              find "$UDPC_ROOT/lib" -maxdepth 1 -name 'libngtcp2*' -printf '%f -> %l\n' | sort
               exit 1
             fi
           done
@@ -573,7 +573,7 @@ jobs:
             library="$OUT/usr/lib/$soname"
             if [[ ! -s "$library" ]]; then
               echo "::error::Missing bundled QUIC runtime SONAME: $library"
-              find "$OUT/usr/lib" -maxdepth 1 -name 'libngtcp2*' -printf '%f -> %l\\n' | sort
+              find "$OUT/usr/lib" -maxdepth 1 -name 'libngtcp2*' -printf '%f -> %l\n' | sort
               exit 1
             fi
             resolved_library="$(readlink -f "$library" || true)"
