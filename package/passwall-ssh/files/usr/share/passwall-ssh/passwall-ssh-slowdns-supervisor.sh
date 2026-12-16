@@ -16,13 +16,14 @@ DNSTT_NOISE_TIMEOUT="60s"
 DNSTT_START_TIMEOUT=65
 
 TUN_DEV="tun0"
-TUN_IP="172.25.0.1/30"
 TUN_NET="172.25.0.0/30"
-TUN_GATEWAY="172.25.0.2"
 SOCKS_PORT="1080"
 SOCKS_ADDR="127.0.0.1:$SOCKS_PORT"
-TUN2SOCKS_BIN="/usr/bin/badvpn-tun2socks"
-TUN2SOCKS_PID="$RUN/tun2socks.pid"
+HEV_BIN="/usr/bin/hev-socks5-tunnel"
+HEV_CONF="$RUN/hev.yml"
+HEV_LOG="$RUN/hev.log"
+HEV_PID="$RUN/hev.pid"
+LEGACY_TUN_PID="$RUN/tun2socks.pid"
 TUN_CREATED="$RUN/tun.created"
 RP_FILTER_BACKUP="$RUN/rp_filter.all" # Legacy backup from older versions.
 SYSCTL_BACKUP="$RUN/kernel-sysctl.bak"
@@ -620,10 +621,17 @@ relax_rp_filter() {
 stop_routing() {
     stop_smartdns
 
-    if [ -f "$TUN2SOCKS_PID" ]; then
-        terminate_pid "$(cat "$TUN2SOCKS_PID" 2>/dev/null)"
-        rm -f "$TUN2SOCKS_PID"
+    if [ -f "$HEV_PID" ]; then
+        terminate_pid "$(cat "$HEV_PID" 2>/dev/null)"
+        rm -f "$HEV_PID"
     fi
+
+    # Remove a stale legacy tunnel process during upgrade; no legacy engine is started.
+    if [ -f "$LEGACY_TUN_PID" ]; then
+        terminate_pid "$(cat "$LEGACY_TUN_PID" 2>/dev/null)"
+        rm -f "$LEGACY_TUN_PID"
+    fi
+    rm -f "$HEV_CONF"
 
     # Remove only routes and policy rules that this supervisor recorded as created.
     if [ -f "$ROUTE_STATE" ]; then
@@ -675,7 +683,7 @@ add rule inet $NFT_TABLE output meta nfproto ipv6 oifname != "lo" drop
 add rule inet $NFT_TABLE dstnat iifname "$LAN_IF" meta nfproto ipv4 udp dport 53 redirect to :53
 add rule inet $NFT_TABLE dstnat iifname "$LAN_IF" meta nfproto ipv4 tcp dport 53 redirect to :53
 
-# Block LAN -> WAN UDP (WebRTC STUN, QUIC, external UDP DNS) since SSH/tun2socks is TCP-only.
+# Keep LAN UDP fail-closed: this SlowDNS profile uses OpenSSH -D, which only provides SOCKS5 TCP CONNECT.
 add rule inet $NFT_TABLE forward iifname "$LAN_IF" oifname != "$LAN_IF" meta nfproto ipv4 meta l4proto udp drop
 
 # Loopback, local tunnel, multicast, broadcast, and LAN stay direct.
@@ -743,9 +751,104 @@ EOF
     return 0
 }
 
+write_hev_config() {
+    _tmp_conf="$HEV_CONF.tmp.$$"
+
+    {
+        printf '%s\n' \
+            'tunnel:' \
+            "  name: $TUN_DEV" \
+            '  mtu: 1500' \
+            '  multi-queue: false' \
+            '  ipv4: 172.25.0.1' \
+            "  icmp: 'off'" \
+            'socks5:' \
+            '  address: 127.0.0.1' \
+            "  port: $SOCKS_PORT" \
+            "  udp: 'udp'" \
+            'misc:' \
+            '  log-file: stderr' \
+            '  log-level: warn' \
+            '  limit-nofile: 65535'
+    } > "$_tmp_conf" || {
+        rm -f "$_tmp_conf"
+        log_error "Failed to write HEV configuration."
+        return 1
+    }
+
+    chmod 600 "$_tmp_conf" || {
+        rm -f "$_tmp_conf"
+        log_error "Failed to secure HEV configuration."
+        return 1
+    }
+    mv -f "$_tmp_conf" "$HEV_CONF" || {
+        rm -f "$_tmp_conf"
+        log_error "Failed to install HEV configuration."
+        return 1
+    }
+    return 0
+}
+
+start_hev() {
+    _wait=0
+    _pid=""
+
+    if [ ! -x "$HEV_BIN" ]; then
+        log_error "HEV runtime $HEV_BIN was not found or is not executable."
+        return 1
+    fi
+
+    if ip link show "$TUN_DEV" >/dev/null 2>&1; then
+        log_error "Interface $TUN_DEV already exists; refusing to take over an unowned TUN."
+        return 1
+    fi
+
+    write_hev_config || return 1
+    : > "$HEV_LOG"
+
+    "$HEV_BIN" "$HEV_CONF" >> "$HEV_LOG" 2>&1 </dev/null &
+    _pid=$!
+    printf '%s\n' "$_pid" > "$HEV_PID" || {
+        terminate_pid "$_pid"
+        rm -f "$HEV_PID"
+        return 1
+    }
+
+    while [ "$_wait" -lt 10 ]; do
+        if ! kill -0 "$_pid" 2>/dev/null; then
+            wait "$_pid" 2>/dev/null
+            [ -s "$HEV_LOG" ] && tail -n 12 "$HEV_LOG" >> "$LOG"
+            log_error "HEV exited before bringing up $TUN_DEV."
+            rm -f "$HEV_PID"
+            return 1
+        fi
+
+        if ip link show "$TUN_DEV" 2>/dev/null | grep -q "UP"; then
+            : > "$TUN_CREATED" || {
+                log_error "Failed to record ownership of HEV interface $TUN_DEV."
+                terminate_pid "$_pid"
+                rm -f "$HEV_PID"
+                ip link del "$TUN_DEV" 2>/dev/null
+                return 1
+            }
+            return 0
+        fi
+
+        sleep 1
+        _wait=$((_wait + 1))
+    done
+
+    [ -s "$HEV_LOG" ] && tail -n 12 "$HEV_LOG" >> "$LOG"
+    log_error "HEV did not bring $TUN_DEV UP within 10 seconds."
+    terminate_pid "$_pid"
+    rm -f "$HEV_PID"
+    ip link del "$TUN_DEV" 2>/dev/null
+    return 1
+}
+
 start_routing() {
-    if [ ! -x "$TUN2SOCKS_BIN" ]; then
-        log_error "$TUN2SOCKS_BIN was not found or is not executable."
+    if [ ! -x "$HEV_BIN" ]; then
+        log_error "$HEV_BIN was not found or is not executable."
         return 1
     fi
     if ! command -v nft >/dev/null 2>&1 || ! command -v ip >/dev/null 2>&1; then
@@ -790,40 +893,18 @@ start_routing() {
         log_warning "Firewall flow offloading is enabled and may bypass nftables marking. Consider disabling flow offloading."
     fi
 
-    if ! ip tuntap add mode tun dev "$TUN_DEV"; then
-        log_error "Failed to create TUN interface $TUN_DEV."
-        return 1
-    fi
-    : > "$TUN_CREATED"
-
-    if ! ip addr add "$TUN_IP" dev "$TUN_DEV" || ! ip link set "$TUN_DEV" up; then
-        routing_fail "Failed to configure or bring up interface $TUN_DEV."
-        return 1
-    fi
-    : > "$ROUTE_STATE" || {
-        routing_fail "Failed to create routing ownership state."
+: > "$ROUTE_STATE" || {
+        log_error "Failed to create routing ownership state."
         return 1
     }
 
-    if ! relax_rp_filter; then
-        routing_fail "Failed to save or apply the required kernel routing sysctls."
+    if ! start_hev; then
+        routing_fail "Failed to start HEV SOCKS5 TUN frontend."
         return 1
     fi
 
-    "$TUN2SOCKS_BIN" \
-        --tundev "$TUN_DEV" \
-        --netif-ipaddr "$TUN_GATEWAY" \
-        --netif-netmask 255.255.255.252 \
-        --socks-server-addr "$SOCKS_ADDR" \
-        --udpgw-remote-server-addr 127.0.0.1:7100 \
-        --udpgw-max-connections 128 \
-        --udpgw-connection-buffer-size 8 \
-        >/dev/null 2>&1 &
-    _pid=$!
-    printf '%s\n' "$_pid" > "$TUN2SOCKS_PID"
-    sleep 1
-    if ! kill -0 "$_pid" 2>/dev/null; then
-        routing_fail "BadVPN tun2socks failed to start."
+    if ! relax_rp_filter; then
+        routing_fail "Failed to save or apply the required kernel routing sysctls."
         return 1
     fi
 
@@ -903,6 +984,10 @@ routing_watchdog() {
     fi
     if ! pid_alive "$SMARTDNS_PID"; then
         route_log "SmartDNS process stopped unexpectedly."
+        return 1
+    fi
+    if ! pid_alive "$HEV_PID"; then
+        route_log "HEV TUN frontend stopped unexpectedly."
         return 1
     fi
 
@@ -1316,7 +1401,7 @@ else
                         while [ "$STOPPING" = "0" ] &&
                               kill -0 "$SSH_PID" 2>/dev/null &&
                               kill -0 "$DNSTT_PID" 2>/dev/null &&
-                              pid_alive "$TUN2SOCKS_PID"
+                              pid_alive "$HEV_PID"
                         do
                             _tick=$((_tick + 1))
                             if [ "$_tick" -ge 30 ]; then
@@ -1326,7 +1411,7 @@ else
                             sleep 1
                         done
                         if [ "$STOPPING" = "0" ]; then
-                            pid_alive "$TUN2SOCKS_PID" || route_log "BadVPN tun2socks process stopped."
+                            pid_alive "$HEV_PID" || route_log "HEV TUN frontend process stopped."
                             log "SlowDNS disconnected. Reconnecting..."
                         fi
                     else
