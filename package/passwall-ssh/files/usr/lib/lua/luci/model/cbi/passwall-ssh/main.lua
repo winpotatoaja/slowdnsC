@@ -1244,8 +1244,8 @@ udp_allow_insecure = s:option(Flag, "udp_allow_insecure", translate("Allow Insec
 udp_allow_insecure.default = "0"
 udp_allow_insecure.rmempty = false
 
-debug_log = s:option(Flag, "debug_log", translate("UDP Custom Debug Log"),
-    translate("Enable verbose UDP Custom and ngtcp2 diagnostic logs. Keep disabled during normal use; Save & Apply restarts the service with this setting."))
+debug_log = s:option(Flag, "debug_log", translate("Debug Logging"),
+    translate("Show detailed UDP Custom diagnostic output in the LuCI Log tab. Keep disabled during normal use."))
 debug_log.default = "0"
 debug_log.rmempty = false
 

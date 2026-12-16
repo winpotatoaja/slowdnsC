@@ -153,14 +153,6 @@ wait_for_upstream() {
     return 1
 }
 
-read_debug_log_setting() {
-    _debug_log_setting=$(uci -q get "$UCI_PACKAGE.main.debug_log" 2>/dev/null || true)
-    case "$_debug_log_setting" in
-        1|true|TRUE|yes|YES|on|ON) DEBUG_LOG=1 ;;
-        *) DEBUG_LOG=0 ;;
-    esac
-}
-
 append_core_log_tail() {
     [ "$DEBUG_LOG" = "1" ] || return 0
     [ -s "$CORE_LOG" ] || return 0
@@ -342,6 +334,7 @@ write_runtime_config() {
     PASSWORD=$(uci_value password)
     SEND_BPS=$(uci_value send_bps)
     RECV_BPS=$(uci_value recv_bps)
+    DEBUG_LOG=$(uci -q get "$UCI_PACKAGE.main.debug_log" 2>/dev/null || true)
     RECEIVE_WINDOW_MIB=$(uci_value receive_window_mib)
     CONNECTION_RECEIVE_WINDOW_MIB=$(uci_value connection_receive_window_mib)
     UDP_IDLE_TIMEOUT_SEC=$(uci_value udp_idle_timeout_sec)
@@ -351,6 +344,7 @@ write_runtime_config() {
     [ -n "$ALLOW_INSECURE" ] || ALLOW_INSECURE="0"
     [ -n "$SEND_BPS" ] || SEND_BPS="2500000"
     [ -n "$RECV_BPS" ] || RECV_BPS="1875000"
+    [ -n "$DEBUG_LOG" ] || DEBUG_LOG="0"
     [ -n "$RECEIVE_WINDOW_MIB" ] || RECEIVE_WINDOW_MIB="16"
     [ -n "$CONNECTION_RECEIVE_WINDOW_MIB" ] || CONNECTION_RECEIVE_WINDOW_MIB="40"
     [ -n "$UDP_IDLE_TIMEOUT_SEC" ] || UDP_IDLE_TIMEOUT_SEC="30"
@@ -425,6 +419,15 @@ write_runtime_config() {
         log_error "UDP idle timeout must be between 30 and 300 seconds."
         return 1
     }
+
+    case "$DEBUG_LOG" in
+        1|true|TRUE|yes|YES) DEBUG_LOG="1" ;;
+        0|false|FALSE|no|NO|"") DEBUG_LOG="0" ;;
+        *)
+            log_error "Debug Logging must be enabled or disabled."
+            return 1
+            ;;
+    esac
 
     case "$DISABLE_PMTUD" in
         1|true|TRUE|yes|YES) DISABLE_PMTUD="true" ;;
