@@ -33,9 +33,9 @@ RECV_BPS=""
 # QUIC receive flow-control windows: per-stream and connection-wide.
 RECEIVE_WINDOW_MIB=""
 CONNECTION_RECEIVE_WINDOW_MIB=""
-# Single diagnostic switch for UDP Custom and the bundled ngtcp2 runtime.
-# Set to 1 temporarily when collecting a diagnostic log; set back to 0 afterward.
-DEBUG_LOG=1
+# Diagnostic logging follows the Main > UDP Custom > Debug Log checkbox.
+# Default to OFF when the option is absent (existing configurations).
+DEBUG_LOG=0
 
 mkdir -p "$RUN_DIR" /tmp/etc
 umask 077
@@ -151,6 +151,14 @@ wait_for_upstream() {
     done
     log_error "Timed out waiting for Upstream interface."
     return 1
+}
+
+read_debug_log_setting() {
+    _debug_log_setting=$(uci -q get "$UCI_PACKAGE.main.debug_log" 2>/dev/null || true)
+    case "$_debug_log_setting" in
+        1|true|TRUE|yes|YES|on|ON) DEBUG_LOG=1 ;;
+        *) DEBUG_LOG=0 ;;
+    esac
 }
 
 append_core_log_tail() {
@@ -329,6 +337,7 @@ write_runtime_config() {
     SNI=$(uci_value uc_sni)
     [ -n "$SNI" ] || SNI=$(uci_value sni)
     ALLOW_INSECURE=$(uci -q get "$UCI_PACKAGE.main.udp_allow_insecure" 2>/dev/null || true)
+    read_debug_log_setting
     USERNAME=$(uci_value username)
     PASSWORD=$(uci_value password)
     SEND_BPS=$(uci_value send_bps)
@@ -449,6 +458,12 @@ write_runtime_config() {
 
 start_core_and_routing() {
     write_runtime_config || return 1
+
+    if [ "$DEBUG_LOG" = "1" ]; then
+        log "Diagnostic logging enabled by Main > UDP Custom > Debug Log."
+    else
+        log "Diagnostic logging disabled."
+    fi
 
     if [ "$ALLOW_INSECURE" = "true" ]; then
         log "TLS/QUIC certificate verification: DISABLED (UDP Custom Allow Insecure=on)."

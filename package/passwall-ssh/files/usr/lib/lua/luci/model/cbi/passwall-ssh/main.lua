@@ -14,7 +14,8 @@ if not m.uci:get("passwall-ssh", "main") then
         enabled = "0",
         hostkey_pin = "1",
         allow_insecure = "0",
-		udp_allow_insecure = "0",
+        udp_allow_insecure = "0",
+        debug_log = "0",
         dns_proto = "UDP",
         dns_ip = "1.1.1.1",
     })
@@ -322,6 +323,7 @@ header_ui.cfgvalue = function()
 	.hide-main-fields #cbi-passwall-ssh-main-hostkey_pin,
 	.hide-main-fields #cbi-passwall-ssh-main-allow_insecure,
 	.hide-main-fields #cbi-passwall-ssh-main-udp_allow_insecure,
+    .hide-main-fields #cbi-passwall-ssh-main-debug_log,
 
 	.hide-dns-fields #cbi-passwall-ssh-main-dns_proto,
 	.hide-dns-fields #cbi-passwall-ssh-main-dns_ip,
@@ -331,6 +333,7 @@ header_ui.cfgvalue = function()
 	html.pw-mode-not-ssh #cbi-passwall-ssh-main-allow_insecure,
 	html.pw-mode-not-ssh #tab_dns { display: none !important; }
 	html.pw-mode-not-udpcustom #cbi-passwall-ssh-main-udp_allow_insecure,
+    html.pw-mode-not-udpcustom #cbi-passwall-ssh-main-debug_log { display: none !important; }
 
     .cbi-button-reset { display: none !important; }
     .pw-tunnel-filter {
@@ -1240,6 +1243,11 @@ udp_allow_insecure = s:option(Flag, "udp_allow_insecure", translate("Allow Insec
     translate("Skip TLS/QUIC certificate verification for UDP Custom (enable only for self-signed or mismatched certificates)."))
 udp_allow_insecure.default = "0"
 udp_allow_insecure.rmempty = false
+
+debug_log = s:option(Flag, "debug_log", translate("UDP Custom Debug Log"),
+    translate("Enable verbose UDP Custom and ngtcp2 diagnostic logs. Keep disabled during normal use; Save & Apply restarts the service with this setting."))
+debug_log.default = "0"
+debug_log.rmempty = false
 
 dns_proto = s:option(ListValue, "dns_proto", translate("DNS Protocol"))
 dns_proto:value("UDP", "UDP")
