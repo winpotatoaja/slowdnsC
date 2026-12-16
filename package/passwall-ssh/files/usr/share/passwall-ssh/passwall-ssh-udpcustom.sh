@@ -17,6 +17,7 @@ SMARTDNS_PID="/var/run/passwall-ssh-smartdns.pid"
 STATUS_FILE="/tmp/etc/passwall-ssh.state"
 LOG_FILE="/tmp/etc/passwall-ssh.log"
 NEED_RESTART_FILE="/tmp/etc/passwall-ssh.need_restart"
+SUPERVISOR_PID_FILE="/var/run/passwall-ssh-udpcustom-supervisor.pid"
 SOCKS_ADDR="127.0.0.1:1080"
 START_TIMEOUT=30
 RETRY_LIMIT=30
@@ -37,6 +38,7 @@ CONNECTION_RECEIVE_WINDOW_MIB=""
 # Default to OFF when the option is absent (existing configurations).
 DEBUG_LOG=0
 _CORE_LOG_LINES=0
+AUTH_FATAL=0
 
 mkdir -p "$RUN_DIR" /tmp/etc
 umask 077
@@ -301,8 +303,9 @@ pin_server_hosts() {
 diagnose_core_failure() {
     [ -s "$CORE_LOG" ] || return 0
 
-    if grep -Eiq 'reason=auth error|auth error' "$CORE_LOG" 2>/dev/null; then
-        log_hint "The remote server rejected Hysteria authentication. Check whether the account is expired or disabled, and verify the UDP Custom Username and Password."
+    if grep -Eiq 'reason=auth error|auth error|authentication failed|auth failed|unauthorized|invalid username|wrong password|invalid password' "$CORE_LOG" 2>/dev/null; then
+        AUTH_FATAL=1
+        log_hint "The remote server rejected Hysteria authentication. The account may be expired/disabled, or the Username/Password may be incorrect. Automatic reconnect will be stopped."
         return 0
     fi
 
@@ -312,11 +315,6 @@ diagnose_core_failure() {
         else
             log_hint "TLS/QUIC handshake failed although UDP Custom Allow Insecure is ON. Verify the Server, Port, SNI, and server TLS/QUIC configuration."
         fi
-        return 0
-    fi
-
-    if grep -Eiq 'authentication failed|auth failed|unauthorized|invalid username|wrong password|invalid password' "$CORE_LOG" 2>/dev/null; then
-        log_hint "Server authentication failed. Please verify the Username and Password in your UDP Custom profile."
         return 0
     fi
 
@@ -593,8 +591,6 @@ start_core_and_routing() {
         return 1
     fi
 
-    log_success "TUN routing established."
-    log_success "Service Started"
     return 0
 }
 
@@ -637,6 +633,7 @@ supervise_loop() {
         fi
 
         _init_if=$(get_upstream_if)
+        AUTH_FATAL=0
 
         if start_core_and_routing; then
             _retries=0
@@ -699,6 +696,14 @@ supervise_loop() {
                 write_status "ERROR"
                 exit 1
             fi
+        fi
+
+        if [ "$AUTH_FATAL" = "1" ]; then
+            log_error "Authentication failure is permanent for this profile. Stopping UDP Custom without retry."
+            stop_all
+            write_status "ERROR"
+            rm -f "$SUPERVISOR_PID_FILE"
+            return 0
         fi
 
         if [ "$STOPPING" = "0" ]; then
