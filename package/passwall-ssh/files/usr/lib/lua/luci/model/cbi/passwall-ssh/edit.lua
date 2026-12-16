@@ -408,11 +408,11 @@ header.cfgvalue = function()
 
             var placeholders = {
                 alias: 'My Server',
-                host: 'sg.example.com or 104.2.3.4',
+                host: 'hostname, IPv4, or IPv6 address',
                 host_port: '443',
                 username: userPh,
                 password: passPh,
-                proxy: 'bug.example.com or 104.16.0.1',
+                proxy: 'hostname, IPv4, or IPv6 address',
                 proxy_port: '80',
                 sni: 'bug.example.com',
                 udpgw_port: '7300',
