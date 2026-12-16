@@ -629,7 +629,8 @@ only_for_type(host_port, "ssh")
 -- ==========================================
 -- 2. SLOWDNS FIELDS
 -- ==========================================
-sd_dns_resolver = s:option(Value, "dns_resolver", "DNS Resolver :")
+sd_dns_resolver = s:option(Value, "dns_resolver", "DNS Resolver :",
+    "SlowDNS currently uses an IPv4-only DNS transport. IPv6 tunnel routing is supported by SSH HTTP/TLS and UDP Custom modes.")
 sd_dns_resolver.default = "1.1.1.1"
 sd_dns_resolver:depends("type", "slowdns")
 only_for_type(sd_dns_resolver, "slowdns")
