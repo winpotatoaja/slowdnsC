@@ -36,12 +36,18 @@ CONNECTION_RECEIVE_WINDOW_MIB=""
 # Diagnostic logging follows the Main > UDP Custom > Debug Log checkbox.
 # Default to OFF when the option is absent (existing configurations).
 DEBUG_LOG=0
+_CORE_LOG_LINES=0
 
 mkdir -p "$RUN_DIR" /tmp/etc
 umask 077
 
 log() {
     printf '<span color="#3C86AB">[%s] UDP Custom: %s</span>\n' \
+        "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE"
+}
+
+log_success() {
+    printf '<font color="#00FF00">[%s] UDP Custom: %s</font>\n' \
         "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE"
 }
 
@@ -153,12 +159,52 @@ wait_for_upstream() {
     return 1
 }
 
+read_core_stage_events() {
+    [ -s "$CORE_LOG" ] || return 0
+
+    _line_count=$(wc -l < "$CORE_LOG" 2>/dev/null | tr -d '[:space:]' || true)
+    case "$_line_count" in
+        ""|*[!0-9]*) return 0 ;;
+    esac
+    if [ "$_line_count" -lt "$_CORE_LOG_LINES" ]; then
+        _CORE_LOG_LINES=0
+    fi
+    [ "$_line_count" -gt "$_CORE_LOG_LINES" ] || return 0
+
+    _first_line=$((_CORE_LOG_LINES + 1))
+    _CORE_LOG_LINES=$_line_count
+    sed -n "${_first_line},${_line_count}p" "$CORE_LOG" |
+        while IFS= read -r _core_line || [ -n "$_core_line" ]; do
+            case "$_core_line" in
+                "UDPC_STAGE|INFO|"*)
+                    _stage_message=${_core_line#UDPC_STAGE|INFO|}
+                    log "$_stage_message"
+                    ;;
+                "UDPC_STAGE|SUCCESS|"*)
+                    _stage_message=${_core_line#UDPC_STAGE|SUCCESS|}
+                    log_success "$_stage_message"
+                    ;;
+                "UDPC_STAGE|WARNING|"*)
+                    _stage_message=${_core_line#UDPC_STAGE|WARNING|}
+                    log_hint "$_stage_message"
+                    ;;
+                "UDPC_STAGE|ERROR|"*)
+                    _stage_message=${_core_line#UDPC_STAGE|ERROR|}
+                    log_error "$_stage_message"
+                    ;;
+            esac
+        done
+}
+
 append_core_log_tail() {
     [ "$DEBUG_LOG" = "1" ] || return 0
     [ -s "$CORE_LOG" ] || return 0
     log "DEBUG_LOG core log tail (last 20 lines):"
     tail -n 20 "$CORE_LOG" |
         while IFS= read -r _core_line || [ -n "$_core_line" ]; do
+            case "$_core_line" in
+                UDPC_STAGE\|*) continue ;;
+            esac
             _safe_line=$(printf '%s' "$_core_line" |
                 sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')
             printf '[DEBUG_LOG] %s\n' "$_safe_line" >> "$LOG_FILE"
@@ -254,6 +300,11 @@ pin_server_hosts() {
 
 diagnose_core_failure() {
     [ -s "$CORE_LOG" ] || return 0
+
+    if grep -Eiq 'reason=auth error|auth error' "$CORE_LOG" 2>/dev/null; then
+        log_hint "The remote server rejected Hysteria authentication. Check whether the account is expired or disabled, and verify the UDP Custom Username and Password."
+        return 0
+    fi
 
     if grep -Eiq 'ERR_CRYPTO|certificate|x509|verify failed|unknown ca|self[- ]signed|handshake_failure|bad_certificate|tls:' "$CORE_LOG" 2>/dev/null; then
         if [ "$ALLOW_INSECURE" != "true" ]; then
@@ -490,6 +541,7 @@ start_core_and_routing() {
     pin_server_hosts || return 1
 
     : > "$CORE_LOG"
+    _CORE_LOG_LINES=0
     log "Starting UDP Custom core ($SERVER:$PORTS)..."
     DEBUG_LOG="$DEBUG_LOG" "$UDP_BIN" -c "$CONFIG_FILE" >> "$CORE_LOG" 2>&1 </dev/null &
     _pid=$!
@@ -499,7 +551,9 @@ start_core_and_routing() {
     _wait=0
     _socks_ready=0
     while [ "$STOPPING" = "0" ] && [ "$_wait" -lt "$START_TIMEOUT" ]; do
+        read_core_stage_events
         if ! pid_running "$_pid"; then
+            read_core_stage_events
             log_error "Core exited during startup."
             log_core_exit_status "$_pid"
             append_core_log_tail
@@ -521,13 +575,16 @@ start_core_and_routing() {
     fi
 
     if [ "$_socks_ready" != "1" ]; then
+        read_core_stage_events
         log_error "Timed out waiting for local SOCKS5 listener $SOCKS_ADDR."
         diagnose_core_failure
         stop_core
         return 1
     fi
 
-    log "SOCKS5 is listening on $SOCKS_ADDR. Enabling TUN routing..."
+    read_core_stage_events
+    log_success "SOCKS5 is listening on $SOCKS_ADDR."
+    log "Preparing VPN routes..."
     rm -f "$NEED_RESTART_FILE"
     if ! sh "$ROUTING_SCRIPT" start; then
         log_error "TUN routing failed to start."
@@ -536,6 +593,8 @@ start_core_and_routing() {
         return 1
     fi
 
+    log_success "TUN routing established."
+    log_success "Service Started"
     return 0
 }
 
@@ -585,6 +644,7 @@ supervise_loop() {
             while [ "$STOPPING" = "0" ]; do
                 sleep 2
                 _tick=$((_tick + 1))
+                read_core_stage_events
 
                 _cur_if=$(get_upstream_if)
                 if [ -z "$_cur_if" ] || [ "$_cur_if" != "$_init_if" ]; then
@@ -594,6 +654,7 @@ supervise_loop() {
 
                 _core_pid=$(cat "$PID_FILE" 2>/dev/null || true)
                 if ! pid_running "$_core_pid"; then
+                    read_core_stage_events
                     log_error "udp-custom process stopped unexpectedly!"
                     log_core_exit_status "$_core_pid"
                     append_core_log_tail
