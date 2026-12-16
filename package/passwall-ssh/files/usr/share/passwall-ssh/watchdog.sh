@@ -17,9 +17,17 @@ write_state() {
     mv "$STATE_FILE.tmp" "$STATE_FILE"
 }
 
+get_upstream_route4() {
+    ip -4 route show default 2>/dev/null | awk '$0 !~ /dev tun0/ { print; exit }'
+}
+
+get_upstream_route6() {
+    ip -6 route show default 2>/dev/null | awk '$0 !~ /dev tun0/ { print; exit }'
+}
+
 get_upstream_default() {
-    _route=$(ip -4 route show default 2>/dev/null | awk '$0 !~ /dev tun0/ { print; exit }')
-    [ -n "$_route" ] || _route=$(ip -6 route show default 2>/dev/null | awk '$0 !~ /dev tun0/ { print; exit }')
+    _route=$(get_upstream_route4)
+    [ -n "$_route" ] || _route=$(get_upstream_route6)
     printf '%s\n' "$_route"
 }
 
@@ -184,7 +192,8 @@ wait_port() {
 log "Checking upstream IPv4/IPv6 route..."
 write_state "STARTING"
 wait_for_upstream || trigger_restart "Upstream/Gateway not ready at startup!"
-INITIAL_UPSTREAM_IF="$(get_upstream_if)"
+INITIAL_UPSTREAM_ROUTE4="$(get_upstream_route4)"
+INITIAL_UPSTREAM_ROUTE6="$(get_upstream_route6)"
 
 if [ ! -x "$CORE_BIN" ]; then
     trigger_restart "passwall-ssh-core binary was not found."
@@ -217,14 +226,17 @@ while true; do
 
     handle_startup_events
 
-    CURRENT_UPSTREAM_IF="$(get_upstream_if)"
-    CURRENT_GW_IP="$(get_gateway_ip)"
+    CURRENT_UPSTREAM_ROUTE4="$(get_upstream_route4)"
+    CURRENT_UPSTREAM_ROUTE6="$(get_upstream_route6)"
 
-    if [ -z "$CURRENT_UPSTREAM_IF" ] || [ -z "$CURRENT_GW_IP" ]; then
-        trigger_restart "Upstream Interface/Gateway Disconnected!"
+    if [ -z "$CURRENT_UPSTREAM_ROUTE4" ] && [ -z "$CURRENT_UPSTREAM_ROUTE6" ]; then
+        trigger_restart "Upstream IPv4/IPv6 default route disconnected!"
     fi
-    if [ "$CURRENT_UPSTREAM_IF" != "$INITIAL_UPSTREAM_IF" ]; then
-        trigger_restart "Upstream Interface Changed ($INITIAL_UPSTREAM_IF -> $CURRENT_UPSTREAM_IF)!"
+    if [ "$CURRENT_UPSTREAM_ROUTE4" != "$INITIAL_UPSTREAM_ROUTE4" ]; then
+        trigger_restart "Upstream IPv4 route changed ($INITIAL_UPSTREAM_ROUTE4 -> $CURRENT_UPSTREAM_ROUTE4)!"
+    fi
+    if [ "$CURRENT_UPSTREAM_ROUTE6" != "$INITIAL_UPSTREAM_ROUTE6" ]; then
+        trigger_restart "Upstream IPv6 route changed ($INITIAL_UPSTREAM_ROUTE6 -> $CURRENT_UPSTREAM_ROUTE6)!"
     fi
 
     if [ -f "$CORE_PID_FILE" ]; then
