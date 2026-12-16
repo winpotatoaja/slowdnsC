@@ -17,12 +17,24 @@ write_state() {
     mv "$STATE_FILE.tmp" "$STATE_FILE"
 }
 
+get_upstream_default() {
+    _route=$(ip -4 route show default 2>/dev/null | awk 'NR == 1 { print; exit }')
+    [ -n "$_route" ] || _route=$(ip -6 route show default 2>/dev/null | awk 'NR == 1 { print; exit }')
+    printf '%s\n' "$_route"
+}
+
 get_upstream_if() {
-    ip route | awk '/default/ {print $5; exit}'
+    get_upstream_default | awk '{
+        for (i = 1; i <= NF; i++) if ($i == "dev") { print $(i + 1); exit }
+    }'
 }
 
 get_gateway_ip() {
-    ip route | awk '/default/ {print $3; exit}'
+    _gw=$(get_upstream_default | awk '{
+        for (i = 1; i <= NF; i++) if ($i == "via") { print $(i + 1); exit }
+    }')
+    [ -n "$_gw" ] || _gw="on-link"
+    printf '%s\n' "$_gw"
 }
 
 pid_is_running() {
@@ -141,19 +153,8 @@ handle_startup_events() {
     fi
 }
 
-check_ipv6() {
-    local UPSTREAM_IF=$(get_upstream_if)
-    [ -z "$UPSTREAM_IF" ] && return
-
-    HAS_IPV6_IP=$(ip -6 addr show dev "$UPSTREAM_IF" scope global 2>/dev/null | grep -oE 'inet6 [23][0-9a-f:]+')
-    HAS_IPV6_ROUTE=$(ip -6 route show default dev "$UPSTREAM_IF" 2>/dev/null)
-
-    if [ -n "$HAS_IPV6_IP" ] || [ -n "$HAS_IPV6_ROUTE" ]; then
-        echo "<font color=\"#FFA500\">[$(date '+%Y-%m-%d %H:%M:%S')] [FATAL] Public IPv6 detected on ($UPSTREAM_IF)!</font>" >> "$LOG"
-        echo "<font color=\"#FFA500\">[$(date '+%Y-%m-%d %H:%M:%S')] Service stopped. Please Disable IPv6!</font>" >> "$LOG"
-        trigger_stop
-    fi
-}
+# IPv6 is a supported client-side address family. Do not stop the service
+# merely because the WAN has a global IPv6 address or default route.
 
 wait_port() {
     local PORT="$1"
@@ -180,12 +181,10 @@ wait_port() {
     done
 }
 
-log "Checking Upstream interface & Gateway..."
+log "Checking upstream IPv4/IPv6 route..."
 write_state "STARTING"
 wait_for_upstream || trigger_restart "Upstream/Gateway not ready at startup!"
 INITIAL_UPSTREAM_IF="$(get_upstream_if)"
-
-check_ipv6
 
 if [ ! -x "$CORE_BIN" ]; then
     trigger_restart "passwall-ssh-core binary was not found."
