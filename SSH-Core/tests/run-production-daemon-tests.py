@@ -63,23 +63,6 @@ def wait_for_log_count(path, needle, count, process, timeout=12.0):
     )
 
 
-def wait_for_log_count(path, needle, count, process, timeout=12.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if file_text(path).count(needle) >= count:
-            return
-        if process.poll() is not None:
-            raise RuntimeError(
-                "process exited before log marker count " + repr(needle) +
-                " x" + str(count) + "\\n" + file_text(path)
-            )
-        time.sleep(0.05)
-    raise RuntimeError(
-        "timed out waiting for " + repr(needle) + " x" + str(count) +
-        "\\n" + file_text(path)
-    )
-
-
 def wait_for_port(port, process, log_path, timeout=15.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -293,24 +276,27 @@ def phase_dns_reserve(server_bin, daemon_bin, hostkey, work_dir):
                 repr(same_target) + "\n" + file_text(server_log)
             )
 
-        # The ninth same-target request is locally queued by the per-target
-        # admission cap. Holding the first eight OPEN confirmations for longer
-        # than SSH_OPEN_SOFT_TO_MS must not expire this ninth local waiter:
-        # it has not entered libssh2 and has no remote OPEN deadline yet.
+        # The ninth same-target request remains in the local admission FIFO.
+        # SSH_OPEN_SOFT_TO_MS is 15 seconds: it must receive SOCKS REP=4 after
+        # the queue deadline, without consuming a libssh2 OPEN token.
         time.sleep(16.0)
         queued_socket = pending_sockets[8]
-        queued_socket.settimeout(0.2)
+        queued_socket.settimeout(2.0)
         try:
-            early_reply = queued_socket.recv(10)
-        except socket.timeout:
-            early_reply = None
-        if early_reply is not None:
+            queue_timeout_reply = read_exact(queued_socket, 10)
+        except Exception as exc:
             raise RuntimeError(
-                "per-target FIFO waiter expired before libssh2 admission; "
-                "unexpected SOCKS reply/close=" + repr(early_reply) +
+                "per-target FIFO waiter did not receive the expected queue-timeout reply: "
+                + str(exc) + "\\n--- SSH-Core daemon log ---\\n" +
+                file_text(daemon_log)
+            ) from exc
+        if queue_timeout_reply[0:2] != b"\x05\x04":
+            raise RuntimeError(
+                "per-target FIFO waiter returned an unexpected SOCKS status: "
+                + repr(queue_timeout_reply) +
                 "\\n--- SSH-Core daemon log ---\\n" + file_text(daemon_log)
             )
-        queued_socket.settimeout(18.0)
+        queued_socket.close()
 
         # Four other unique non-DNS destinations fill the remaining four
         # non-DNS slots (global ceiling 12); four more slots stay reserved for DNS.

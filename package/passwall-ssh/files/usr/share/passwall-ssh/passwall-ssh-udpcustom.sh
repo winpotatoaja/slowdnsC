@@ -33,7 +33,9 @@ RECV_BPS=""
 # QUIC receive flow-control windows: per-stream and connection-wide.
 RECEIVE_WINDOW_MIB=""
 CONNECTION_RECEIVE_WINDOW_MIB=""
-DEBUG_LOG="0"
+# Diagnostic logging follows the Main > UDP Custom > Debug Log checkbox.
+# Default to OFF when the option is absent (existing configurations).
+DEBUG_LOG=0
 
 mkdir -p "$RUN_DIR" /tmp/etc
 umask 077
@@ -151,6 +153,55 @@ wait_for_upstream() {
     return 1
 }
 
+append_core_log_tail() {
+    [ "$DEBUG_LOG" = "1" ] || return 0
+    [ -s "$CORE_LOG" ] || return 0
+    log "DEBUG_LOG core log tail (last 20 lines):"
+    tail -n 20 "$CORE_LOG" |
+        while IFS= read -r _core_line || [ -n "$_core_line" ]; do
+            _safe_line=$(printf '%s' "$_core_line" |
+                sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')
+            printf '[DEBUG_LOG] %s\n' "$_safe_line" >> "$LOG_FILE"
+        done || true
+}
+
+log_core_exit_status() {
+    _wait_pid="$1"
+    case "$_wait_pid" in
+        ""|*[!0-9]*)
+            log_error "Cannot collect udp-custom exit status: invalid PID."
+            return 0
+            ;;
+    esac
+
+    if wait "$_wait_pid" 2>/dev/null; then
+        _wait_status=0
+    else
+        _wait_status=$?
+    fi
+
+    if [ "$_wait_status" -ge 129 ] && [ "$_wait_status" -le 192 ]; then
+        _wait_signal=$((_wait_status - 128))
+        case "$_wait_signal" in
+            1) _wait_signal_name="SIGHUP" ;;
+            2) _wait_signal_name="SIGINT" ;;
+            3) _wait_signal_name="SIGQUIT" ;;
+            4) _wait_signal_name="SIGILL" ;;
+            6) _wait_signal_name="SIGABRT" ;;
+            7) _wait_signal_name="SIGBUS" ;;
+            8) _wait_signal_name="SIGFPE" ;;
+            9) _wait_signal_name="SIGKILL" ;;
+            11) _wait_signal_name="SIGSEGV" ;;
+            13) _wait_signal_name="SIGPIPE" ;;
+            15) _wait_signal_name="SIGTERM" ;;
+            *) _wait_signal_name="unknown signal" ;;
+        esac
+        log_error "udp-custom wait_status=$_wait_status (likely terminated by $_wait_signal_name / signal $_wait_signal)."
+    else
+        log_error "udp-custom exited with wait_status=$_wait_status."
+    fi
+}
+
 resolve_ipv4_list() {
     _host="$1"
     if ipv4_ok "$_host"; then
@@ -199,16 +250,6 @@ pin_server_hosts() {
     cat "$_tmp" > /etc/hosts
     rm -f "$_tmp"
     return 0
-}
-
-append_core_log_tail() {
-    [ -s "$CORE_LOG" ] || return 0
-    log "Core log (last 10 lines):"
-    tail -n 10 "$CORE_LOG" | while IFS= read -r _line || [ -n "$_line" ]; do
-        [ -n "$_line" ] || continue
-        _safe=$(printf '%s' "$_line" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')
-        printf '%s\n' "$_safe" >> "$LOG_FILE"
-    done || true
 }
 
 diagnose_core_failure() {
@@ -378,20 +419,20 @@ write_runtime_config() {
         return 1
     }
 
-    case "$DISABLE_PMTUD" in
-        1|true|TRUE|yes|YES) DISABLE_PMTUD="true" ;;
-        0|false|FALSE|no|NO|"") DISABLE_PMTUD="false" ;;
-        *)
-            log_error "Disable PMTU Discovery must be enabled or disabled."
-            return 1
-            ;;
-    esac
-
     case "$DEBUG_LOG" in
         1|true|TRUE|yes|YES) DEBUG_LOG="1" ;;
         0|false|FALSE|no|NO|"") DEBUG_LOG="0" ;;
         *)
             log_error "Debug Logging must be enabled or disabled."
+            return 1
+            ;;
+    esac
+
+    case "$DISABLE_PMTUD" in
+        1|true|TRUE|yes|YES) DISABLE_PMTUD="true" ;;
+        0|false|FALSE|no|NO|"") DISABLE_PMTUD="false" ;;
+        *)
+            log_error "Disable PMTU Discovery must be enabled or disabled."
             return 1
             ;;
     esac
@@ -414,10 +455,17 @@ write_runtime_config() {
 
     chmod 600 "$CONFIG_FILE.tmp"
     mv "$CONFIG_FILE.tmp" "$CONFIG_FILE"
+
 }
 
 start_core_and_routing() {
     write_runtime_config || return 1
+
+    if [ "$DEBUG_LOG" = "1" ]; then
+        log "Diagnostic logging enabled by Main > UDP Custom > Debug Log."
+    else
+        log "Diagnostic logging disabled."
+    fi
 
     if [ "$ALLOW_INSECURE" = "true" ]; then
         log "TLS/QUIC certificate verification: DISABLED (UDP Custom Allow Insecure=on)."
@@ -443,12 +491,7 @@ start_core_and_routing() {
 
     : > "$CORE_LOG"
     log "Starting UDP Custom core ($SERVER:$PORTS)..."
-    if [ "$DEBUG_LOG" = "1" ]; then
-        UDPC_DEBUG=1 "$UDP_BIN" -c "$CONFIG_FILE" >> "$CORE_LOG" 2>&1 </dev/null &
-    else
-        unset UDPC_DEBUG
-        "$UDP_BIN" -c "$CONFIG_FILE" >> "$CORE_LOG" 2>&1 </dev/null &
-    fi
+    DEBUG_LOG="$DEBUG_LOG" "$UDP_BIN" -c "$CONFIG_FILE" >> "$CORE_LOG" 2>&1 </dev/null &
     _pid=$!
     printf '%s\n' "$_pid" > "$PID_FILE"
     chmod 600 "$PID_FILE"
@@ -458,6 +501,7 @@ start_core_and_routing() {
     while [ "$STOPPING" = "0" ] && [ "$_wait" -lt "$START_TIMEOUT" ]; do
         if ! pid_running "$_pid"; then
             log_error "Core exited during startup."
+            log_core_exit_status "$_pid"
             append_core_log_tail
             diagnose_core_failure
             rm -f "$PID_FILE"
@@ -478,7 +522,6 @@ start_core_and_routing() {
 
     if [ "$_socks_ready" != "1" ]; then
         log_error "Timed out waiting for local SOCKS5 listener $SOCKS_ADDR."
-        append_core_log_tail
         diagnose_core_failure
         stop_core
         return 1
@@ -552,6 +595,7 @@ supervise_loop() {
                 _core_pid=$(cat "$PID_FILE" 2>/dev/null || true)
                 if ! pid_running "$_core_pid"; then
                     log_error "udp-custom process stopped unexpectedly!"
+                    log_core_exit_status "$_core_pid"
                     append_core_log_tail
                     diagnose_core_failure
                     break

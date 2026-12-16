@@ -56,10 +56,14 @@ struct udpc_tcp_response {
     size_t message_len;
 };
 
+#define UDPC_PORT_BITMAP_BYTES 8192u
+
 struct udpc_port_hopper {
     uint16_t *ports;
     size_t count;
     size_t cursor;
+    /* 1 bit per UDP port; O(1) source-port validation on the RX hot path. */
+    uint8_t port_bitmap[UDPC_PORT_BITMAP_BYTES];
 };
 
 struct udpc_defragger;
@@ -93,6 +97,23 @@ int udpc_defragger_feed(struct udpc_defragger *d,
                         int *ready);
 void udpc_udp_datagram_free(struct udpc_udp_datagram *packet);
 
+/*
+ * Reusable XPlus digest context. A context is owned by one event loop and
+ * must not be used concurrently by multiple threads.
+ */
+struct udpc_xplus_ctx;
+struct udpc_xplus_ctx *udpc_xplus_ctx_new(void);
+void udpc_xplus_ctx_free(struct udpc_xplus_ctx *ctx);
+int udpc_xplus_seal_into(struct udpc_xplus_ctx *ctx,
+                         const uint8_t *plain, size_t plain_len,
+                         uint8_t *wrapped, size_t wrapped_cap,
+                         size_t *wrapped_len);
+/* Decrypts in place: buffer contains salt || ciphertext on entry and plaintext
+ * at buffer[0..*plain_len) on success. */
+int udpc_xplus_open_inplace(struct udpc_xplus_ctx *ctx,
+                            uint8_t *buffer, size_t wrapped_len,
+                            size_t *plain_len);
+/* Allocation-based compatibility wrappers for callers outside the hot path. */
 int udpc_xplus_seal(const uint8_t *plain, size_t plain_len,
                     uint8_t **out, size_t *out_len);
 int udpc_xplus_open(const uint8_t *wrapped, size_t wrapped_len,
@@ -102,6 +123,8 @@ int udpc_parse_port_spec(const char *spec, uint16_t **ports, size_t *count);
 void udpc_port_hopper_init(struct udpc_port_hopper *hopper,
                            uint16_t *owned_ports, size_t count, size_t start_index);
 int udpc_port_hopper_next(struct udpc_port_hopper *hopper, uint16_t *port);
+int udpc_port_hopper_contains(const struct udpc_port_hopper *hopper,
+                              uint16_t port);
 void udpc_port_hopper_destroy(struct udpc_port_hopper *hopper);
 
 #ifdef __cplusplus

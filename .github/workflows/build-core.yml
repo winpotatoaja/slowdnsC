@@ -183,6 +183,9 @@ jobs:
             SSH-Core/tools/prepare-libssh2.sh \
             SSH-Core/openwrt/Makefile \
             UDP-Custom/scripts/build-openwrt-matrix.sh \
+            UDP-Custom/scripts/build-openwrt-mt7621.sh \
+            UDP-Custom/scripts/build-ngtcp2-gnutls.sh \
+            UDP-Custom/patches/ngtcp2/0001-debug-log-internal-errors.patch \
             UDP-Custom/src/quic_transport.c \
             UDP-Custom/cmd/udpc-hysteria-socks5/main.c; do
             if [[ ! -s "$source" ]]; then
@@ -193,10 +196,24 @@ jobs:
           echo "PASS: SlowDNS C, libssh2 and UDP-Custom source files"
 
           if ! bash -n UDP-Custom/scripts/build-openwrt-matrix.sh; then
-            echo "::error::UDP-Custom build script syntax failed"
+            echo "::error::UDP-Custom matrix build script syntax failed"
             exit 1
           fi
-          echo "PASS: UDP-Custom bash syntax"
+          if ! sh -n UDP-Custom/scripts/build-openwrt-mt7621.sh; then
+            echo "::error::UDP-Custom MT7621 build script syntax failed"
+            exit 1
+          fi
+          if ! sh -n UDP-Custom/scripts/build-ngtcp2-gnutls.sh; then
+            echo "::error::UDP-Custom native ngtcp2 helper syntax failed"
+            exit 1
+          fi
+          grep -Fq 'NGTCP2_DEBUG_PATCH=' UDP-Custom/scripts/build-openwrt-matrix.sh
+          grep -Fq 'NGTCP2_DEBUG_PATCH=' UDP-Custom/scripts/build-openwrt-mt7621.sh
+          grep -Fq 'DEBUG_PATCH=' UDP-Custom/scripts/build-ngtcp2-gnutls.sh
+          grep -Fq 'reason=stream_reorder_buffer_fragmented' UDP-Custom/patches/ngtcp2/0001-debug-log-internal-errors.patch
+          grep -Fq 'reason=glitch_rate_limit_exceeded' UDP-Custom/patches/ngtcp2/0001-debug-log-internal-errors.patch
+          grep -Fq 'reason=conn_recv_cpkt_internal_error' UDP-Custom/patches/ngtcp2/0001-debug-log-internal-errors.patch
+          echo "PASS: UDP-Custom multi-architecture build scripts and ngtcp2 r9 diagnostics"
           if ! sh -n SSH-Core/tools/prepare-libssh2.sh; then
             echo "::error::libssh2 prepare script syntax failed"
             exit 1
@@ -228,7 +245,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential clang flex bison gawk gettext git \
             libncurses-dev libssl-dev python3 rsync unzip wget zstd \
-            curl ca-certificates binutils file cmake zlib1g-dev perl
+            curl ca-certificates binutils file cmake zlib1g-dev perl patch
 
       - name: Download and verify target SDK
         shell: bash

@@ -2,6 +2,7 @@ name: Build UDP Custom - OpenWrt 25.12.5 x86_64 (Test)
 
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -40,10 +41,47 @@ jobs:
           test -s UDP-Custom/src/quic_transport.c
           test -s UDP-Custom/src/quic_gnutls_tls.c
           test -s UDP-Custom/cmd/udpc-hysteria-socks5/main.c
+          test -s UDP-Custom/patches/ngtcp2/0001-debug-log-internal-errors.patch
+          test -s UDP-Custom/scripts/build-ngtcp2-gnutls.sh
+          test -s package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh
 
           sh -n UDP-Custom/scripts/openwrt25-x86_64/build.sh
+          sh -n UDP-Custom/scripts/build-ngtcp2-gnutls.sh
+          sh -n package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh
           grep -Fxq 'NGTCP2_VERSION=1.26.0' UDP-Custom/scripts/openwrt25-x86_64/build.sh
-          grep -Fxq 'PKG_RELEASE:=7' UDP-Custom/scripts/openwrt25-x86_64/package/Makefile
+          grep -Fxq 'PKG_RELEASE:=11' UDP-Custom/scripts/openwrt25-x86_64/package/Makefile
+          grep -Fxq 'PKG_RELEASE:=11' UDP-Custom/openwrt-package/Makefile
+          grep -Fq 'max_udp_datagram_wire_size' UDP-Custom/cmd/udpc-hysteria-socks5/main.c
+          grep -Fq 'rx_batch_duration_ns_max' UDP-Custom/src/quic_transport.c
+          grep -Fq '[SOCKS-EVENT]' UDP-Custom/src/socks5.c
+          test "$(grep -c '^DEBUG_LOG=' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh)" -eq 1
+          grep -Fxq 'DEBUG_LOG=0' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh
+          grep -Fq 'passwall-ssh.main.debug_log' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh
+          if grep -Fq 'read_debug_log_setting' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh; then
+            echo "::error::Removed debug logging helper is still referenced."
+            false
+          fi
+          grep -Fq 'DEBUG_LOG="$DEBUG_LOG" "$UDP_BIN"' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh
+          grep -Fq 's:option(Flag, "debug_log", translate("Debug Logging")' package/passwall-ssh/files/usr/lib/lua/luci/model/cbi/passwall-ssh/main.lua
+          grep -Fq "option debug_log '0'" package/passwall-ssh/files/etc/config/passwall-ssh
+          grep -Fq 'html.pw-mode-not-udpcustom #cbi-passwall-ssh-main-debug_log' package/passwall-ssh/files/usr/lib/lua/luci/model/cbi/passwall-ssh/main.lua
+          grep -Fq 'DEBUG_LOG core log tail (last 20 lines)' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh
+          grep -Fq '[DEBUG_LOG][QUIC-RX]' UDP-Custom/src/quic_transport.c
+          grep -Fq 'getenv("DEBUG_LOG")' UDP-Custom/src/quic_transport.c
+          grep -Fq 'NGTCP2_DEBUG_PATCH=' UDP-Custom/scripts/openwrt25-x86_64/build.sh
+          grep -Fq 'DEBUG_PATCH=' UDP-Custom/scripts/build-ngtcp2-gnutls.sh
+          grep -Fq 'reason=stream_reorder_buffer_fragmented' UDP-Custom/patches/ngtcp2/0001-debug-log-internal-errors.patch
+          grep -Fq 'reason=glitch_rate_limit_exceeded' UDP-Custom/patches/ngtcp2/0001-debug-log-internal-errors.patch
+          # Only the newly added debug header may have a zero pre-image index.
+          test "$(grep -F -c 'index 0000000..1111111' UDP-Custom/patches/ngtcp2/0001-debug-log-internal-errors.patch)" -eq 1
+          if grep -R -n 'UDPC_DEBUG' UDP-Custom package/passwall-ssh; then
+            echo "::error::The old UDPC_DEBUG switch must not remain."
+            false
+          fi
+          if grep -R -n 'debug.enabled' package/passwall-ssh; then
+            echo "::error::The temporary debug marker must not remain."
+            false
+          fi
           grep -Fq 'PROJECT_DIR="$REPO_ROOT/UDP-Custom"' UDP-Custom/scripts/openwrt25-x86_64/build.sh
 
           echo "PASS: OpenWrt 25.12.5 x86_64 UDP Custom source checks."
@@ -56,7 +94,14 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential clang flex bison gawk gettext git \
             libncurses-dev libssl-dev python3 rsync unzip wget zstd \
-            curl ca-certificates binutils file cmake zlib1g-dev perl pkg-config
+            curl ca-certificates binutils file cmake zlib1g-dev perl pkg-config patch
+
+      - name: Run UDP Custom protocol unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -C UDP-Custom clean
+          make -C UDP-Custom test
 
       - name: Download and verify OpenWrt 25.12.5 x86_64 SDK
         shell: bash
@@ -129,9 +174,11 @@ jobs:
           cp "$OUT_DIR/dynamic-dependencies.txt" "$GITHUB_WORKSPACE/dist/"
           cp "$OUT_DIR/package-file-info.txt" "$GITHUB_WORKSPACE/dist/"
           cp "$GITHUB_WORKSPACE/sdk-info.txt" "$GITHUB_WORKSPACE/dist/"
+          cp "$GITHUB_WORKSPACE/package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh" \
+            "$GITHUB_WORKSPACE/dist/passwall-ssh-udpcustom.sh"
 
           cd "$GITHUB_WORKSPACE/dist"
-          sha256sum ./*.apk udp-custom BUILD_INFO.txt dynamic-dependencies.txt package-file-info.txt sdk-info.txt > SHA256SUMS
+          sha256sum ./*.apk udp-custom BUILD_INFO.txt dynamic-dependencies.txt package-file-info.txt sdk-info.txt passwall-ssh-udpcustom.sh > SHA256SUMS
           sha256sum -c SHA256SUMS
 
           echo "PASS: OpenWrt 25.12.5 x86_64 UDP Custom APK and runtime binary verified."

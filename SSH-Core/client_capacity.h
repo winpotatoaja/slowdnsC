@@ -19,7 +19,12 @@
     ((uint64_t)SSH_CORE_C2S_RELAY_BUF_SIZE + \
      (uint64_t)SSH_CORE_S2C_RELAY_BUF_SIZE)
 
-/* Return the maximum client count allowed by the process soft NOFILE limit. */
+/*
+ * The global admission counter is an FD budget: ordinary TCP clients reserve
+ * one slot, and UDP ASSOCIATE reserves an additional slot for its UDP socket.
+ * Keep the NOFILE ceiling one slot per accepted control socket here; the
+ * association path accounts for its second descriptor dynamically.
+ */
 static inline uint32_t ssh_core_client_capacity_by_nofile(uint64_t nofile_soft_limit) {
     uint64_t available;
 

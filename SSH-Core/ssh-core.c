@@ -47,14 +47,17 @@
 #include "ssh_crypto_detect.h"
 
 #ifdef SSH_CORE_PARSER_TEST
-static int udpgw_bridge_start_association(int control_fd) {
+static int udpgw_bridge_start_association(int control_fd,
+                                          int client_slot_limit) {
     (void)control_fd;
+    (void)client_slot_limit;
     return -1;
 }
 #else
 extern int udpgw_bridge_init(const char *listen_host, unsigned int listen_port,
                              unsigned int udpgw_port);
-extern int udpgw_bridge_start_association(int control_fd);
+extern int udpgw_bridge_start_association(int control_fd,
+                                          int client_slot_limit);
 extern void udpgw_bridge_stop(void);
 #endif
 
@@ -293,6 +296,15 @@ static void release_client_slot(void) {
             return;
     }
 }
+
+/* UDPGW workers share the same process-wide FD admission budget as TCP clients. */
+int ssh_core_reserve_client_slot(int limit) {
+    return reserve_client_slot(limit);
+}
+
+void ssh_core_release_client_slot(void) {
+    release_client_slot();
+}
 static __thread const char *g_log_path = DEFAULT_LOG_PATH;
 /* Verbose per-channel flow-control diagnostics are opt-in. */
 static __thread int g_log_backpressure = 0;
@@ -395,6 +407,7 @@ static void observe_handshake_tx(upstream_ctx_t *u, const void *buffer,
 /* Used by the early TLS delay/drain helper and defined with relay state helpers. */
 static int tls_want_requires_serial_retry(const upstream_ctx_t *u);
 static int upstream_client_write_allowed(const upstream_ctx_t *u);
+static long long now_ms(void);
 
 typedef enum {
     ST_SOCKS_GREETING = 0,
@@ -428,6 +441,7 @@ typedef struct client_conn {
     uint32_t       epoll_events;
     long long      accepted_at_ms;
     long long      open_started_ms;
+    long long      open_queued_at_ms;
     long long      ctrl_close_deadline_ms;
     long long      cleanup_deadline_ms;
     long long      last_activity_ms;
@@ -547,6 +561,7 @@ static __thread open_target_slot_t
 /* Keep OPEN scheduling independent from the active-client relay list. */
 static void enqueue_open_client(client_conn_t *c) {
     if (!c || c->open_queued) return;
+    c->open_queued_at_ms = now_ms();
     c->open_prev = g_open_queue_tail;
     c->open_next = NULL;
     if (g_open_queue_tail)
@@ -570,6 +585,7 @@ static void dequeue_open_client(client_conn_t *c) {
     c->open_prev = NULL;
     c->open_next = NULL;
     c->open_queued = 0;
+    c->open_queued_at_ms = 0;
 }
 
 static int has_pending_direct_tcpip_opens(void) {
@@ -1638,6 +1654,10 @@ static char *replace_all_str(const char *src, const char *find, const char *repl
 
 static char *unescape_backslashes(const char *src) {
     sbuf_t sb = {0};
+    if (!src) {
+        errno = EINVAL;
+        return NULL;
+    }
     for (const char *p = src; *p; p++) {
         if (p[0] == '\\' && p[1] != '\0') {
             if (p[1] == '\\') { sbuf_append(&sb, "\\", 1); p++; continue; }
@@ -1646,7 +1666,14 @@ static char *unescape_backslashes(const char *src) {
         }
         sbuf_append(&sb, p, 1);
     }
-    if (!sb.data) sb.data = strdup("");
+    if (sb.failed) {
+        free(sb.data);
+        return NULL;
+    }
+    if (!sb.data) {
+        sb.data = strdup("");
+        if (!sb.data) return NULL;
+    }
     return sb.data;
 }
 
@@ -1911,17 +1938,84 @@ static int is_http_token_char(unsigned char ch) {
 }
 
 /*
+ * Skip payload macros that expand to leading line endings. Detection runs on
+ * the raw profile, before translate_payload() expands [crlf]/[lf]/[cr].
+ */
+static const char *skip_http_leading_line_macros(const char *p) {
+    for (;;) {
+        while (*p == '\r' || *p == '\n' || *p == ' ' || *p == '\t')
+            p++;
+        if (strncasecmp(p, "[crlf]", 6) == 0) {
+            p += 6;
+            continue;
+        }
+        if (strncasecmp(p, "[lf]", 4) == 0 ||
+            strncasecmp(p, "[cr]", 4) == 0) {
+            p += 4;
+            continue;
+        }
+        /* unescape_backslashes() turns these two-character forms into CR/LF. */
+        if (p[0] == '\\' && (p[1] == 'r' || p[1] == 'n')) {
+            p += 2;
+            continue;
+        }
+        break;
+    }
+    return p;
+}
+
+/*
+ * [method] expands to GET. [rotate=...] and [random=...] can also occupy the
+ * method position; accept them only when every candidate is a valid HTTP
+ * token, so classification does not depend on which candidate is selected.
+ */
+static int consume_http_method_macro(const char **cursor) {
+    const char *p = *cursor;
+    if (strncasecmp(p, "[method]", 8) == 0) {
+        *cursor = p + 8;
+        return 1;
+    }
+
+    size_t prefix_len = 0U;
+    if (strncasecmp(p, "[rotate=", 8) == 0 ||
+        strncasecmp(p, "[random=", 8) == 0)
+        prefix_len = 8U;
+    if (prefix_len == 0U) return 0;
+
+    const char *end = strchr(p + prefix_len, ']');
+    if (!end) return 0;
+    const char *item = p + prefix_len;
+    if (item == end) return 0;
+    while (item < end) {
+        const char *separator = memchr(item, ';', (size_t)(end - item));
+        const char *item_end = separator ? separator : end;
+        if (item_end == item) return 0;
+        for (const char *ch = item; ch < item_end; ch++) {
+            if (!is_http_token_char((unsigned char)*ch)) return 0;
+        }
+        if (!separator) break;
+        item = separator + 1;
+        if (item == end) return 0;
+    }
+    *cursor = end + 1;
+    return 1;
+}
+
+/*
  * HTTP permits extension methods (for example BMOVE), not just the common
- * GET/POST list. Detect an HTTP/1.x request line by its token method and
- * version so custom verbs are not mistaken for raw TLS/SSH payloads.
+ * GET/POST list. Detect the raw request line while recognizing macros which
+ * are expanded before TLS startup and HTTP ALPN selection.
  */
 static int starts_with_http_request(const char *s) {
     if (!s) return 0;
-    while (*s == '\r' || *s == '\n' || *s == ' ') s++;
+    const char *p = skip_http_leading_line_macros(s);
 
-    const char *p = s;
-    while (is_http_token_char((unsigned char)*p)) p++;
-    if (p == s || *p != ' ') return 0;
+    if (!consume_http_method_macro(&p)) {
+        const char *method = p;
+        while (is_http_token_char((unsigned char)*p)) p++;
+        if (p == method) return 0;
+    }
+    if (*p != ' ') return 0;
 
     while (*p == ' ') p++;
     const char *target = p;
@@ -1940,8 +2034,8 @@ static int starts_with_http_request(const char *s) {
     }
 
     /*
-     * This check runs before payload macros are expanded, so accept [crlf]
-     * and literal escaped line endings after HTTP/1.x or [protocol].
+     * Accept a translated or not-yet-translated line delimiter after the
+     * protocol marker, including [crlf]/[lf]/[cr] and escaped \r/\n.
      */
     unsigned char delimiter = (unsigned char)p[protocol_len];
     return delimiter == '\0' || delimiter == '\r' || delimiter == '\n' ||
@@ -3678,9 +3772,14 @@ static int tcp_connect_host(const char *host, const char *port) {
 /* ============================================================
  * SOCKS5 & EPOLL MULTIPLEXER
  * ============================================================ */
+static uint64_t epoll_pointer_token(const void *ptr) {
+    /* Explicit zero-extension is required for .data on 32-bit targets. */
+    return (uint64_t)(uintptr_t)ptr;
+}
+
 static void update_epoll(int epfd, int fd, void *ptr, uint32_t *cur_ev, uint32_t want_ev) {
     if (fd < 0 || *cur_ev == want_ev) return;
-    struct epoll_event ev = { .events = want_ev, .data.ptr = ptr };
+    struct epoll_event ev = { .events = want_ev, .data.u64 = epoll_pointer_token(ptr) };
     if (epoll_ctl(epfd, EPOLL_CTL_MOD, fd, &ev) == 0) {
         *cur_ev = want_ev;
     }
@@ -4291,7 +4390,8 @@ static int drain_socks_req_buf(client_conn_t *c, int *eof_out) {
     return 0;
 }
 
-static void handle_client_io(int epfd, client_conn_t *c, uint32_t events) {
+static void handle_client_io(int epfd, client_conn_t *c, uint32_t events,
+                              int client_slot_limit) {
     if (c->state == ST_CLOSING || c->fd < 0) return;
 
     if ((events & EPOLLOUT) && c->ctrl_len > 0) {
@@ -4439,11 +4539,16 @@ static void handle_client_io(int epfd, client_conn_t *c, uint32_t events) {
                 send_socks_err_and_close(epfd, c, 0x01);
                 return;
             }
-            if (udpgw_bridge_start_association(c->fd) < 0) {
+            if (udpgw_bridge_start_association(c->fd, client_slot_limit) < 0) {
                 send_socks_err_and_close(epfd, c, 0x01);
                 return;
             }
-            /* The bridge owns a duplicate of the control socket. */
+            /*
+             * Transfer this control-FD admission slot to the UDPGW worker.
+             * The bridge has reserved one additional slot for its UDP socket
+             * and releases both slots when the association terminates.
+             */
+            c->client_slot_reserved = 0;
             remove_client(epfd, c);
             return;
         }
@@ -4597,7 +4702,8 @@ static void handle_client_io(int epfd, client_conn_t *c, uint32_t events) {
 
 static int drain_io_worker_completions(int epfd,
                                           io_worker_pool_t *pool,
-                                          io_worker_completion_tracker_t *tracker) {
+                                          io_worker_completion_tracker_t *tracker,
+                                          int client_slot_limit) {
     if (!pool || !tracker) return 0;
     uint32_t workers = io_worker_pool_worker_count(pool);
     io_worker_completion_t completions[32];
@@ -4702,7 +4808,8 @@ static int drain_io_worker_completions(int epfd,
                         completion->status == 0 && completion->result_len > 0U &&
                         !c->client_eof && rb_free_space(&c->c2s) > 0U) {
                         handle_client_io(epfd, c, EPOLLIN |
-                            (c->hup_pending ? EPOLLHUP : EPOLLRDHUP));
+                            (c->hup_pending ? EPOLLHUP : EPOLLRDHUP),
+                            client_slot_limit);
                     } else if (!c->hup_pending && !c->rdhup_pending &&
                                !c->client_dead && !c->fd_close_pending) {
                         uint32_t want = client_rdhup_flag(c);
@@ -7083,7 +7190,7 @@ static int core_worker_run(int argc, char **argv) {
     g_io_tracker = io_tracker;
     struct epoll_event io_completion_ev = {
         .events = EPOLLIN,
-        .data.ptr = &g_worker_completion_tag
+        .data.u64 = epoll_pointer_token(&g_worker_completion_tag)
     };
     for (uint32_t io_worker_id = 0U; io_worker_id < g_io_worker_count; io_worker_id++) {
         int io_completion_fd = io_worker_pool_completion_fd(io_pool, io_worker_id);
@@ -7099,13 +7206,13 @@ static int core_worker_run(int argc, char **argv) {
         }
     }
     uint32_t upstream_ev = uctx.tls ? EPOLLIN : (EPOLLIN | EPOLLRDHUP);
-    struct epoll_event ev = { .events = EPOLLIN, .data.ptr = &g_listen_tag };
+    struct epoll_event ev = { .events = EPOLLIN, .data.u64 = epoll_pointer_token(&g_listen_tag) };
     if (epoll_ctl(epfd, EPOLL_CTL_ADD, listen_fd, &ev) < 0) {
         log_red("epoll_ctl ADD listen_fd failed: %s", strerror(errno));
         goto fail_cleanup;
     }
     ev.events = upstream_ev;
-    ev.data.ptr = &g_upstream_tag;
+    ev.data.u64 = epoll_pointer_token(&g_upstream_tag);
     if (epoll_ctl(epfd, EPOLL_CTL_ADD, upstream_watch_fd, &ev) < 0) {
         log_red("epoll_ctl ADD upstream_fd failed: %s", strerror(errno));
         goto fail_cleanup;
@@ -7158,7 +7265,7 @@ static int core_worker_run(int argc, char **argv) {
         }
 
         /* Poll completions even if an eventfd notification was lost. */
-        if (drain_io_worker_completions(epfd, io_pool, io_tracker) < 0) {
+        if (drain_io_worker_completions(epfd, io_pool, io_tracker, cfg.max_clients) < 0) {
             log_red("[IO worker] fatal completion/lifetime invariant; stopping relay");
             exit_code = 1;
             request_stop();
@@ -7180,7 +7287,7 @@ static int core_worker_run(int argc, char **argv) {
             uint32_t e = events[i].events;
 
             if (ptr == &g_worker_completion_tag) {
-                if (drain_io_worker_completions(epfd, io_pool, io_tracker) < 0) {
+                if (drain_io_worker_completions(epfd, io_pool, io_tracker, cfg.max_clients) < 0) {
                     log_red("[IO worker] fatal completion/lifetime invariant; stopping relay");
                     exit_code = 1;
                     request_stop();
@@ -7192,7 +7299,7 @@ static int core_worker_run(int argc, char **argv) {
             uint64_t client_id = 0;
             if (client_event_token_decode(event_token, &client_id)) {
                 client_conn_t *c = find_client_by_id(client_id);
-                if (c) handle_client_io(epfd, c, e);
+                if (c) handle_client_io(epfd, c, e, cfg.max_clients);
                 continue;
             }
 
@@ -7368,24 +7475,30 @@ static int core_worker_run(int argc, char **argv) {
             } else if (!uctx.hup_seen && relay_idle_timeout_due(c, cfg.idle_timeout_sec, now_msec)) {
                 /* Idle expiry is intentionally silent; the timeout cleanup remains active. */
                 start_closing_client(epfd,c);
+            } else if (c->state == ST_SSH_OPENING &&
+                       !c->open_request && c->open_queued &&
+                       c->open_queued_at_ms > 0) {
+                /*
+                 * Local FIFO admission has its own clock: open_started_ms is
+                 * intentionally set only after a token enters libssh2. Do not
+                 * let a saturated per-target/global quota pin this client
+                 * forever before that point.
+                 */
+                long long queued_elapsed = now_msec - c->open_queued_at_ms;
+                if (queued_elapsed >= SSH_OPEN_SOFT_TO_MS &&
+                    !c->abort_on_open && !c->close_after_ctrl && c->fd >= 0) {
+                    if (g_log_backpressure) {
+                        log_yellow("[SSH OPEN] local queue timed out after %lld ms (client=%llu; target=%s:%u)",
+                                   queued_elapsed, (unsigned long long)c->client_id,
+                                   c->target_host, (unsigned)c->target_port);
+                    }
+                    dequeue_open_client(c);
+                    c->abort_on_open = 1;
+                    send_socks_err_and_close(epfd, c, 0x04);
+                }
             } else if (c->state == ST_SSH_OPENING && c->open_started_ms > 0) {
                 long long elapsed = now_msec - c->open_started_ms;
-                if (!c->open_request && c->open_queued) {
-                    /* Only requests which have not entered libssh2 use the
-                     * shorter local queue timeout. */
-                    if (elapsed >= SSH_OPEN_SOFT_TO_MS && !c->abort_on_open &&
-                        !c->close_after_ctrl && c->fd >= 0) {
-                        if (g_log_backpressure) {
-                            log_yellow("[SSH OPEN] queued request timed out after %lld ms (client=%llu; target=%s:%u)",
-                                       elapsed, (unsigned long long)c->client_id,
-                                       c->target_host, (unsigned)c->target_port);
-                        }
-                        dequeue_open_client(c);
-                        c->abort_on_open = 1;
-                        c->open_started_ms = 0;
-                        send_socks_err_and_close(epfd, c, 0x04);
-                    }
-                } else if (c->open_request && !uctx.hup_seen) {
+                if (c->open_request && !uctx.hup_seen) {
                     int waiting_send_turn =
                         libssh2_channel_direct_tcpip_open_is_waiting_send_turn(
                             c->open_request);
@@ -7662,7 +7775,7 @@ static int core_worker_run(int argc, char **argv) {
         (void)io_worker_pool_request_stop(io_pool, 1);
         if (io_worker_pool_join(io_pool, SHUTDOWN_IO_TIMEOUT_MS) != 0)
             log_yellow("I/O worker pool join timed out; retaining referenced client storage");
-        if (drain_io_worker_completions(epfd, io_pool, io_tracker) < 0)
+        if (drain_io_worker_completions(epfd, io_pool, io_tracker, cfg.max_clients) < 0)
             exit_code = 1;
     }
     while (g_clients) {
@@ -7771,7 +7884,7 @@ fail_cleanup:
     if (io_pool) {
         (void)io_worker_pool_request_stop(io_pool, 1);
         if (io_worker_pool_join(io_pool, SHUTDOWN_IO_TIMEOUT_MS) == 0) {
-            if (io_tracker && drain_io_worker_completions(epfd, io_pool, io_tracker) < 0)
+            if (io_tracker && drain_io_worker_completions(epfd, io_pool, io_tracker, cfg.max_clients) < 0)
                 log_red("[IO worker] startup cleanup found a completion invariant failure");
             if (io_tracker && io_worker_completion_tracker_outstanding(io_tracker) == 0U)
                 (void)io_worker_completion_tracker_destroy(io_tracker);

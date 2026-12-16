@@ -30,19 +30,23 @@ successful physical-router test.
 - TLS 1.3 with ALPN `h3`, GnuTLS, certificate validation, and explicit
   Allow Insecure behavior.
 - QUIC v1 with Hysteria/ePro-compatible ClientHello, TCP stream forwarding,
-  UDP DATAGRAM frames, XPlus wrapping, and sequential UDP port hopping.
+  UDP DATAGRAM frames, XPlus wrapping, and periodic UDP port hopping (30-second
+  default; the selected port remains stable between hop intervals).
 - One event loop owns the QUIC connection. SOCKS5 TCP CONNECT and UDP
   ASSOCIATE are non-blocking; multiple UDP associations are demultiplexed by
   their server-issued SessionID.
 - TCP stream uploads use bounded queues and fair round-robin QUIC writes.
   Half-close and stream backpressure are handled asynchronously.
+- UDP DATAGRAM wire size uses a conservative 1000-byte default. The optional
+  `max_udp_datagram_wire_size` config key accepts 256-1200 and is always
+  clamped to the peer's negotiated QUIC DATAGRAM/frame budget.
 - Receive flow-control defaults in the Passwall-SSH configuration are
   16 MiB per stream and 40 MiB per QUIC connection.
-- Optional diagnostic output is controlled by `UDPC_DEBUG=1`.
+- Detailed diagnostic output is controlled by the single `DEBUG_LOG=1` setting near the top of `package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh`. It enables SOCKS5 and ngtcp2 internal-error context; normal operation can use `DEBUG_LOG=0`.
 
 ## Build and tests
 
-Build the pinned ngtcp2 1.7.0 GnuTLS dependency, then run the native unit and
+Build the pinned ngtcp2 1.26.0 GnuTLS dependency, then run the native unit and
 transport tests:
 
 ```sh

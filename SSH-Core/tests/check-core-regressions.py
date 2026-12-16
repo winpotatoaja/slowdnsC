@@ -5,6 +5,12 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 core = (ROOT / "ssh-core.c").read_text()
+capacity = (ROOT / "client_capacity.h").read_text()
+udpgw = (ROOT / "udpgw_bridge.c").read_text()
+production_tests = (ROOT / "tests/run-production-daemon-tests.py").read_text()
+capacity_tests = (ROOT / "tests/socks-capacity.sh").read_text()
+uci_config = (ROOT.parent / "package/passwall-ssh/files/etc/config/passwall-ssh").read_text()
+luci_main = (ROOT.parent / "package/passwall-ssh/files/usr/lib/lua/luci/model/cbi/passwall-ssh/main.lua").read_text()
 tls = (ROOT / "tls_engine.c").read_text()
 tls_header = (ROOT / "tls_engine.h").read_text()
 patch15 = (ROOT / "tools/libssh2/patches/15-channel-window-control.py").read_text()
@@ -385,7 +391,7 @@ require("SSH_CRYPTO_TLS13_SOFTWARE_PREFERENCE" in crypto_test and
 
 # Missing kernel topology files now fall back to process-visible logical CPUs.
 topology = section(core, "static long detect_available_physical_core_count",
-                   "/* CPU count selects auxiliary socket-I/O threads. */")
+                   "/* CPU count selects auxiliary socket-I/O threads")
 require("fallback_core_count" in topology and
         topology.count("return fallback_core_count;") == 3 and
         "return unique_cores;" in topology,
@@ -397,4 +403,267 @@ require("blocksize < (size_t)(aadlen + authenticationtag)" in patch18 and
         "guard AES-GCM packet lengths before unsigned subtraction" in patch18,
         "libssh2 AES-GCM packet-length security backport is missing")
 
-print("PASS: twenty SSH-Core regression guard groups")
+
+# 21. A client waiting in the daemon's local OPEN FIFO has an independent
+# queue timestamp and timeout; it must not depend on open_started_ms, which
+# deliberately starts only after libssh2 accepts a token.
+queue_timeout = section(
+    core,
+    "long long queued_elapsed = now_msec - c->open_queued_at_ms;",
+    "} else if (c->state == ST_SSH_OPENING && c->open_started_ms > 0)",
+)
+require("static long long now_ms(void);" in core and
+        core.find("static long long now_ms(void);") < core.find("static void enqueue_open_client(") and
+        "long long      open_queued_at_ms;" in core and
+        "c->open_queued_at_ms = now_ms();" in core and
+        "c->open_queued_at_ms = 0;" in core and
+        "queued_elapsed >= SSH_OPEN_SOFT_TO_MS" in queue_timeout and
+        "dequeue_open_client(c);" in queue_timeout and
+        "send_socks_err_and_close(epfd, c, 0x04);" in queue_timeout,
+        "local OPEN FIFO requests can still wait forever without an independent deadline")
+
+# 22. UDP datagram construction failures must release the gateway writer lock,
+# and frame allocation must happen before get_flow_id commits an LRU mapping.
+udp_dispatch = section(udpgw, "static int process_datagram_now(",
+                        "static int read_gateway_frame(")
+size_error = udp_dispatch.find("if (frame_len > GW_MAX_FRAME)")
+alloc_error = udp_dispatch.find("if (!frame)")
+flow_mutation = udp_dispatch.find("get_flow_id(assoc")
+require(size_error >= 0 and alloc_error > size_error and
+        flow_mutation > alloc_error and
+        "if (frame_len > GW_MAX_FRAME) {\n        pthread_mutex_unlock(&g_write_lock);" in udp_dispatch and
+        "if (!frame) {\n        pthread_mutex_unlock(&g_write_lock);" in udp_dispatch and
+        "free(frame);\n        pthread_mutex_unlock(&g_write_lock);" in udp_dispatch,
+        "UDPGW error paths leak the writer mutex or mutate the flow table before frame allocation")
+
+
+# 23. Stop and reader cleanup use the same gateway descriptor lock order.
+# stop() must keep g_write_lock until its shutdown() has acted on the captured
+# descriptor, so the reader cannot close it and permit FD-number reuse first.
+stop_body = udpgw[udpgw.find("void udpgw_bridge_stop(void)"):]
+write_lock = stop_body.find("pthread_mutex_lock(&g_write_lock);")
+global_lock = stop_body.find("pthread_mutex_lock(&g_lock);")
+gateway_shutdown = stop_body.find("if (gateway_fd >= 0) (void)shutdown(gateway_fd, SHUT_RDWR);")
+write_unlock = stop_body.find("pthread_mutex_unlock(&g_write_lock);", gateway_shutdown)
+wait_for_workers = stop_body.find("while (g_assoc_count > 0 || g_reader_count > 0)")
+require(write_lock >= 0 and global_lock > write_lock and
+        gateway_shutdown > global_lock and write_unlock > gateway_shutdown and
+        wait_for_workers > write_unlock,
+        "UDPGW stop can race reader close and shutdown a reused gateway FD")
+
+
+# 24. Raw HTTP detection understands leading payload macros before expansion,
+# including [method], method rotations/random choices, and line-break macros.
+http_detector = section(
+    core,
+    "static const char *skip_http_leading_line_macros",
+    "static int starts_with_connect_request",
+)
+require("skip_http_leading_line_macros(s)" in http_detector and
+        'strncasecmp(p, "[method]", 8)' in http_detector and
+        'strncasecmp(p, "[rotate=", 8)' in http_detector and
+        'strncasecmp(p, "[random=", 8)' in http_detector and
+        'strncasecmp(p, "[crlf]", 6)' in http_detector and
+        'strncasecmp(p, "[lf]", 4)' in http_detector and
+        'strncasecmp(p, "[cr]", 4)' in http_detector and
+        "if (item == end) return 0;" in http_detector,
+        "raw HTTP detector does not recognize leading method/line macros or rejects empty method lists")
+require("raw_payload && starts_with_http_request(raw_payload)" in core,
+        "HTTP ALPN decision no longer uses the macro-aware raw payload detector")
+
+# 25. Backslash-unescape allocation failures must propagate as NULL rather
+# than returning silently truncated payload data.
+unescape = section(core, "static char *unescape_backslashes",
+                   "static int gen_ws_key")
+require("if (!src)" in unescape and "if (sb.failed)" in unescape and
+        "free(sb.data);" in unescape and "if (!sb.data) {" in unescape and
+        "if (!sb.data) return NULL;" in unescape,
+        "unescape_backslashes does not propagate input/allocation failure")
+
+# 26. All pointer-valued epoll cookies are written through u64 so 32-bit
+# pointer assignments cannot leave stale upper bits that resemble CLIENT_EVENT_TAG.
+require("static uint64_t epoll_pointer_token(const void *ptr)" in core and
+        "return (uint64_t)(uintptr_t)ptr;" in core and
+        ".data.ptr" not in core and
+        ".data.u64 = epoll_pointer_token(" in core and
+        "ev.data.u64 = epoll_pointer_token(&g_upstream_tag);" in core,
+        "epoll pointer sentinels are not explicitly zero-extended into the u64 event field")
+
+# 27. The TLS RX-full wake handshake is sequentially consistent across the
+# waiter flag and ring head publication, preventing both threads from seeing
+# the old state on weakly ordered architectures.
+rx_wait_helper = section(tls, "static int ring_free_after_rx_wait_publish",
+                         "/* Nonblocking readiness probe")
+rx_waiter = section(tls, "When the RX ring is full, publish the wait state",
+                    "poll() reports POLLERR/POLLHUP")
+rx_consumer = section(tls, "ssize_t tls_engine_recv",
+                      "int tls_engine_notify_fd")
+ring_header = (ROOT / "spsc_rb.h").read_text()
+ring_read_ordered = section(
+    ring_header,
+    "static inline int spsc_rb_commit_read_ordered",
+    "static inline int spsc_rb_commit_read(",
+)
+ring_read_commit = section(
+    ring_header,
+    "static inline int spsc_rb_commit_read_seq_cst",
+    "#endif",
+)
+require("__ATOMIC_SEQ_CST" in rx_wait_helper and
+        "__ATOMIC_SEQ_CST" in rx_waiter and
+        "ring_free_after_rx_wait_publish(&engine->tls_to_ssh)" in rx_waiter and
+        "spsc_rb_commit_read_seq_cst(&engine->tls_to_ssh" in rx_consumer and
+        "__ATOMIC_SEQ_CST" in ring_read_ordered and
+        "__ATOMIC_RELEASE" in ring_read_ordered and
+        "spsc_rb_commit_read_ordered(q, ticket, length, 1)" in ring_read_commit and
+        rx_consumer.find("spsc_rb_commit_read_seq_cst(&engine->tls_to_ssh") <
+        rx_consumer.find("__atomic_exchange_n(&engine->rx_space_waiting, 0"),
+        "TLS RX-space notification can still lose the consumer's wakeup")
+
+
+# 28. The production daemon test harness must define its log-count waiter
+# only once; duplicate definitions silently shadow the first implementation.
+require(len(re.findall(r"^def wait_for_log_count\(", production_tests, re.MULTILINE)) == 1,
+        "production daemon test harness contains duplicate wait_for_log_count definitions")
+
+
+# 29. NOFILE admission is a weighted process-wide FD budget: an ordinary
+# accepted client owns one slot, while UDP ASSOCIATE reserves a second slot
+# for its UDP relay socket and transfers both slots to the bridge worker.
+assoc_start = section(udpgw, "int udpgw_bridge_start_association(",
+                    "void udpgw_bridge_stop(void)")
+assoc_worker_tail = section(udpgw, "static void *association_worker_main",
+                            "int udpgw_bridge_init(")
+require("SSH_CORE_CLIENT_FD_RESERVE" in capacity and
+        "available = nofile_soft_limit > SSH_CORE_CLIENT_FD_RESERVE" in capacity and
+        "int ssh_core_reserve_client_slot(int limit)" in core and
+        "void ssh_core_release_client_slot(void)" in core and
+        assoc_start.find("ssh_core_reserve_client_slot(client_slot_limit)") <
+        assoc_start.find("dup(control_fd)") and
+        "assoc->admission_slots = 2U;" in assoc_start and
+        "while (slots-- > 0U)" in assoc_worker_tail and
+        assoc_worker_tail.find("close(udp)") <
+        assoc_worker_tail.find("while (slots-- > 0U)") <
+        assoc_worker_tail.find("finish_association_worker();") and
+        "finish_association_worker();" in assoc_start and
+        "while (g_assoc_count > 0 || g_reader_count > 0)" in udpgw and
+        "c->client_slot_reserved = 0;" in core and
+        "udpgw_bridge_start_association(c->fd, client_slot_limit)" in core,
+        "UDP ASSOCIATE sockets are not charged/released through the shared FD budget")
+
+# 30. A failed gateway frame write restores the prior flow slot. Inbound
+# replies and association cleanup share g_write_lock so they cannot observe
+# the tentative mapping while a send is in flight or being rolled back.
+flow_allocator = section(udpgw, "static int get_flow_id(",
+                         "static int same_peer_ip(")
+udp_send = section(udpgw, "static int process_datagram_now(",
+                   "static int read_gateway_frame(")
+gateway_reader = section(udpgw, "static void *gateway_reader_main",
+                         "/* Called only by the FIFO writer")
+assoc_cleanup = section(udpgw, "static void remove_association(",
+                        "static void *association_worker_main")
+rollback_start = udp_send.find("if (flow_updated) {")
+rollback_error = udp_send.find("if (rc < 0) {", rollback_start)
+rollback_restore = udp_send.find("g_flows[flow_slot] = previous_flow;", rollback_error)
+rollback_unlock = udp_send.find("pthread_mutex_unlock(&g_write_lock);", rollback_restore)
+require("*previous_out = g_flows[i];" in flow_allocator and
+        flow_allocator.find("*previous_out = g_flows[i];") <
+        flow_allocator.find("g_flows[i].used = 1;") and
+        "size_t *slot_out, bridge_flow_t *previous_out" in flow_allocator and
+        udp_send.find("pthread_mutex_lock(&g_write_lock);") <
+        udp_send.find("if (get_flow_id(assoc,") <
+        udp_send.find("send_gateway_frame_locked(frame, frame_len)") <
+        rollback_start < rollback_error < rollback_restore < rollback_unlock and
+        gateway_reader.find("pthread_mutex_lock(&g_write_lock);") <
+        gateway_reader.find("dispatch_gateway_frame(frame, length);") and
+        assoc_cleanup.find("pthread_mutex_lock(&g_write_lock);") <
+        assoc_cleanup.find("pthread_mutex_lock(&g_lock);"),
+        "UDPGW failed-send rollback is not serialized against replies and association teardown")
+
+# 31. The UDP ASSOCIATE reply must use a UDP socket bound to the concrete
+# local address of the accepted control connection, supporting IPv4 and IPv6.
+udp_socket = section(udpgw, "static int create_udp_socket(",
+                     "static void remove_association(")
+assoc_worker = section(udpgw, "static void *association_worker_main",
+                       "int udpgw_bridge_init(")
+require("getsockname(control_fd" in udp_socket and
+        "socket(local.ss_family, SOCK_DGRAM, 0)" in udp_socket and
+        "bind(fd, (struct sockaddr *)&local, local_len)" in udp_socket and
+        "INADDR_ANY" in udp_socket and
+        "IN6_IS_ADDR_UNSPECIFIED" in udp_socket and
+        "reply[3] = 1;" in assoc_worker and
+        "reply[3] = 4;" in assoc_worker and
+        "reply_len = 22U;" in assoc_worker and
+        "127, 0, 0, 1" not in assoc_worker,
+        "remote UDP ASSOCIATE can still be given an unreachable loopback relay address")
+
+# 32. The package UCI default, LuCI fallback section and checkbox default
+# must agree that SSH host-key TOFU pinning is enabled by default.
+require("option hostkey_pin '1'" in uci_config and
+        'hostkey_pin = "1"' in luci_main and
+        'hostkey_pin.default = "1"' in luci_main and
+        'hostkey_pin = "0"' not in luci_main and
+        'hostkey_pin.default = "0"' not in luci_main,
+        "SSH host-key pinning defaults differ between package UCI and LuCI")
+
+# 33. Reopening the SOCKS UDP gateway starts a fresh remote flow table.
+# Existing local conids must send REBIND again, and the flag is cleared only
+# after the full gateway frame succeeds; send failure restores the prior state.
+gateway_start = section(udpgw, "/* Called only by the FIFO writer",
+                         "static int process_control_frame_now(")
+udp_send_transaction = section(udpgw, "static int process_datagram_now(",
+                                "static int read_gateway_frame(")
+require("g_flows[i].needs_rebind = 1;" in gateway_start and
+        "*rebind = g_flows[i].needs_rebind;" in udpgw and
+        "g_flows[flow_slot].needs_rebind = 0;" in udp_send_transaction and
+        udp_send_transaction.find("if (rc < 0)") <
+        udp_send_transaction.find("g_flows[flow_slot] = previous_flow;") <
+        udp_send_transaction.find("g_flows[flow_slot].needs_rebind = 0;"),
+        "existing UDP flows do not rebind after gateway reconnection")
+
+# 34. The SOCKS capacity integration harness must compile the same
+# integrated UDPGW bridge object used by the OpenWrt package.
+capacity_compile = section(capacity_tests, "cc -O2 -std=gnu11 -pthread -Wall -Wextra",
+                           "LD_LIBRARY_PATH=")
+require("SSH-Core/udpgw_bridge.c" in capacity_compile and
+        "SSH-Core/ssh-core.c" in capacity_compile,
+        "SOCKS capacity integration harness omits the integrated UDPGW bridge")
+
+
+# 35. UDP ASSOCIATE relays accept datagrams only from the TCP control peer IP.
+# The UDP source port may differ, but IPv4/IPv6 address and IPv6 scope must match.
+peer_test = (ROOT / "tests/test-udpgw-peer-validation.c").read_text()
+association_worker = section(udpgw, "static void *association_worker_main(",
+                             "int udpgw_bridge_init(")
+peer_check = section(udpgw, "static int same_peer_ip(",
+                     "static int process_datagram_now(")
+require("getpeername(control_fd" in udpgw and
+        "memcpy(&assoc->peer_addr, &peer_addr, peer_addr_len);" in udpgw and
+        "same_peer_ip(&assoc->peer_addr, assoc->peer_addr_len" in association_worker and
+        "a->sin_addr.s_addr == b->sin_addr.s_addr" in peer_check and
+        "IN6_ARE_ADDR_EQUAL" in peer_check and
+        "a->sin6_scope_id == b->sin6_scope_id" in peer_check and
+        "client4_other" in peer_test and "client6_other" in peer_test,
+        "UDP ASSOCIATE does not enforce the TCP peer IP for IPv4 and IPv6")
+
+# 36. Every gateway write is submitted to one bounded FIFO writer. Connection
+# setup is outside g_write_lock and the nonblocking frame write has one deadline.
+writer_queue = section(udpgw, "static int submit_write_job(",
+                       "static void maybe_send_keepalive(")
+queued_send = section(udpgw, "static int send_frame(",
+                      "static void *gateway_writer_main(")
+require("#define GW_MAX_PENDING_WRITES 256U" in udpgw and
+        "g_write_queue_count >= GW_MAX_PENDING_WRITES" in writer_queue and
+        "pthread_cond_wait(&g_cond, &g_lock)" in writer_queue and
+        "result = process_datagram_now(" in writer_queue and
+        "return submit_write_job(job);" in queued_send and
+        "GW_WRITE_TIMEOUT_MS 750U" in udpgw and
+        "write_full_until(fd, frame, length, deadline_ms)" in udpgw and
+        "start_joinable_worker(&g_writer_thread, gateway_writer_main, NULL)" in udpgw and
+        "pthread_join(g_writer_thread, NULL)" in udpgw and
+        "GW_RECONNECT_BACKOFF_MS 1000U" in udpgw and
+        "if (g_gateway_retry_after_ms > now)" in udpgw and
+        "g_gateway_retry_after_ms = now_ms() + GW_RECONNECT_BACKOFF_MS;" in udpgw,
+        "UDPGW gateway writes are not serialized through a bounded FIFO with shutdown ownership and reconnect backoff")
+
+print("PASS: thirty-six SSH-Core regression guard groups")

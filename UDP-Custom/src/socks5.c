@@ -84,11 +84,19 @@ struct s5_io_stats {
     uint64_t poll_timeouts;
     uint64_t poll_wait_ns;
     uint64_t pending_bytes_peak;
+    uint64_t quic_poll_calls;
+    uint64_t quic_socket_readable;
+    uint64_t quic_service_gap_ns_max;
+    uint64_t quic_poll_duration_ns_max;
+    uint64_t loop_start_gap_ns_max;
+    uint64_t loop_work_ns_max;
+    uint64_t last_quic_service_ns;
+    uint64_t last_loop_start_ns;
 };
 static void s5_error(char *dst,size_t cap,const char *s){if(dst&&cap)(void)snprintf(dst,cap,"%s",s?s:"SOCKS5 error");}
 static int s5_debug_enabled(void)
 {
-    const char *value = getenv("UDPC_DEBUG");
+    const char *value = getenv("DEBUG_LOG");
     return value != NULL && strcmp(value, "1") == 0;
 }
 static uint64_t s5_monotonic_ms(void){
@@ -125,6 +133,12 @@ static void s5_log_quic_stats(struct udpc_hysteria_client*client,uint64_t start_
         "rtt_ms_latest/min/smoothed/var=%.3f/%.3f/%.3f/%.3f "
         "cwnd_bytes=%llu ssthresh_bytes=%llu in_flight_bytes=%llu pto_ms=%.3f "
         "stream_loss_pkts=%llu active_tcp_streams=%llu "
+        "udp_socket_rcvbuf_bytes=%llu udp_socket_rxq_drops=%llu "
+        "udp_tx_queue=%llu/%llu udp_tx_queue_dropped=%llu "
+        "udp_dgrams_accepted=%llu udp_dgram_rx_cb/rx=%llu/%llu "
+        "udp_dgram_fragments/reassembled=%llu/%llu "
+        "udp_dgram_decode/session/oversize/queue_drop=%llu/%llu/%llu/%llu "
+        "udp_dgram_last/max_cb=%llu/%llu peer/local_max_frame=%llu/%llu last_dgram_wire=%llu "
         "tx_udp=%llu rx_udp=%llu rx_quic=%llu "
         "rx_discard=%llu rx_error=%llu xplus_error=%llu truncated=%llu "
         "udp_tx_congestion_dropped=%llu\n",
@@ -139,6 +153,25 @@ static void s5_log_quic_stats(struct udpc_hysteria_client*client,uint64_t start_
         (double)st.pto_ns/1000000.0,
         (unsigned long long)st.stream_loss_packets,
         (unsigned long long)st.active_tcp_streams,
+        (unsigned long long)st.udp_socket_rcvbuf_bytes,
+        (unsigned long long)st.udp_socket_rxq_drops,
+        (unsigned long long)st.udp_tx_queue_count,
+        (unsigned long long)st.udp_tx_queue_bytes,
+        (unsigned long long)st.datagrams_tx_queue_dropped,
+        (unsigned long long)st.datagrams_accepted,
+        (unsigned long long)st.datagram_callbacks,
+        (unsigned long long)st.datagrams_received,
+        (unsigned long long)st.datagram_fragments_fed,
+        (unsigned long long)st.datagram_messages_reassembled,
+        (unsigned long long)st.datagrams_decode_failed,
+        (unsigned long long)st.datagrams_session_mismatch,
+        (unsigned long long)st.datagrams_oversize_dropped,
+        (unsigned long long)st.datagrams_queue_dropped,
+        (unsigned long long)st.last_callback_datagram_len,
+        (unsigned long long)st.max_callback_datagram_len,
+        (unsigned long long)st.peer_max_datagram_frame_size,
+        (unsigned long long)st.local_max_datagram_frame_size,
+        (unsigned long long)st.last_datagram_wire_len,
         (unsigned long long)st.tx_packets,
         (unsigned long long)st.rx_packets,
         (unsigned long long)st.quic_rx_packets,
@@ -179,6 +212,26 @@ static void s5_log_quic_stats(struct udpc_hysteria_client*client,uint64_t start_
         (unsigned long long)io->poll_wakeups,
         (unsigned long long)io->poll_timeouts,
         (double)io->poll_wait_ns/1000000.0);
+    fprintf(stderr,
+        "[QUIC-RX-BATCH] sample=%s batches=%llu datagrams=%llu max_batch=%llu "
+        "limit_hits=%llu max_drain_us=%.3f\n",
+        sample,
+        (unsigned long long)st.rx_batch_count,
+        (unsigned long long)st.rx_batch_packets,
+        (unsigned long long)st.rx_batch_max_packets,
+        (unsigned long long)st.rx_batch_limit_hits,
+        (double)st.rx_batch_duration_ns_max/1000.0);
+    fprintf(stderr,
+        "[SOCKS-EVENT] sample=%s quic_poll_calls=%llu socket_readable=%llu "
+        "service_gap_max_ms=%.3f poll_max_ms=%.3f loop_start_gap_max_ms=%.3f "
+        "loop_work_max_ms=%.3f\n",
+        sample,
+        (unsigned long long)io->quic_poll_calls,
+        (unsigned long long)io->quic_socket_readable,
+        (double)io->quic_service_gap_ns_max/1000000.0,
+        (double)io->quic_poll_duration_ns_max/1000000.0,
+        (double)io->loop_start_gap_ns_max/1000000.0,
+        (double)io->loop_work_ns_max/1000000.0);
 }
 static uint16_t s5_be16(const uint8_t*p){return(uint16_t)(((uint16_t)p[0]<<8)|p[1]);}
 static void s5_put16(uint8_t*p,uint16_t v){p[0]=(uint8_t)(v>>8);p[1]=(uint8_t)v;}
@@ -379,7 +432,7 @@ static int s5_pending_handle_request(
         }
         if (udpc_hysteria_tcp_open_start(client, host, port, &stream, error, cap) != 0) {
             if (s5_debug_enabled())
-                fprintf(stderr, "[UDPC-DEBUG] TCP CONNECT open start failed for %s:%u: %s\n",
+                fprintf(stderr, "[DEBUG_LOG][SOCKS5] TCP CONNECT open start failed for %s:%u: %s\n",
                     host, (unsigned int)port,
                     error && cap && error[0] ? error : "unknown error");
             s5_pending_queue_reply(pending, S5_FAIL);
@@ -411,7 +464,7 @@ static int s5_pending_handle_request(
             else if (ua == NULL) ua = &uas[i];
         }
         if (s5_debug_enabled())
-            fprintf(stderr, "[UDPC-DEBUG] UDP ASSOCIATE: ATYP=%u active=%zu/%u\n",
+            fprintf(stderr, "[DEBUG_LOG][SOCKS5] UDP ASSOCIATE: ATYP=%u active=%zu/%u\n",
                     (unsigned int)atyp, active, (unsigned int)S5_MAX_UDP_ASSOC);
         if (ua == NULL) {
             s5_pending_queue_reply(pending, S5_FAIL);
@@ -421,7 +474,7 @@ static int s5_pending_handle_request(
         if (s5_make_udp(pending->fd, &relay, &bound, &bound_len) != 0) {
             saved_errno = errno;
             if (s5_debug_enabled())
-                fprintf(stderr, "[UDPC-DEBUG] UDP relay creation failed: %s\n",
+                fprintf(stderr, "[DEBUG_LOG][SOCKS5] UDP relay creation failed: %s\n",
                         strerror(saved_errno));
             s5_pending_queue_reply(pending, S5_FAIL);
             return 0;
@@ -430,14 +483,14 @@ static int s5_pending_handle_request(
             saved_errno = errno;
             close(relay);
             if (s5_debug_enabled())
-                fprintf(stderr, "[UDPC-DEBUG] UDP control peer lookup failed: %s\n",
+                fprintf(stderr, "[DEBUG_LOG][SOCKS5] UDP control peer lookup failed: %s\n",
                         strerror(saved_errno));
             s5_pending_queue_reply(pending, S5_FAIL);
             return 0;
         }
         if (udpc_hysteria_udp_session_open_start(client, &session, error, cap) != 0) {
             if (s5_debug_enabled())
-                fprintf(stderr, "[UDPC-DEBUG] UDP association open start failed: %s\n",
+                fprintf(stderr, "[DEBUG_LOG][SOCKS5] UDP association open start failed: %s\n",
                     error && cap && error[0] ? error : "unknown error");
             close(relay);
             s5_pending_queue_reply(pending, S5_FAIL);
@@ -641,12 +694,12 @@ static void s5_process_udp(struct s5_udp_assoc*ua){
                         p.host,(unsigned int)p.port,err);
             }else if(accepted_frames == 0){
                 if(s5_debug_enabled())
-                    fprintf(stderr,"[UDPC-DEBUG] UDP datagram dropped by QUIC congestion control: %s:%u\n",
+                    fprintf(stderr,"[DEBUG_LOG][SOCKS5] UDP datagram dropped by QUIC congestion control: %s:%u\n",
                             p.host,(unsigned int)p.port);
             }else{
                 ua->outbound_packets++;
                 if(ua->outbound_packets==1)
-                    fprintf(stderr,"[SOCKS5-UDP] first client datagram accepted: destination=%s:%u payload_bytes=%zu\n",
+                    fprintf(stderr,"[SOCKS5-UDP] first client datagram queued for QUIC: destination=%s:%u payload_bytes=%zu\n",
                             p.host,(unsigned int)p.port,p.payload_len);
             }
         }
@@ -702,6 +755,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
     int listener,quic_fd;size_t i;
     size_t tx_rr_cursor=0;
     int need_immediate_poll=0;
+    int fatal_error=0;
     struct s5_io_stats io_stats;
     uint64_t stats_start_ms,next_stats_ms;
     if(!client||!address){s5_error(error,cap,"Hysteria client and SOCKS5 listen address are required");return-1;}
@@ -727,12 +781,21 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
         nfds_t nf=0;int pr;
         int poll_timeout_ms;
         uint64_t poll_start_ns,poll_end_ns;
+        uint64_t loop_start_ns=s5_monotonic_ns(), loop_end_ns;
+        uint64_t service_start_ns, service_end_ns;
         io_stats.loop_iterations++;
+        if (io_stats.last_loop_start_ns != 0 &&
+            loop_start_ns >= io_stats.last_loop_start_ns &&
+            loop_start_ns - io_stats.last_loop_start_ns >
+                io_stats.loop_start_gap_ns_max)
+            io_stats.loop_start_gap_ns_max =
+                loop_start_ns - io_stats.last_loop_start_ns;
+        io_stats.last_loop_start_ns = loop_start_ns;
         for(i=0;i<S5_MAX_PENDING;i++){
             if(pending[i].active &&
                s5_monotonic_ms() >= pending[i].deadline_ms){
                 if(s5_debug_enabled())
-                    fprintf(stderr,"[UDPC-DEBUG] SOCKS5 handshake timed out\n");
+                    fprintf(stderr,"[DEBUG_LOG][SOCKS5] SOCKS5 handshake timed out\n");
                 s5_pending_drop(&pending[i]);
             }
         }
@@ -753,6 +816,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
             struct s5_tcp_peer *p=&peers[i];
             short ev=0;
             size_t capacity;
+            int hold_hup_wait = 0;
             if(p->fd<0)continue;
             capacity = (!p->opening && p->stream != NULL)
                 ? udpc_hysteria_tcp_write_capacity(p->stream) : 0u;
@@ -765,15 +829,20 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                 if(!p->local_eof && capacity>0)
                     p->poll_hold_hup=0;
                 else if(!p->local_eof && capacity==0)
-                    continue; /* Do not poll a HUP fd until upload capacity returns. */
+                    hold_hup_wait=1;
             }
             if(p->local_eof && p->pending_off==p->pending_len)
                 continue; /* No local reads remain; RX is sent directly when QUIC data arrives. */
             if(p->reply_len>p->reply_off)ev|=POLLOUT;
             else if(!p->opening){
-                if(!p->local_eof && capacity>0)ev|=POLLIN;
+                if(!p->local_eof && capacity>0 && !hold_hup_wait)ev|=POLLIN;
                 if(p->pending_off<p->pending_len)ev|=POLLOUT;
             }
+            /*
+             * A held HUP must suppress further reads, not writes. Keep the fd
+             * polled for POLLOUT whenever QUIC download data is waiting.
+             */
+            if(ev==0)continue;
             fds[nf]=(struct pollfd){p->fd,ev,0};map[nf].kind=4;map[nf].idx=i;nf++;
         }
         for(i=0;i<S5_MAX_PENDING;i++)if(pending[i].active){
@@ -792,8 +861,10 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
         if(poll_end_ns>=poll_start_ns)io_stats.poll_wait_ns+=poll_end_ns-poll_start_ns;
         if(pr>0)io_stats.poll_wakeups++;
         else if(pr==0)io_stats.poll_timeouts++;
+        if(pr>0 && (fds[1].revents & POLLIN))
+            io_stats.quic_socket_readable++;
         if(pr<0&&errno==EINTR&&stop&&*stop)break;
-        if(pr<0&&errno!=EINTR){if(error&&cap)snprintf(error,cap,"poll SOCKS5: %s",strerror(errno));break;}
+        if(pr<0&&errno!=EINTR){if(error&&cap)snprintf(error,cap,"poll SOCKS5: %s",strerror(errno));fatal_error=1;break;}
         /*
          * Drain QUIC input/ACKs and process due timers before handling local UDP
          * relays, even when another fd woke poll or the timer just expired.
@@ -801,8 +872,26 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
         if(pr>=0 && (pr==0 ||
            (fds[1].revents&(POLLIN|POLLOUT|POLLERR|POLLHUP)) ||
            udpc_hysteria_next_timeout_ms(client)==0)) {
-            if(udpc_hysteria_poll(client,0,error,cap)){
+            int quic_poll_rv;
+            service_start_ns = s5_monotonic_ns();
+            if (io_stats.last_quic_service_ns != 0 &&
+                service_start_ns >= io_stats.last_quic_service_ns &&
+                service_start_ns - io_stats.last_quic_service_ns >
+                    io_stats.quic_service_gap_ns_max)
+                io_stats.quic_service_gap_ns_max =
+                    service_start_ns - io_stats.last_quic_service_ns;
+            quic_poll_rv = udpc_hysteria_poll(client,0,error,cap);
+            service_end_ns = s5_monotonic_ns();
+            io_stats.quic_poll_calls++;
+            if (service_end_ns >= service_start_ns &&
+                service_end_ns - service_start_ns >
+                    io_stats.quic_poll_duration_ns_max)
+                io_stats.quic_poll_duration_ns_max =
+                    service_end_ns - service_start_ns;
+            io_stats.last_quic_service_ns = service_end_ns;
+            if(quic_poll_rv){
                 if(error&&cap)fprintf(stderr,"SOCKS5 QUIC pump: %s\n",error);
+                fatal_error=1;
                 break;
             }
         }
@@ -816,7 +905,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                     if(fd<0){
                         if(errno==EINTR)continue;
                         if(errno!=EAGAIN&&errno!=EWOULDBLOCK&&s5_debug_enabled())
-                            fprintf(stderr,"[UDPC-DEBUG] SOCKS accept failed: %s\n",strerror(errno));
+                            fprintf(stderr,"[DEBUG_LOG][SOCKS5] SOCKS accept failed: %s\n",strerror(errno));
                         break;
                     }
                     if(s5_nonblock(fd)!=0){close(fd);continue;}
@@ -956,7 +1045,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                             if(s5_debug_enabled()) {
                                 int saved_errno = errno;
                                 fprintf(stderr,
-                                    "[UDPC-DEBUG] local TCP send on POLLHUP: errno=%d (%s)\n",
+                                    "[DEBUG_LOG][SOCKS5] local TCP send on POLLHUP: errno=%d (%s)\n",
                                     saved_errno, strerror(saved_errno));
                             }
                             s5_drop_peer(p);
@@ -967,7 +1056,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                         if(s5_debug_enabled()) {
                             int saved_errno = n < 0 ? errno : 0;
                             fprintf(stderr,
-                                "[UDPC-DEBUG] local TCP send failed: result=%zd errno=%d (%s)\n",
+                                "[DEBUG_LOG][SOCKS5] local TCP send failed: result=%zd errno=%d (%s)\n",
                                 n, saved_errno,
                                 saved_errno ? strerror(saved_errno) : "not set");
                         }
@@ -1021,7 +1110,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
             int open_rv=udpc_hysteria_tcp_open_progress(p->stream,error,cap);
             if(open_rv<0){
                 if(s5_debug_enabled())
-                    fprintf(stderr,"[UDPC-DEBUG] Hysteria TCP stream open failed for %s:%u: %s\n",
+                    fprintf(stderr,"[DEBUG_LOG][SOCKS5] Hysteria TCP stream open failed for %s:%u: %s\n",
                             p->destination_host,(unsigned int)p->destination_port,
                             error&&cap&&error[0]?error:"unknown error");
                 udpc_hysteria_tcp_close(p->stream);
@@ -1040,7 +1129,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                     ua->session,error,cap);
                 if(open_rv<0){
                     if(s5_debug_enabled())
-                        fprintf(stderr,"[UDPC-DEBUG] Hysteria UDP association open failed: %s\n",
+                        fprintf(stderr,"[DEBUG_LOG][SOCKS5] Hysteria UDP association open failed: %s\n",
                                 error&&cap&&error[0]?error:"unknown error");
                     udpc_hysteria_udp_session_close(ua->session);
                     ua->session=NULL;
@@ -1074,7 +1163,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                         peers[idx].stream,error,cap);
                     if(progress_rv<0){
                         if(s5_debug_enabled())
-                            fprintf(stderr,"[UDPC-DEBUG] TCP stream write progress failed for %s:%u: %s\n",
+                            fprintf(stderr,"[DEBUG_LOG][SOCKS5] TCP stream write progress failed for %s:%u: %s\n",
                                 peers[idx].destination_host,
                                 (unsigned int)peers[idx].destination_port,
                                 error&&cap&&error[0]?error:"unknown error");
@@ -1130,7 +1219,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                     if(s5_debug_enabled()) {
                         int saved_errno = sent < 0 ? errno : 0;
                         fprintf(stderr,
-                            "[UDPC-DEBUG] local TCP RX-drain send failed: result=%zd errno=%d (%s)\n",
+                            "[DEBUG_LOG][SOCKS5] local TCP RX-drain send failed: result=%zd errno=%d (%s)\n",
                             sent, saved_errno,
                             saved_errno ? strerror(saved_errno) : "not set");
                     }
@@ -1159,7 +1248,17 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
         /* Send batched MAX_STREAM_DATA/MAX_DATA updates without a second RX drain. */
         if(udpc_hysteria_flush(client,error,cap)){
             if(error&&cap)fprintf(stderr,"SOCKS5 QUIC flush: %s\n",error);
+            fatal_error=1;
             break;
+        }
+        loop_end_ns = s5_monotonic_ns();
+        if (loop_end_ns >= loop_start_ns && poll_end_ns >= poll_start_ns) {
+            uint64_t iteration_ns = loop_end_ns - loop_start_ns;
+            uint64_t poll_ns = poll_end_ns - poll_start_ns;
+            uint64_t work_ns = iteration_ns > poll_ns
+                ? iteration_ns - poll_ns : 0;
+            if (work_ns > io_stats.loop_work_ns_max)
+                io_stats.loop_work_ns_max = work_ns;
         }
         {
             uint64_t now_ms=s5_monotonic_ms();
@@ -1174,6 +1273,11 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
     for(i=0;i<S5_MAX_TCP;i++)s5_drop_peer(&peers[i]);
     for(i=0;i<S5_MAX_UDP_ASSOC;i++)s5_drop_udp(&uas[i]);
     for(i=0;i<S5_MAX_PENDING;i++)s5_pending_drop(&pending[i]);
+    if(fatal_error){
+        if(error&&cap&&error[0]=='\0')
+            s5_error(error,cap,"SOCKS5 event loop stopped after a fatal transport error");
+        return -1;
+    }
     if(error&&cap)error[0]=0;
     return 0;
 }

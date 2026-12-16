@@ -3,17 +3,17 @@ set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../../.." && pwd)
-PROJECT_DIR="$REPO_ROOT/UDP- Custom"
+PROJECT_DIR="$REPO_ROOT/UDP-Custom"
 SDK_ROOT=${OPENWRT_SDK_ROOT:?Set OPENWRT_SDK_ROOT to the extracted OpenWrt 25.12.5 x86/64 SDK}
 SDK_ROOT=$(CDPATH= cd -- "$SDK_ROOT" && pwd)
 JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
 OUT_DIR="$PROJECT_DIR/.build/openwrt25-x86_64"
 DEPS_DIR="$OUT_DIR/deps"
-NGTCP2_VERSION=1.7.0
-NGTCP2_SHA256=e07c79090f96f6738fabab2129657c53f0cc05164de3662592581ca5425617b1
+NGTCP2_VERSION=1.26.0
+NGTCP2_SHA256=7804aa0fa1c39942ba322a90805824c37231f7675b08d0c3cc4332858a7b085e
 NGTCP2_ARCHIVE="$DEPS_DIR/ngtcp2-$NGTCP2_VERSION.tar.xz"
 NGTCP2_SOURCE="$DEPS_DIR/ngtcp2-$NGTCP2_VERSION"
-NGTCP2_BUILD="$DEPS_DIR/ngtcp2-build"
+NGTCP2_BUILD="$DEPS_DIR/ngtcp2-build-$NGTCP2_VERSION"
 PACKAGE_NAME=udp-custom
 
 printf '%s\n' "== OpenWrt SDK: 25.12.5 / x86/64 =="
@@ -132,6 +132,16 @@ if [ ! -d "$NGTCP2_SOURCE" ]; then
     tar -xJf "$NGTCP2_ARCHIVE" -C "$DEPS_DIR"
 fi
 
+NGTCP2_DEBUG_PATCH="$PROJECT_DIR/patches/ngtcp2/0001-debug-log-internal-errors.patch"
+test -s "$NGTCP2_DEBUG_PATCH"
+if ! grep -Fq 'reason=stream_reorder_buffer_fragmented' "$NGTCP2_SOURCE/lib/ngtcp2_strm.c" ||
+   ! grep -Fq 'reason=glitch_rate_limit_exceeded' "$NGTCP2_SOURCE/lib/ngtcp2_conn.c"; then
+    patch -d "$NGTCP2_SOURCE" -p1 --forward --batch < "$NGTCP2_DEBUG_PATCH"
+fi
+grep -Fq 'ngtcp2_debug_log' "$NGTCP2_SOURCE/lib/ngtcp2_conn.c"
+grep -Fq 'reason=stream_reorder_buffer_fragmented' "$NGTCP2_SOURCE/lib/ngtcp2_strm.c"
+grep -Fq 'reason=glitch_rate_limit_exceeded' "$NGTCP2_SOURCE/lib/ngtcp2_conn.c"
+
 export CC="$TARGET_CC"
 export AR="$TARGET_AR"
 export RANLIB="$TARGET_RANLIB"
@@ -199,6 +209,23 @@ fi
 "$TARGET_READELF" -h "$OUT_DIR/udp-custom" | grep -q 'Machine:.*X86-64'
 "$TARGET_READELF" -l "$OUT_DIR/udp-custom" | grep -q 'Requesting program interpreter'
 "$TARGET_READELF" -d "$OUT_DIR/udp-custom" > "$OUT_DIR/dynamic-dependencies.txt"
+
+if [ "${SKIP_PACKAGE_BUILD:-0}" = "1" ]; then
+    {
+        printf '%s\n' "OpenWrt release: 25.12.5"
+        printf '%s\n' "Target: x86/64"
+        printf '%s\n' "Architecture: x86_64"
+        printf '%s\n' "Compiler: $TARGET_CC"
+        printf '%s\n' "ngtcp2: $NGTCP2_VERSION (GnuTLS backend)"
+        printf '%s\n' "Binary: udp-custom"
+        printf '%s\n' "Package: skipped (runtime-only build)"
+        printf '%s\n' "Runtime: OpenWrt-compatible binary only"
+    } > "$OUT_DIR/BUILD_INFO.txt"
+    printf '%s\n' "PASS: OpenWrt 25.12.5 x86_64 UDP Custom runtime binary produced; APK build skipped."
+    printf 'Binary size: '
+    wc -c < "$OUT_DIR/udp-custom"
+    exit 0
+fi
 
 printf '%s\n' "== Build installable OpenWrt 25.12.5 x86_64 APK =="
 PACKAGE_DIR="$SDK_ROOT/package/$PACKAGE_NAME"

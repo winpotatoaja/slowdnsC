@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <unistd.h>
 
 #define DEFAULT_CONFIG_FILE "/etc/udp-custom.conf"
 
@@ -24,15 +25,115 @@ struct app_config {
     unsigned int receive_window_mib;
     unsigned int connection_receive_window_mib;
     unsigned int udp_idle_timeout_sec;
+    unsigned int max_udp_datagram_wire_size;
     int disable_pmtud;
 };
 
 static volatile sig_atomic_t stopped = 0;
+static volatile sig_atomic_t stop_signal = 0;
+
+static const char *signal_name(int signal_number)
+{
+    switch (signal_number) {
+    case SIGHUP: return "SIGHUP";
+    case SIGINT: return "SIGINT";
+    case SIGQUIT: return "SIGQUIT";
+    case SIGILL: return "SIGILL";
+    case SIGABRT: return "SIGABRT";
+    case SIGFPE: return "SIGFPE";
+    case SIGKILL: return "SIGKILL";
+    case SIGSEGV: return "SIGSEGV";
+    case SIGPIPE: return "SIGPIPE";
+    case SIGALRM: return "SIGALRM";
+    case SIGTERM: return "SIGTERM";
+#ifdef SIGBUS
+    case SIGBUS: return "SIGBUS";
+#endif
+    default: return "unknown signal";
+    }
+}
 
 static void on_signal(int signal_number)
 {
-    (void)signal_number;
+    stop_signal = signal_number;
     stopped = 1;
+}
+
+static void on_fatal_signal(int signal_number)
+{
+    const char *message = NULL;
+    size_t length = 0;
+
+    switch (signal_number) {
+    case SIGILL:
+        message = "FATAL: udp-custom received SIGILL\n";
+        length = sizeof("FATAL: udp-custom received SIGILL\n") - 1u;
+        break;
+    case SIGABRT:
+        message = "FATAL: udp-custom received SIGABRT\n";
+        length = sizeof("FATAL: udp-custom received SIGABRT\n") - 1u;
+        break;
+    case SIGFPE:
+        message = "FATAL: udp-custom received SIGFPE\n";
+        length = sizeof("FATAL: udp-custom received SIGFPE\n") - 1u;
+        break;
+    case SIGSEGV:
+        message = "FATAL: udp-custom received SIGSEGV\n";
+        length = sizeof("FATAL: udp-custom received SIGSEGV\n") - 1u;
+        break;
+    case SIGPIPE:
+        message = "FATAL: udp-custom received SIGPIPE\n";
+        length = sizeof("FATAL: udp-custom received SIGPIPE\n") - 1u;
+        break;
+#ifdef SIGBUS
+    case SIGBUS:
+        message = "FATAL: udp-custom received SIGBUS\n";
+        length = sizeof("FATAL: udp-custom received SIGBUS\n") - 1u;
+        break;
+#endif
+    default:
+        message = "FATAL: udp-custom received a fatal signal\n";
+        length = sizeof("FATAL: udp-custom received a fatal signal\n") - 1u;
+        break;
+    }
+    if (message != NULL && length > 0)
+        (void)write(STDERR_FILENO, message, length);
+
+    /*
+     * SA_RESETHAND restored the default disposition on entry. Re-raise after
+     * the async-signal-safe log write so fatal signals retain their real
+     * termination status for the supervisor's wait(2).
+     */
+    (void)kill(getpid(), signal_number);
+}
+
+static void install_fatal_signal_handlers(void)
+{
+    static const int fatal_signals[] = {
+        SIGILL, SIGABRT, SIGFPE, SIGSEGV, SIGPIPE,
+#ifdef SIGBUS
+        SIGBUS,
+#endif
+    };
+    struct sigaction action;
+    size_t i;
+
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = on_fatal_signal;
+    action.sa_flags = SA_RESETHAND;
+    sigemptyset(&action.sa_mask);
+    for (i = 0; i < sizeof(fatal_signals) / sizeof(fatal_signals[0]); i++) {
+        if (sigaction(fatal_signals[i], &action, NULL) != 0)
+            fprintf(stderr, "WARN: cannot install diagnostic handler for %s: %s\n",
+                    signal_name(fatal_signals[i]), strerror(errno));
+    }
+}
+
+static void log_requested_shutdown(void)
+{
+    if (stopped && stop_signal != 0)
+        fprintf(stderr, "INFO: UDP Custom shutdown requested by %s (%d)\n",
+                signal_name(stop_signal), (int)stop_signal);
 }
 
 static char *trim(char *value)
@@ -219,6 +320,16 @@ static int load_config(const char *path, struct app_config *config,
                 goto done;
             }
             config->udp_idle_timeout_sec = (unsigned int)parsed;
+        } else if (strcmp(key, "max_udp_datagram_wire_size") == 0) {
+            uint64_t parsed;
+            if (parse_u64(value, &parsed) != 0 || parsed < 256 || parsed > 1200) {
+                if (error && error_cap)
+                    (void)snprintf(error, error_cap,
+                        "config line %lu: max_udp_datagram_wire_size must be 256-1200",
+                        line_number);
+                goto done;
+            }
+            config->max_udp_datagram_wire_size = (unsigned int)parsed;
         } else if (strcmp(key, "disable_pmtud") == 0) {
             if (strcmp(value, "true") == 0 || strcmp(value, "1") == 0)
                 config->disable_pmtud = 1;
@@ -382,6 +493,8 @@ int main(int argc, char **argv)
     client_config.connection_receive_window_mib =
         config.connection_receive_window_mib;
     client_config.udp_idle_timeout_sec = config.udp_idle_timeout_sec;
+    client_config.max_udp_datagram_wire_size =
+        config.max_udp_datagram_wire_size;
     client_config.disable_pmtud = config.disable_pmtud;
 
     memset(&signal_action, 0, sizeof(signal_action));
@@ -389,15 +502,20 @@ int main(int argc, char **argv)
     sigemptyset(&signal_action.sa_mask);
     (void)sigaction(SIGINT, &signal_action, NULL);
     (void)sigaction(SIGTERM, &signal_action, NULL);
+    install_fatal_signal_handlers();
 
     if (udpc_hysteria_connect(&client_config, &client, &result,
                               error, sizeof(error)) != 0) {
-        if (stopped) return 0;
+        if (stopped) {
+            log_requested_shutdown();
+            return 0;
+        }
         fprintf(stderr, "ERROR: UDP Custom connect: %s\n", error);
         return 1;
     }
     if (stopped) {
         udpc_hysteria_close(client);
+        log_requested_shutdown();
         return 0;
     }
 
@@ -416,9 +534,11 @@ int main(int argc, char **argv)
                           error, sizeof(error)) != 0) {
         fprintf(stderr, "ERROR: SOCKS5: %s\n", error);
         udpc_hysteria_close(client);
+        log_requested_shutdown();
         return 1;
     }
 
     udpc_hysteria_close(client);
+    log_requested_shutdown();
     return 0;
 }

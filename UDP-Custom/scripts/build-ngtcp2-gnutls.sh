@@ -4,11 +4,11 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 DEPS_DIR="$ROOT_DIR/.build/quic-deps"
 PREFIX="$DEPS_DIR/install"
-VERSION=1.7.0
+VERSION=1.26.0
 ARCHIVE="$DEPS_DIR/ngtcp2-$VERSION.tar.xz"
 SOURCE_DIR="$DEPS_DIR/ngtcp2-$VERSION"
-BUILD_DIR="$DEPS_DIR/ngtcp2-build"
-SHA256=e07c79090f96f6738fabab2129657c53f0cc05164de3662592581ca5425617b1
+BUILD_DIR="$DEPS_DIR/ngtcp2-build-$VERSION"
+SHA256=7804aa0fa1c39942ba322a90805824c37231f7675b08d0c3cc4332858a7b085e
 
 mkdir -p "$DEPS_DIR"
 if [ ! -f "$ARCHIVE" ]; then
@@ -18,6 +18,16 @@ printf '%s  %s\n' "$SHA256" "$ARCHIVE" | sha256sum -c -
 if [ ! -d "$SOURCE_DIR" ]; then
     tar -xJf "$ARCHIVE" -C "$DEPS_DIR"
 fi
+
+DEBUG_PATCH="$ROOT_DIR/patches/ngtcp2/0001-debug-log-internal-errors.patch"
+test -s "$DEBUG_PATCH"
+if ! grep -Fq 'reason=stream_reorder_buffer_fragmented' "$SOURCE_DIR/lib/ngtcp2_strm.c" ||
+   ! grep -Fq 'reason=glitch_rate_limit_exceeded' "$SOURCE_DIR/lib/ngtcp2_conn.c"; then
+    patch -d "$SOURCE_DIR" -p1 --forward --batch < "$DEBUG_PATCH"
+fi
+grep -Fq 'ngtcp2_debug_log' "$SOURCE_DIR/lib/ngtcp2_conn.c"
+grep -Fq 'reason=stream_reorder_buffer_fragmented' "$SOURCE_DIR/lib/ngtcp2_strm.c"
+grep -Fq 'reason=glitch_rate_limit_exceeded' "$SOURCE_DIR/lib/ngtcp2_conn.c"
 cmake -S "$SOURCE_DIR" -B "$BUILD_DIR" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$PREFIX" \

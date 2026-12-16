@@ -101,6 +101,23 @@ static int ring_free(const spsc_rb_t *q)
     return used >= (int)q->capacity ? 0 : (int)q->capacity - used;
 }
 
+/*
+ * RX-space wake-up handshake: this snapshot pairs with the sequentially
+ * consistent head publication in spsc_rb_commit_read_seq_cst(). It must be called
+ * only after rx_space_waiting has been published, so either this load sees
+ * the consumer's new head or the consumer's matching flag exchange sees the
+ * waiter. Using acquire on this independent atomic alone permits the classic
+ * store-buffering outcome on weakly ordered CPUs.
+ */
+static int ring_free_after_rx_wait_publish(const spsc_rb_t *q)
+{
+    uint32_t head = __atomic_load_n(&q->head.value, __ATOMIC_SEQ_CST);
+    uint32_t tail = __atomic_load_n(&q->tail.value, __ATOMIC_ACQUIRE);
+    uint32_t used = (uint32_t)(tail - head);
+    if (used > q->capacity) used = q->capacity;
+    return used >= q->capacity ? 0 : (int)(q->capacity - used);
+}
+
 /* Nonblocking readiness probe used after an RX burst; never waits for TX. */
 static int tls_socket_writable_now(int fd)
 {
@@ -788,36 +805,36 @@ static void *tls_engine_thread(void *opaque)
 
         /*
          * When the RX ring is full, publish the wait state before sleeping.
-         * Recheck after publishing to close the race where the owner drains
-         * the ring just before the waiter flag becomes visible. If space is
-         * already available, restart the loop and recompute socket interests
-         * rather than polling with a stale, disabled POLLIN mask.
+         * The waiter flag, the post-publication head recheck, the consumer's
+         * head publication, and the consumer's flag exchange form one
+         * sequentially consistent handshake. This prevents both sides from
+         * observing the old state on weakly ordered 32-bit CPUs.
          */
         if (!rx_closed && !write_pending && !read_pending) {
             if (ring_free(&engine->tls_to_ssh) == 0) {
                 __atomic_store_n(&engine->rx_space_waiting, 1,
-                                 __ATOMIC_RELEASE);
-                if (ring_free(&engine->tls_to_ssh) > 0) {
+                                 __ATOMIC_SEQ_CST);
+                if (ring_free_after_rx_wait_publish(&engine->tls_to_ssh) > 0) {
                     __atomic_store_n(&engine->rx_space_waiting, 0,
-                                     __ATOMIC_RELEASE);
+                                     __ATOMIC_SEQ_CST);
                     continue;
                 }
             } else {
                 __atomic_store_n(&engine->rx_space_waiting, 0,
-                                 __ATOMIC_RELEASE);
+                                 __ATOMIC_SEQ_CST);
                 if (!(socket_events & POLLIN))
                     continue;
             }
         } else {
             __atomic_store_n(&engine->rx_space_waiting, 0,
-                             __ATOMIC_RELEASE);
+                             __ATOMIC_SEQ_CST);
         }
 
         /*
          * poll() reports POLLERR/POLLHUP even when events == 0. Do not keep
          * the socket in the poll set when there is no work to do, or after a
          * known HUP while the RX ring is full. The owner signals worker_event_fd
-         * only when it consumes bytes while this RX-space waiter is registered.
+         * when the SSH owner consumes bytes while this RX-space waiter is registered.
          */
         int socket_wait_fd = engine->socket_fd;
         if (socket_events == 0 ||
@@ -1328,7 +1345,7 @@ ssize_t tls_engine_recv(tls_engine_t *engine, void *data, size_t length)
         size_t amount = length - copied;
         if (amount > available) amount = available;
         memcpy((uint8_t *)data + copied, span, amount);
-        if (spsc_rb_commit_read(&engine->tls_to_ssh, ticket, amount) != 0)
+        if (spsc_rb_commit_read_seq_cst(&engine->tls_to_ssh, ticket, amount) != 0)
             return copied ? (ssize_t)copied : -1;
         copied += amount;
     }
@@ -1340,7 +1357,7 @@ ssize_t tls_engine_recv(tls_engine_t *engine, void *data, size_t length)
          * independently by tls_engine_send().
          */
         if (__atomic_exchange_n(&engine->rx_space_waiting, 0,
-                                __ATOMIC_ACQ_REL))
+                                __ATOMIC_SEQ_CST))
             signal_eventfd(engine->worker_event_fd);
         /*
          * RX close_notify/error can be observed while plaintext is still in

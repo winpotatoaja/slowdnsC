@@ -14,8 +14,8 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 WORK_ROOT="$REPO_ROOT/.build/openwrt-matrix/$OPENWRT_VERSION-$OPENWRT_ARCH"
 DEPS_DIR="$WORK_ROOT/deps"
-NGTCP2_VERSION=1.7.0
-NGTCP2_SHA256=e07c79090f96f6738fabab2129657c53f0cc05164de3662592581ca5425617b1
+NGTCP2_VERSION=1.26.0
+NGTCP2_SHA256=7804aa0fa1c39942ba322a90805824c37231f7675b08d0c3cc4332858a7b085e
 SDK_ROOT="$(cd -- "$OPENWRT_SDK_ROOT" && pwd)"
 OUTPUT_ROOT="$REPO_ROOT/core-output"
 JOBS=${JOBS:-4}
@@ -100,12 +100,22 @@ test -e "$SYSROOT/usr/lib/libcrypto.so"
 
 NGTCP2_ARCHIVE="$DEPS_DIR/ngtcp2-$NGTCP2_VERSION.tar.xz"
 NGTCP2_SOURCE="$DEPS_DIR/ngtcp2-$NGTCP2_VERSION"
-NGTCP2_BUILD="$DEPS_DIR/ngtcp2-build"
+NGTCP2_BUILD="$DEPS_DIR/ngtcp2-build-$NGTCP2_VERSION"
 if [ ! -f "$NGTCP2_ARCHIVE" ]; then
   curl -fL --retry 3 --connect-timeout 20 "https://github.com/ngtcp2/ngtcp2/releases/download/v$NGTCP2_VERSION/ngtcp2-$NGTCP2_VERSION.tar.xz" -o "$NGTCP2_ARCHIVE"
 fi
 printf '%s  %s\n' "$NGTCP2_SHA256" "$NGTCP2_ARCHIVE" | sha256sum -c -
 if [ ! -d "$NGTCP2_SOURCE" ]; then tar -xJf "$NGTCP2_ARCHIVE" -C "$DEPS_DIR"; fi
+
+NGTCP2_DEBUG_PATCH="$REPO_ROOT/patches/ngtcp2/0001-debug-log-internal-errors.patch"
+test -s "$NGTCP2_DEBUG_PATCH"
+if ! grep -Fq 'reason=stream_reorder_buffer_fragmented' "$NGTCP2_SOURCE/lib/ngtcp2_strm.c" ||
+   ! grep -Fq 'reason=glitch_rate_limit_exceeded' "$NGTCP2_SOURCE/lib/ngtcp2_conn.c"; then
+  patch -d "$NGTCP2_SOURCE" -p1 --forward --batch < "$NGTCP2_DEBUG_PATCH"
+fi
+grep -Fq 'ngtcp2_debug_log' "$NGTCP2_SOURCE/lib/ngtcp2_conn.c"
+grep -Fq 'reason=stream_reorder_buffer_fragmented' "$NGTCP2_SOURCE/lib/ngtcp2_strm.c"
+grep -Fq 'reason=glitch_rate_limit_exceeded' "$NGTCP2_SOURCE/lib/ngtcp2_conn.c"
 
 export CC="$TARGET_CC" AR="$TARGET_AR" RANLIB="$TARGET_RANLIB"
 export PKG_CONFIG="$HOST_PKG_CONFIG" PKG_CONFIG_SYSROOT_DIR="$SYSROOT"

@@ -101,6 +101,7 @@ cc -O2 -std=gnu11 -pthread -Wall -Wextra \
   -o "$CORE_BIN" \
   SSH-Core/ssh-core.c SSH-Core/tls_engine.c SSH-Core/io_worker_pool.c \
   SSH-Core/client_lifetime.c SSH-Core/io_worker_completion_tracker.c \
+  SSH-Core/udpgw_bridge.c \
   -L"$LIBSSH2_LIBDIR" -Wl,-rpath,"$LIBSSH2_LIBDIR" \
   -lssh2 -lssl -lcrypto -lz
 LD_LIBRARY_PATH="$LIBSSH2_LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
