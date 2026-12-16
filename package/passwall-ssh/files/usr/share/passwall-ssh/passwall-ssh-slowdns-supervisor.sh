@@ -1199,7 +1199,7 @@ log_ssh_failure_details() {
     elif grep -Eiq 'Connection refused' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
         log_error "Connection refused by target SSH service."
     elif grep -Eiq 'kex_exchange_identification|banner exchange|Connection reset by peer|closed by remote host' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
-        log_error "Connection dropped during SSH handshake."
+        log_error "SSH handshake failed."
     elif grep -Eiq 'No route to host|Network is unreachable' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
         log_error "Target SSH server is unreachable via SlowDNS."
     elif grep -Eiq 'Address already in use|forwarding failed' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
