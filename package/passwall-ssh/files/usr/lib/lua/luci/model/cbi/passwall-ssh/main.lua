@@ -1198,33 +1198,6 @@ header_ui.cfgvalue = function()
                 addControl.classList.add('pw-profile-add-top');
             }
 
-            var body = table.tBodies && table.tBodies.length ? table.tBodies[0] : null;
-            if (!body) return;
-
-            var rows = Array.prototype.slice.call(body.rows);
-            rows.sort(function(a, b) {
-                var typeA = (a.cells[0] ? a.cells[0].textContent : '').trim().toLowerCase();
-                var typeB = (b.cells[0] ? b.cells[0].textContent : '').trim().toLowerCase();
-                var nameA = (a.cells[1] ? a.cells[1].textContent : '').trim().toLowerCase();
-                var nameB = (b.cells[1] ? b.cells[1].textContent : '').trim().toLowerCase();
-
-                function typeRank(type) {
-                    if (type.indexOf('slowdns') !== -1) return 2;
-                    if (type.indexOf('udp custom') !== -1) return 3;
-                    return 1;
-                }
-
-                var rankA = typeRank(typeA);
-                var rankB = typeRank(typeB);
-                if (rankA !== rankB) return rankA - rankB;
-                if (nameA < nameB) return -1;
-                if (nameA > nameB) return 1;
-                return 0;
-            });
-
-            rows.forEach(function(row) {
-                body.appendChild(row);
-            });
         }
 
         function initPasswallUI() {
