@@ -14,6 +14,7 @@ HEV_LOG="/var/run/passwall-ssh-hev.log"
 UDPCUSTOM_IPS_FILE="/var/run/passwall-ssh-udpcustom/server.ips"
 UDPCUSTOM_CORE_LOG="/var/run/passwall-ssh-udpcustom/udp-custom.log"
 IPV6_FORWARD_BACKUP="/var/run/passwall-ssh-ipv6-forward.bak"
+IPV6_BYPASS_STATE="/var/run/passwall-ssh-ipv6-bypass.list"
 IPV6_ENABLED=0
 [ -r /proc/net/if_inet6 ] && IPV6_ENABLED=1
 # Kept at the historical path so init cleanup remains backward-compatible.
@@ -137,6 +138,19 @@ resolve_family() {
     fi
 
     printf '%s\n' "$_resolved"
+}
+
+cleanup_ipv6_rules() {
+    if [ "$IPV6_ENABLED" = "1" ]; then
+        if [ -f "$IPV6_BYPASS_STATE" ]; then
+            while IFS= read -r _ip || [ -n "$_ip" ]; do
+                ipv6_ok "$_ip" || continue
+                ip -6 rule del pref "$BYPASS_PREF" to "$_ip/128" table main 2>/dev/null || true
+            done < "$IPV6_BYPASS_STATE"
+        fi
+        ip -6 rule del pref "$ROUTE_PREF" fwmark 1 table "$ROUTE_TABLE" 2>/dev/null || true
+    fi
+    rm -f "$IPV6_BYPASS_STATE"
 }
 
 port_listening() {
@@ -486,11 +500,7 @@ setup_route() {
     while ip -4 rule del pref "$ROUTE_PREF" 2>/dev/null; do :; done
     while ip -4 rule del fwmark 1 table "$ROUTE_TABLE" 2>/dev/null; do :; done
 
-    if [ "$IPV6_ENABLED" = "1" ]; then
-        while ip -6 rule del pref "$BYPASS_PREF" 2>/dev/null; do :; done
-        while ip -6 rule del pref "$ROUTE_PREF" 2>/dev/null; do :; done
-        while ip -6 rule del fwmark 1 table "$ROUTE_TABLE" 2>/dev/null; do :; done
-    fi
+    cleanup_ipv6_rules
 
     if [ -n "$LAN_SUBNET" ]; then
         ip -4 route replace "$LAN_SUBNET" dev "$LAN_IF" table "$ROUTE_TABLE" 2>/dev/null
@@ -511,8 +521,19 @@ setup_route() {
     fi
 
     if [ "$IPV6_ENABLED" = "1" ] && [ -n "$WAN_IF6" ]; then
+        : > "$IPV6_BYPASS_STATE" || {
+            fatal "Failed to create IPv6 endpoint-bypass state."
+            return 1
+        }
         for _ip in $ALL_BYPASS_IPS6; do
-            ip -6 rule add pref "$BYPASS_PREF" to "$_ip/128" table main 2>/dev/null || true
+            ip -6 rule add pref "$BYPASS_PREF" to "$_ip/128" table main || {
+                fatal "Failed to add IPv6 endpoint bypass rule for $_ip."
+                return 1
+            }
+            printf '%s\n' "$_ip" >> "$IPV6_BYPASS_STATE" || {
+                fatal "Failed to record IPv6 endpoint bypass rule for $_ip."
+                return 1
+            }
             if [ -n "$WAN_GW6" ] && ipv6_ok "$WAN_GW6"; then
                 ip -6 route replace "$_ip/128" via "$WAN_GW6" dev "$WAN_IF6" table "$ROUTE_TABLE" 2>/dev/null
             else
@@ -841,10 +862,8 @@ stop() {
     while ip -4 rule del pref 11531 2>/dev/null; do :; done
     while ip -4 rule del fwmark 1 table "$ROUTE_TABLE" 2>/dev/null; do :; done
     while ip -4 rule del fwmark 2 table 101 2>/dev/null; do :; done
+    cleanup_ipv6_rules
     if [ "$IPV6_ENABLED" = "1" ]; then
-        while ip -6 rule del pref "$BYPASS_PREF" 2>/dev/null; do :; done
-        while ip -6 rule del pref "$ROUTE_PREF" 2>/dev/null; do :; done
-        while ip -6 rule del fwmark 1 table "$ROUTE_TABLE" 2>/dev/null; do :; done
         while ip -6 rule del fwmark 2 table 101 2>/dev/null; do :; done
     fi
 
