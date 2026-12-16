@@ -13,6 +13,9 @@ HEV_CONF="/var/run/passwall-ssh-hev.yml"
 HEV_LOG="/var/run/passwall-ssh-hev.log"
 UDPCUSTOM_IPS_FILE="/var/run/passwall-ssh-udpcustom/server.ips"
 UDPCUSTOM_CORE_LOG="/var/run/passwall-ssh-udpcustom/udp-custom.log"
+IPV6_FORWARD_BACKUP="/var/run/passwall-ssh-ipv6-forward.bak"
+IPV6_ENABLED=0
+[ -r /proc/net/if_inet6 ] && IPV6_ENABLED=1
 # Kept at the historical path so init cleanup remains backward-compatible.
 TUN_ENGINE_PID="/var/run/passwall-ssh-tun2socks.pid"
 # Historical PID path is retained for passwall-ssh init cleanup.
@@ -84,6 +87,52 @@ ipv4_ok() {
     printf '%s\n' "$1" | grep -qE '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'
 }
 
+ipv6_ok() {
+    case "$1" in
+        *:*) printf '%s\n' "$1" | grep -qE '^[0-9A-Fa-f:]+$' ;;
+        *) return 1 ;;
+    esac
+}
+
+resolve_family() {
+    _host="$1"
+    _family="$2"
+    _resolved=""
+
+    if [ "$_family" = "4" ] && ipv4_ok "$_host"; then
+        printf '%s\n' "$_host"
+        return 0
+    fi
+    if [ "$_family" = "6" ] && ipv6_ok "$_host"; then
+        printf '%s\n' "$_host"
+        return 0
+    fi
+
+    if command -v resolveip >/dev/null 2>&1; then
+        if [ "$_family" = "4" ]; then
+            _resolved=$(resolveip -4 -t 5 "$_host" 2>/dev/null |
+                grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' | awk '!seen[$0]++' || true)
+        else
+            _resolved=$(resolveip -6 -t 5 "$_host" 2>/dev/null |
+                grep -E '^[0-9A-Fa-f:]+:[0-9A-Fa-f:]+$' | awk '!seen[$0]++' || true)
+        fi
+    fi
+
+    if [ -z "$_resolved" ] && command -v nslookup >/dev/null 2>&1; then
+        if [ "$_family" = "4" ]; then
+            _resolved=$(nslookup "$_host" 2>/dev/null |
+                awk '$1 == "Address" { print $NF }' |
+                grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' | awk '!seen[$0]++' || true)
+        else
+            _resolved=$(nslookup "$_host" 2>/dev/null |
+                awk '$1 == "Address" { print $NF }' |
+                grep -E '^[0-9A-Fa-f:]+:[0-9A-Fa-f:]+$' | awk '!seen[$0]++' || true)
+        fi
+    fi
+
+    printf '%s\n' "$_resolved"
+}
+
 port_listening() {
     { netstat -ln 2>/dev/null; ss -ln 2>/dev/null; } |
         grep -qE '[:.]5335([[:space:]]|$)'
@@ -110,6 +159,12 @@ relax_rp_filter() {
     sysctl -w "net.ipv4.conf.$TUN_DEV.rp_filter=0" >/dev/null 2>&1
     [ -n "$LAN_IF" ] && sysctl -w "net.ipv4.conf.$LAN_IF.rp_filter=0" >/dev/null 2>&1
     sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1
+    if [ "$IPV6_ENABLED" = "1" ]; then
+        if [ ! -f "$IPV6_FORWARD_BACKUP" ]; then
+            cat /proc/sys/net/ipv6/conf/all/forwarding > "$IPV6_FORWARD_BACKUP" 2>/dev/null || true
+        fi
+        sysctl -w net.ipv6.conf.all.forwarding=1 >/dev/null 2>&1
+    fi
 }
 
 restore_rp_filter() {
@@ -119,6 +174,13 @@ restore_rp_filter() {
             0|1|2) sysctl -w net.ipv4.conf.all.rp_filter="$_old" >/dev/null 2>&1 ;;
         esac
         rm -f "$RP_FILTER_BACKUP"
+    fi
+    if [ -f "$IPV6_FORWARD_BACKUP" ]; then
+        _old=$(cat "$IPV6_FORWARD_BACKUP" 2>/dev/null)
+        case "$_old" in
+            0|1) sysctl -w net.ipv6.conf.all.forwarding="$_old" >/dev/null 2>&1 ;;
+        esac
+        rm -f "$IPV6_FORWARD_BACKUP"
     fi
 }
 
@@ -132,58 +194,69 @@ resolve_server() {
         return 1
     fi
 
+    case "$DIAL_HOST" in
+        \[*\]) DIAL_HOST="${DIAL_HOST#\[}"; DIAL_HOST="${DIAL_HOST%\]}" ;;
+    esac
+
+    DNS_IPS4=""
+    DNS_IPS6=""
     if ipv4_ok "$DIAL_HOST"; then
-        DNS_IPS="$DIAL_HOST"
-    elif [ "$MODE" = "udpcustom" ] && [ -s "$UDPCUSTOM_IPS_FILE" ]; then
-        DNS_IPS=$(grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' "$UDPCUSTOM_IPS_FILE" | awk '!seen[$0]++')
+        DNS_IPS4="$DIAL_HOST"
+    elif ipv6_ok "$DIAL_HOST"; then
+        DNS_IPS6="$DIAL_HOST"
     else
-        DNS_IPS=$(resolveip -4 -t 5 "$DIAL_HOST" 2>/dev/null |
-            grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' | awk '!seen[$0]++')
-        if [ -z "$DNS_IPS" ] && command -v nslookup >/dev/null 2>&1; then
-            DNS_IPS=$(nslookup "$DIAL_HOST" 2>/dev/null |
-                awk '
-                    $1 == "Name:" { found=1; next }
-                    found && $1 == "Address:" { print $2 }
-                    found && $1 == "Address" && $2 ~ /^[0-9]+:/ { print $3 }
-                ' |
-                grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' | awk '!seen[$0]++')
+        if [ "$MODE" = "udpcustom" ] && [ -s "$UDPCUSTOM_IPS_FILE" ]; then
+            DNS_IPS4=$(grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' "$UDPCUSTOM_IPS_FILE" | awk '!seen[$0]++')
+        else
+            DNS_IPS4=$(resolve_family "$DIAL_HOST" 4)
         fi
+        [ "$IPV6_ENABLED" = "1" ] && DNS_IPS6=$(resolve_family "$DIAL_HOST" 6)
     fi
 
     if [ "$MODE" = "udpcustom" ]; then
-        ACTIVE_IPS=$({ ss -un 2>/dev/null; netstat -un 2>/dev/null; } |
-            awk '{print $5}' | grep -Eo '[0-9]{1,3}(\.[0-9]{1,3}){3}' | sort -u |
-            grep -vE '^(0\.|127\.|192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.)' || true)
+        ACTIVE_RAW=$({ ss -H -un 2>/dev/null | awk 'NF >= 5 { print $5 }'; netstat -un 2>/dev/null | awk 'NF >= 5 { print $5 }'; } |
+            sed -E 's/^\[([^]]+)\]:[0-9]+$/\1/; s/^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+):[0-9]+$/\1/; s/:([0-9]+)$//' || true)
     else
-        ACTIVE_IPS=$(netstat -tn 2>/dev/null | grep -i 'estab' |
-            awk '{print $5}' | grep -Eo '[0-9]{1,3}(\.[0-9]{1,3}){3}' | sort -u |
-            grep -vE '^(127\.|192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.)' || true)
+        ACTIVE_RAW=$({ ss -H -tn state established 2>/dev/null | awk 'NF >= 5 { print $5 }'; netstat -tn 2>/dev/null | awk 'tolower($6) == "established" { print $5 }'; } |
+            sed -E 's/^\[([^]]+)\]:[0-9]+$/\1/; s/^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+):[0-9]+$/\1/; s/:([0-9]+)$//' || true)
     fi
 
-    ALL_BYPASS_IPS=$(
-        {
-            echo "$DNS_IPS"
-            echo "$ACTIVE_IPS"
-        } | grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' | sort -u
-    )
+    ACTIVE_IPS4=$(printf '%s\n' "$ACTIVE_RAW" |
+        grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' |
+        grep -vE '^(127\.|192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.)' |
+        awk '!seen[$0]++' || true)
+    ACTIVE_IPS6=""
+    if [ "$IPV6_ENABLED" = "1" ]; then
+        ACTIVE_IPS6=$(printf '%s\n' "$ACTIVE_RAW" |
+            grep -E '^[0-9A-Fa-f:]+:[0-9A-Fa-f:]+$' |
+            grep -viE '^(::1|fe80:|fc|fd|ff)' |
+            awk '!seen[$0]++' || true)
+    fi
 
-    if [ -z "$ALL_BYPASS_IPS" ]; then
+    ALL_BYPASS_IPS4=$(printf '%s\n%s\n' "$DNS_IPS4" "$ACTIVE_IPS4" |
+        grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' | awk '!seen[$0]++')
+    ALL_BYPASS_IPS6=$(printf '%s\n%s\n' "$DNS_IPS6" "$ACTIVE_IPS6" |
+        grep -E '^[0-9A-Fa-f:]+:[0-9A-Fa-f:]+$' | awk '!seen[$0]++')
+
+    if [ -z "$ALL_BYPASS_IPS4" ] && [ -z "$ALL_BYPASS_IPS6" ]; then
         fatal "No bypass IPs were detected for endpoint $DIAL_HOST."
         return 1
     fi
 
-    if [ "$MODE" != "udpcustom" ] && ! ipv4_ok "$DIAL_HOST"; then
+    if [ "$MODE" != "udpcustom" ] && ! ipv4_ok "$DIAL_HOST" && ! ipv6_ok "$DIAL_HOST"; then
         TMP_HOSTS=$(mktemp)
         cp /etc/hosts "$TMP_HOSTS" 2>/dev/null || : > "$TMP_HOSTS"
         sed -i '/#PASSWALLSSH/d' "$TMP_HOSTS" 2>/dev/null
-        for ip in $ALL_BYPASS_IPS; do
-            echo "$ip $DIAL_HOST #PASSWALLSSH" >> "$TMP_HOSTS"
+        for _ip in $ALL_BYPASS_IPS4 $ALL_BYPASS_IPS6; do
+            printf '%s %s #PASSWALLSSH\n' "$_ip" "$DIAL_HOST" >> "$TMP_HOSTS"
         done
         cat "$TMP_HOSTS" > /etc/hosts
         rm -f "$TMP_HOSTS"
     fi
 
-    NFT_IP_LIST=$(echo "$ALL_BYPASS_IPS" | tr '\n' ',' | sed 's/,$//')
+    NFT_IP_LIST4=$(printf '%s\n' "$ALL_BYPASS_IPS4" | tr '\n' ',' | sed 's/,$//')
+    NFT_IP_LIST6=$(printf '%s\n' "$ALL_BYPASS_IPS6" | tr '\n' ',' | sed 's/,$//')
+    return 0
 }
 
 write_hev_config() {
@@ -201,7 +274,11 @@ write_hev_config() {
             '  mtu: 1500' \
             '  multi-queue: false' \
             '  ipv4: 172.25.0.1' \
-            "  icmp: 'off'" \
+            "  icmp: 'off'"
+        if [ "$IPV6_ENABLED" = "1" ]; then
+            printf '%s\n' "  ipv6: 'fc00::1'"
+        fi
+        printf '%s\n' \
             'socks5:' \
             '  address: 127.0.0.1' \
             '  port: 1080' \
@@ -289,13 +366,17 @@ setup_nft() {
     add chain inet $NFT_TABLE output { type route hook output priority mangle; policy accept; }"
 
     if [ "$MODE" = "udpcustom" ]; then
-        # Accept LAN port 53 BEFORE marking so nat_pre (-101) redirects it to router dnsmasq cleanly.
+        # DNS requests addressed to the router must reach dnsmasq before marking.
         RULES="$RULES
         add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" meta nfproto ipv4 udp dport 53 accept
-        add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" meta nfproto ipv4 tcp dport 53 accept
-        add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" meta nfproto ipv4 udp dport { 443, 853 } drop
-        add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" meta nfproto ipv4 meta l4proto { tcp, udp } meta mark set 1
-        add rule inet $NFT_TABLE output meta nfproto ipv4 meta l4proto { tcp, udp } meta mark set 1"
+        add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" meta nfproto ipv4 tcp dport 53 accept"
+        if [ "$IPV6_ENABLED" = "1" ]; then
+            RULES="$RULES
+        add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" meta nfproto ipv6 udp dport 53 accept
+        add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" meta nfproto ipv6 tcp dport 53 accept"
+        fi
+        RULES="$RULES
+        add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" meta l4proto udp dport { 443, 853 } drop"
     fi
 
     RULES="$RULES
@@ -310,10 +391,27 @@ setup_nft() {
     add rule inet $NFT_TABLE output ip daddr 224.0.0.0/4 accept
     add rule inet $NFT_TABLE output ip daddr 255.255.255.255 accept"
 
+    if [ "$IPV6_ENABLED" = "1" ]; then
+        RULES="$RULES
+        add rule inet $NFT_TABLE prerouting ip6 daddr ::1/128 accept
+        add rule inet $NFT_TABLE prerouting ip6 daddr fe80::/10 accept
+        add rule inet $NFT_TABLE prerouting ip6 daddr fc00::/7 accept
+        add rule inet $NFT_TABLE prerouting ip6 daddr ff00::/8 accept
+        add rule inet $NFT_TABLE output ip6 daddr ::1/128 accept
+        add rule inet $NFT_TABLE output ip6 daddr fe80::/10 accept
+        add rule inet $NFT_TABLE output ip6 daddr fc00::/7 accept
+        add rule inet $NFT_TABLE output ip6 daddr ff00::/8 accept"
+    fi
+
     if [ -n "$LAN_SUBNET" ]; then
         RULES="$RULES
         add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" ip daddr $LAN_SUBNET accept
         add rule inet $NFT_TABLE output ip daddr $LAN_SUBNET accept"
+    fi
+    if [ "$IPV6_ENABLED" = "1" ] && [ -n "$LAN_SUBNET6" ]; then
+        RULES="$RULES
+        add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" ip6 daddr $LAN_SUBNET6 accept
+        add rule inet $NFT_TABLE output ip6 daddr $LAN_SUBNET6 accept"
     fi
 
     if [ -n "$WAN_SUBNET" ]; then
@@ -321,39 +419,38 @@ setup_nft() {
         add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" ip daddr $WAN_SUBNET accept
         add rule inet $NFT_TABLE output ip daddr $WAN_SUBNET accept"
     fi
+    if [ "$IPV6_ENABLED" = "1" ] && [ -n "$WAN_SUBNET6" ]; then
+        RULES="$RULES
+        add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" ip6 daddr $WAN_SUBNET6 accept
+        add rule inet $NFT_TABLE output ip6 daddr $WAN_SUBNET6 accept"
+    fi
 
     if [ -n "$WAN_GW" ] && ipv4_ok "$WAN_GW"; then
         RULES="$RULES
         add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" ip daddr $WAN_GW accept
         add rule inet $NFT_TABLE output ip daddr $WAN_GW accept"
     fi
-
-    if [ "$MODE" != "udpcustom" ]; then
-        # HEV receives both IPv4 TCP and UDP through its SOCKS5 frontend.
-        # IPv6 remains blocked until an IPv6 tunnel path is implemented.
+    if [ "$IPV6_ENABLED" = "1" ] && [ -n "$WAN_GW6" ] && ipv6_ok "$WAN_GW6"; then
         RULES="$RULES
-        add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" meta nfproto ipv6 drop
-        add rule inet $NFT_TABLE output meta nfproto ipv6 drop"
+        add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" ip6 daddr $WAN_GW6 accept
+        add rule inet $NFT_TABLE output ip6 daddr $WAN_GW6 accept"
     fi
 
-    if [ -n "$NFT_IP_LIST" ]; then
+    if [ -n "$NFT_IP_LIST4" ]; then
         RULES="$RULES
-        add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" ip daddr { $NFT_IP_LIST } accept
-        add rule inet $NFT_TABLE output ip daddr { $NFT_IP_LIST } accept"
+        add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" ip daddr { $NFT_IP_LIST4 } accept
+        add rule inet $NFT_TABLE output ip daddr { $NFT_IP_LIST4 } accept"
+    fi
+    if [ "$IPV6_ENABLED" = "1" ] && [ -n "$NFT_IP_LIST6" ]; then
+        RULES="$RULES
+        add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" ip6 daddr { $NFT_IP_LIST6 } accept
+        add rule inet $NFT_TABLE output ip6 daddr { $NFT_IP_LIST6 } accept"
     fi
 
-    if [ "$MODE" = "udpcustom" ]; then
-        # Accept LAN port 53 BEFORE marking so nat_pre (-101) redirects it to router dnsmasq cleanly.
-        RULES="$RULES
-        add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" meta nfproto ipv4 udp dport 53 accept
-        add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" meta nfproto ipv4 tcp dport 53 accept
-        add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" meta nfproto ipv4 meta l4proto { tcp, udp } meta mark set 1
-        add rule inet $NFT_TABLE output meta nfproto ipv4 meta l4proto { tcp, udp } meta mark set 1"
-    else
-        RULES="$RULES
-        add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" meta nfproto ipv4 meta l4proto { tcp, udp } meta mark set 1
-        add rule inet $NFT_TABLE output meta nfproto ipv4 meta l4proto { tcp, udp } meta mark set 1"
-    fi
+    # TCP and UDP from both address families use the same policy mark.
+    RULES="$RULES
+    add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" meta l4proto { tcp, udp } meta mark set 1
+    add rule inet $NFT_TABLE output meta l4proto { tcp, udp } meta mark set 1"
 
     echo "$RULES" | nft -f - || { fatal "Failed to apply nftables rules"; return 1; }
 
@@ -379,35 +476,67 @@ setup_route() {
         return 1
     fi
 
-    while ip rule del pref "$BYPASS_PREF" 2>/dev/null; do :; done
-    while ip rule del pref "$ROUTE_PREF" 2>/dev/null; do :; done
-    while ip rule del fwmark 1 table "$ROUTE_TABLE" 2>/dev/null; do :; done
+    while ip -4 rule del pref "$BYPASS_PREF" 2>/dev/null; do :; done
+    while ip -4 rule del pref "$ROUTE_PREF" 2>/dev/null; do :; done
+    while ip -4 rule del fwmark 1 table "$ROUTE_TABLE" 2>/dev/null; do :; done
+
+    if [ "$IPV6_ENABLED" = "1" ]; then
+        while ip -6 rule del pref "$BYPASS_PREF" 2>/dev/null; do :; done
+        while ip -6 rule del pref "$ROUTE_PREF" 2>/dev/null; do :; done
+        while ip -6 rule del fwmark 1 table "$ROUTE_TABLE" 2>/dev/null; do :; done
+    fi
 
     if [ -n "$LAN_SUBNET" ]; then
-        ip route replace "$LAN_SUBNET" dev "$LAN_IF" table "$ROUTE_TABLE" 2>/dev/null
+        ip -4 route replace "$LAN_SUBNET" dev "$LAN_IF" table "$ROUTE_TABLE" 2>/dev/null
+    fi
+    if [ "$IPV6_ENABLED" = "1" ] && [ -n "$LAN_SUBNET6" ]; then
+        ip -6 route replace "$LAN_SUBNET6" dev "$LAN_IF" table "$ROUTE_TABLE" 2>/dev/null
     fi
 
     if [ -n "$WAN_IF" ]; then
-        for ip in $ALL_BYPASS_IPS; do
-            ip rule add pref "$BYPASS_PREF" to "$ip/32" table main 2>/dev/null || true
+        for _ip in $ALL_BYPASS_IPS4; do
+            ip -4 rule add pref "$BYPASS_PREF" to "$_ip/32" table main 2>/dev/null || true
             if [ -n "$WAN_GW" ] && ipv4_ok "$WAN_GW"; then
-                ip route replace "$ip/32" via "$WAN_GW" dev "$WAN_IF" table "$ROUTE_TABLE" 2>/dev/null
+                ip -4 route replace "$_ip/32" via "$WAN_GW" dev "$WAN_IF" table "$ROUTE_TABLE" 2>/dev/null
             else
-                ip route replace "$ip/32" dev "$WAN_IF" table "$ROUTE_TABLE" 2>/dev/null
+                ip -4 route replace "$_ip/32" dev "$WAN_IF" table "$ROUTE_TABLE" 2>/dev/null
             fi
         done
     fi
 
-    ip route replace default dev "$TUN_DEV" table "$ROUTE_TABLE" || {
-        fatal "Failed to install default route in table $ROUTE_TABLE!"
+    if [ "$IPV6_ENABLED" = "1" ] && [ -n "$WAN_IF6" ]; then
+        for _ip in $ALL_BYPASS_IPS6; do
+            ip -6 rule add pref "$BYPASS_PREF" to "$_ip/128" table main 2>/dev/null || true
+            if [ -n "$WAN_GW6" ] && ipv6_ok "$WAN_GW6"; then
+                ip -6 route replace "$_ip/128" via "$WAN_GW6" dev "$WAN_IF6" table "$ROUTE_TABLE" 2>/dev/null
+            else
+                ip -6 route replace "$_ip/128" dev "$WAN_IF6" table "$ROUTE_TABLE" 2>/dev/null
+            fi
+        done
+    fi
+
+    ip -4 route replace default dev "$TUN_DEV" table "$ROUTE_TABLE" || {
+        fatal "Failed to install IPv4 default route in table $ROUTE_TABLE!"
         return 1
     }
-    ip rule add pref "$ROUTE_PREF" fwmark 1 table "$ROUTE_TABLE" || {
-        fatal "Failed to install fwmark rule for table $ROUTE_TABLE!"
+    ip -4 rule add pref "$ROUTE_PREF" fwmark 1 table "$ROUTE_TABLE" || {
+        fatal "Failed to install IPv4 fwmark rule for table $ROUTE_TABLE!"
         return 1
     }
 
-    ip route flush cache 2>/dev/null
+    if [ "$IPV6_ENABLED" = "1" ]; then
+        ip -6 route replace default dev "$TUN_DEV" table "$ROUTE_TABLE" || {
+            fatal "Failed to install IPv6 default route in table $ROUTE_TABLE!"
+            return 1
+        }
+        ip -6 rule add pref "$ROUTE_PREF" fwmark 1 table "$ROUTE_TABLE" || {
+            fatal "Failed to install IPv6 fwmark rule for table $ROUTE_TABLE!"
+            return 1
+        }
+    fi
+
+    ip -4 route flush cache 2>/dev/null
+    [ "$IPV6_ENABLED" != "1" ] || ip -6 route flush cache 2>/dev/null
 }
 
 backup_and_set_dnsmasq() {
@@ -626,6 +755,14 @@ start() {
     [ -n "$LAN_SUBNET" ] || LAN_SUBNET=$(ip -4 route show dev "$LAN_IF" 2>/dev/null |
         awk '$1 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/[0-9]+$/ { print $1; exit }')
 
+    LAN_SUBNET6=""
+    if [ "$IPV6_ENABLED" = "1" ]; then
+        LAN_SUBNET6=$(ip -6 route show dev "$LAN_IF" proto kernel scope link 2>/dev/null |
+            awk '$1 ~ /:/ && $1 != "default" { print $1; exit }')
+        [ -n "$LAN_SUBNET6" ] || LAN_SUBNET6=$(ip -6 route show dev "$LAN_IF" 2>/dev/null |
+            awk '$1 ~ /:/ && $1 != "default" { print $1; exit }')
+    fi
+
     _def=$(ip -4 route show default 2>/dev/null | awk '$0 !~ /dev tun0/ { print; exit }')
     WAN_GW=$(printf '%s\n' "$_def" | awk '{
         for (i = 1; i <= NF; i++) if ($i == "via") { print $(i + 1); exit }
@@ -637,6 +774,24 @@ start() {
     if [ -n "$WAN_IF" ]; then
         WAN_SUBNET=$(ip -4 route show dev "$WAN_IF" proto kernel scope link 2>/dev/null |
             awk '$1 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/[0-9]+$/ { print $1; exit }')
+    fi
+
+    _def6=""
+    WAN_GW6=""
+    WAN_IF6=""
+    WAN_SUBNET6=""
+    if [ "$IPV6_ENABLED" = "1" ]; then
+        _def6=$(ip -6 route show default 2>/dev/null | awk '$0 !~ /dev tun0/ { print; exit }')
+        WAN_GW6=$(printf '%s\n' "$_def6" | awk '{
+            for (i = 1; i <= NF; i++) if ($i == "via") { print $(i + 1); exit }
+        }')
+        WAN_IF6=$(printf '%s\n' "$_def6" | awk '{
+            for (i = 1; i <= NF; i++) if ($i == "dev") { print $(i + 1); exit }
+        }')
+        if [ -n "$WAN_IF6" ]; then
+            WAN_SUBNET6=$(ip -6 route show dev "$WAN_IF6" proto kernel scope link 2>/dev/null |
+                awk '$1 ~ /:/ && $1 != "default" { print $1; exit }')
+        fi
     fi
 
     resolve_server || return 1
@@ -668,14 +823,24 @@ stop() {
     ip link del "$TUN_DEV" 2>/dev/null
     # Remove leftovers from the earlier two-TUN experiment.
     ip link del tun1 2>/dev/null
-    ip route flush table "$ROUTE_TABLE" 2>/dev/null
-    ip route flush table 101 2>/dev/null
+    ip -4 route flush table "$ROUTE_TABLE" 2>/dev/null
+    ip -4 route flush table 101 2>/dev/null
+    if [ "$IPV6_ENABLED" = "1" ]; then
+        ip -6 route flush table "$ROUTE_TABLE" 2>/dev/null
+        ip -6 route flush table 101 2>/dev/null
+    fi
 
-    while ip rule del pref "$BYPASS_PREF" 2>/dev/null; do :; done
-    while ip rule del pref "$ROUTE_PREF" 2>/dev/null; do :; done
-    while ip rule del pref 11531 2>/dev/null; do :; done
-    while ip rule del fwmark 1 table "$ROUTE_TABLE" 2>/dev/null; do :; done
-    while ip rule del fwmark 2 table 101 2>/dev/null; do :; done
+    while ip -4 rule del pref "$BYPASS_PREF" 2>/dev/null; do :; done
+    while ip -4 rule del pref "$ROUTE_PREF" 2>/dev/null; do :; done
+    while ip -4 rule del pref 11531 2>/dev/null; do :; done
+    while ip -4 rule del fwmark 1 table "$ROUTE_TABLE" 2>/dev/null; do :; done
+    while ip -4 rule del fwmark 2 table 101 2>/dev/null; do :; done
+    if [ "$IPV6_ENABLED" = "1" ]; then
+        while ip -6 rule del pref "$BYPASS_PREF" 2>/dev/null; do :; done
+        while ip -6 rule del pref "$ROUTE_PREF" 2>/dev/null; do :; done
+        while ip -6 rule del fwmark 1 table "$ROUTE_TABLE" 2>/dev/null; do :; done
+        while ip -6 rule del fwmark 2 table 101 2>/dev/null; do :; done
+    fi
 
     nft delete table inet "$NFT_TABLE" 2>/dev/null
 
