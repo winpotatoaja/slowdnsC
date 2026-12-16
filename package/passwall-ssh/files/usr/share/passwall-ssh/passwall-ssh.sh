@@ -14,6 +14,7 @@ HEV_LOG="/var/run/passwall-ssh-hev.log"
 UDPCUSTOM_IPS_FILE="/var/run/passwall-ssh-udpcustom/server.ips"
 UDPCUSTOM_CORE_LOG="/var/run/passwall-ssh-udpcustom/udp-custom.log"
 IPV6_FORWARD_BACKUP="/var/run/passwall-ssh-ipv6-forward.bak"
+IPV6_RA_BACKUP="/var/run/passwall-ssh-ipv6-ra.bak"
 IPV6_BYPASS_STATE="/var/run/passwall-ssh-ipv6-bypass.list"
 IPV6_ENABLED=0
 [ -r /proc/net/if_inet6 ] && IPV6_ENABLED=1
@@ -184,6 +185,17 @@ relax_rp_filter() {
             cat /proc/sys/net/ipv6/conf/all/forwarding > "$IPV6_FORWARD_BACKUP" 2>/dev/null || true
         fi
         sysctl -w net.ipv6.conf.all.forwarding=1 >/dev/null 2>&1
+
+        # Enabling forwarding changes Linux RA behaviour: accept_ra=1 stops
+        # accepting Router Advertisements. Preserve auto-RA only on the
+        # selected upstream interface, and restore it when the tunnel stops.
+        if [ -n "$WAN_IF6" ] && [ -r "/proc/sys/net/ipv6/conf/$WAN_IF6/accept_ra" ]; then
+            _ra_value=$(cat "/proc/sys/net/ipv6/conf/$WAN_IF6/accept_ra" 2>/dev/null)
+            if [ "$_ra_value" = "1" ]; then
+                printf '%s|1\n' "$WAN_IF6" > "$IPV6_RA_BACKUP" || return 1
+                sysctl -w "net.ipv6.conf.$WAN_IF6.accept_ra=2" >/dev/null 2>&1 || return 1
+            fi
+        fi
     fi
 }
 
@@ -194,6 +206,20 @@ restore_rp_filter() {
             0|1|2) sysctl -w net.ipv4.conf.all.rp_filter="$_old" >/dev/null 2>&1 ;;
         esac
         rm -f "$RP_FILTER_BACKUP"
+    fi
+    if [ -f "$IPV6_RA_BACKUP" ]; then
+        _ra_if=""
+        _ra_old=""
+        IFS='|' read -r _ra_if _ra_old < "$IPV6_RA_BACKUP"
+        case "$_ra_if" in
+            ""|*[!A-Za-z0-9_.-]*) ;;
+            *)
+                case "$_ra_old" in
+                    0|1|2) sysctl -w "net.ipv6.conf.$_ra_if.accept_ra=$_ra_old" >/dev/null 2>&1 ;;
+                esac
+                ;;
+        esac
+        rm -f "$IPV6_RA_BACKUP"
     fi
     if [ -f "$IPV6_FORWARD_BACKUP" ]; then
         _old=$(cat "$IPV6_FORWARD_BACKUP" 2>/dev/null)
@@ -785,9 +811,9 @@ start() {
     LAN_SUBNET6=""
     if [ "$IPV6_ENABLED" = "1" ]; then
         LAN_SUBNET6=$(ip -6 route show dev "$LAN_IF" proto kernel scope link 2>/dev/null |
-            awk '$1 ~ /:/ && $1 != "default" { print $1; exit }')
+            awk '$1 ~ /:/ && $1 != "default" && tolower($1) !~ /^fe80:/ && tolower($1) !~ /^(fc|fd)/ { print $1; exit }')
         [ -n "$LAN_SUBNET6" ] || LAN_SUBNET6=$(ip -6 route show dev "$LAN_IF" 2>/dev/null |
-            awk '$1 ~ /:/ && $1 != "default" { print $1; exit }')
+            awk '$1 ~ /:/ && $1 != "default" && tolower($1) !~ /^fe80:/ && tolower($1) !~ /^(fc|fd)/ { print $1; exit }')
     fi
 
     _def=$(ip -4 route show default 2>/dev/null | awk '$0 !~ /dev tun0/ { print; exit }')
@@ -817,7 +843,7 @@ start() {
         }')
         if [ -n "$WAN_IF6" ]; then
             WAN_SUBNET6=$(ip -6 route show dev "$WAN_IF6" proto kernel scope link 2>/dev/null |
-                awk '$1 ~ /:/ && $1 != "default" { print $1; exit }')
+                awk '$1 ~ /:/ && $1 != "default" && tolower($1) !~ /^fe80:/ && tolower($1) !~ /^(fc|fd)/ { print $1; exit }')
         fi
     fi
 
