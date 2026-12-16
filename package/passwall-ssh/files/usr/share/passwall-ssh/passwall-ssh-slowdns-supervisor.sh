@@ -1278,9 +1278,9 @@ log_ssh_failure_details() {
     fi
 
     log_ssh_tunnel_progress
-    log_error "$_ssh_failure_message"
     wait_ssh_banner_output
     log_server_banner
+    log_error "$_ssh_failure_message"
 }
 
 ssh_auth_failed() {
