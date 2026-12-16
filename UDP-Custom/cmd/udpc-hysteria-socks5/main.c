@@ -526,7 +526,6 @@ int main(int argc, char **argv)
             log_requested_shutdown();
             return 0;
         }
-        app_stage_log("ERROR", "UDP Custom connection could not be established");
         fprintf(stderr, "ERROR: UDP Custom connect: %s\n", error);
         return 1;
     }
