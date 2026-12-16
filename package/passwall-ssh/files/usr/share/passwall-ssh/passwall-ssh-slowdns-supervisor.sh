@@ -1200,7 +1200,7 @@ log_ssh_tunnel_progress() {
 
     if [ "${SSH_STAGE_KEX:-0}" = "1" ] &&
        [ "${SSH_STAGE_SERVER:-0}" != "1" ]; then
-        _ssh_server=$(sed -n             's/^debug1: Remote protocol version [^,]*, remote software version //p'             "$SSH_LOG" 2>/dev/null | head -n 1)
+        _ssh_server=$(sed -n 's/^debug1: Remote protocol version [^,]*, remote software version //p' "$SSH_LOG" 2>/dev/null | head -n 1)
         if [ -n "$_ssh_server" ]; then
             log "SSH Server : $_ssh_server"
             SSH_STAGE_SERVER=1
@@ -1209,7 +1209,7 @@ log_ssh_tunnel_progress() {
 
     if [ "${SSH_STAGE_SERVER:-0}" = "1" ] &&
        [ "${SSH_STAGE_HOST_KEY:-0}" != "1" ]; then
-        _ssh_host_key=$(sed -n             's/^debug1: Server host key: //p' "$SSH_LOG" 2>/dev/null | head -n 1)
+        _ssh_host_key=$(sed -n 's/^debug1: Server host key: //' "$SSH_LOG" 2>/dev/null | head -n 1)
         if [ -n "$_ssh_host_key" ]; then
             _ssh_host_algorithm=${_ssh_host_key%% *}
             _ssh_host_fingerprint=${_ssh_host_key#* }
