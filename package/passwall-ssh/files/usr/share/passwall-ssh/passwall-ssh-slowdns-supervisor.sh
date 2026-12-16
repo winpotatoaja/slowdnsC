@@ -1195,12 +1195,12 @@ log_ssh_debug_summary() {
         grep -hE \
             '^(debug1: (Connecting to |Connection established\.|Remote protocol version |Authenticating to |SSH2_MSG_KEXINIT (sent|received)|kex: algorithm:|kex: host key algorithm:|kex: server->client cipher:|kex: client->server cipher:|expecting SSH2_MSG_KEX_ECDH_REPLY|SSH2_MSG_KEX_ECDH_REPLY received|Server host key:|expecting SSH2_MSG_NEWKEYS|SSH2_MSG_NEWKEYS (sent|received)|SSH2_MSG_SERVICE_ACCEPT received|Authentications that can continue:|Next authentication method:|Authenticated to |Offering public key:|Server accepts key:)|Authentications that can continue:|Next authentication method:|Authenticated to |Warning:|No more authentication methods to try\.|Permission denied|Connection closed|Connection reset|ssh: |kex_exchange_identification:|banner exchange:|ssh_dispatch_run_fatal:|Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|Too many authentication failures|Connection timed out|Operation timed out|Connection refused|No route to host|Network is unreachable)' \
             "$SSH_LOG" 2>/dev/null |
-            awk '{ sub(/^debug1: /, ""); if (NF && !seen[$0]++) print }' > "$_debug_summary"
+            awk '{ gsub(/\r/, ""); sub(/^debug1: /, ""); if (NF && !seen[$0]++) print }' > "$_debug_summary"
     fi
 
     [ -s "$_debug_summary" ] || return 0
 
-    printf '<font color="#808080">[%s] SSH Debug:</font>\n' \
+    printf '<span color="#808080">[%s] SSH Debug:</span>\n' \
         "$(date '+%Y-%m-%d %H:%M:%S')" >> "$LOG"
 
     while IFS= read -r _debug_line || [ -n "$_debug_line" ]; do
@@ -1208,7 +1208,7 @@ log_ssh_debug_summary() {
             -e 's/&/\&amp;/g' \
             -e 's/</\&lt;/g' \
             -e 's/>/\&gt;/g')
-        printf '<font color="#808080">[%s] %s</font>\n' \
+        printf '<span color="#808080">[%s] %s</span>\n' \
             "$(date '+%Y-%m-%d %H:%M:%S')" "$_safe_debug_line" >> "$LOG"
     done < "$_debug_summary"
 
@@ -1217,26 +1217,30 @@ log_ssh_debug_summary() {
 }
 
 log_ssh_failure_details() {
+    _ssh_failure_message="SSH handshake failed."
+
     if grep -Eiq 'Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|Offending .* key' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
-        log_error "SSH host key verification failed."
+        _ssh_failure_message="SSH host key verification failed."
     elif grep -Eiq 'Permission denied|Authentication failed' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
-        log_error "SSH authentication failed. Please check your Username and Password."
+        _ssh_failure_message="SSH authentication failed. Please check your Username and Password."
     elif grep -Eiq 'Too many authentication failures' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
-        log_error "Too many failed SSH authentication attempts."
+        _ssh_failure_message="Too many failed SSH authentication attempts."
     elif grep -Eiq 'Connection timed out|Operation timed out|Timeout, server .* not responding' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
-        log_error "SSH connection timed out over SlowDNS tunnel."
+        _ssh_failure_message="SSH connection timed out over SlowDNS tunnel."
     elif grep -Eiq 'Connection refused' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
-        log_error "Connection refused by target SSH service."
+        _ssh_failure_message="Connection refused by target SSH service."
     elif grep -Eiq 'kex_exchange_identification|banner exchange|Connection reset by peer|closed by remote host' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
-        log_error "SSH handshake failed."
+        _ssh_failure_message="SSH handshake failed."
     elif grep -Eiq 'No route to host|Network is unreachable' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
-        log_error "Target SSH server is unreachable via SlowDNS."
+        _ssh_failure_message="Target SSH server is unreachable via SlowDNS."
     elif grep -Eiq 'Address already in use|forwarding failed' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
-        log_error "Failed to open local SOCKS5 port $SOCKS_PORT."
-    else
-        log_error "SSH handshake failed."
+        _ssh_failure_message="Failed to open local SOCKS5 port $SOCKS_PORT."
     fi
+
+    wait_ssh_banner_output
+    log_server_banner
     log_ssh_debug_summary
+    log_error "$_ssh_failure_message"
 }
 
 ssh_auth_failed() {
@@ -1451,8 +1455,10 @@ else
                         if [ "$AUTH_OK" != "1" ]; then
                             if [ "$SSH_WAIT_TIMEOUT" = "1" ] || ssh_connection_timed_out; then
                                 SSH_TIMEOUT_COUNT=$((SSH_TIMEOUT_COUNT + 1))
-                                log_error "SSH connection/login timed out ($SSH_TIMEOUT_COUNT/$SSH_TIMEOUT_LIMIT)."
+                                wait_ssh_banner_output
+                                log_server_banner
                                 log_ssh_debug_summary
+                                log_error "SSH connection/login timed out ($SSH_TIMEOUT_COUNT/$SSH_TIMEOUT_LIMIT)."
 
                                 if [ "$SSH_TIMEOUT_COUNT" -ge "$SSH_TIMEOUT_LIMIT" ]; then
                                     log_warning "SSH login timed out $SSH_TIMEOUT_LIMIT consecutive times. Please check your network or SSH credentials. SlowDNS service stopped."
