@@ -694,7 +694,7 @@ supervise_loop() {
             done
         else
             _retries=$((_retries + 1))
-            if [ "$_retries" -ge "$RETRY_LIMIT" ]; then
+            if [ "$_retries" -ge "$RETRY_LIMIT" ] && [ "$AUTH_FATAL" != "1" ]; then
                 log_error "UDP Custom failed $RETRY_LIMIT consecutive attempts. Stopping service."
                 stop_all
                 write_status "ERROR"
