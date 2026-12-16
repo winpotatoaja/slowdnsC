@@ -1167,8 +1167,8 @@ log_server_banner() {
 
     [ -s "$_banner_clean" ] || return 0
 
-    printf '<span color="#3C86AB">[%s] Server Message:</span>\n' \
-        "$(date '+%Y-%m-%d %H:%M:%S')" >> "$LOG"
+    # Keep the server banner visually separated from timestamped service logs.
+    printf '\\n\\n' >> "$LOG"
 
     while IFS= read -r _line || [ -n "$_line" ]; do
         [ -n "$_line" ] || continue
@@ -1177,9 +1177,10 @@ log_server_banner() {
             -e 's/&/\&amp;/g' \
             -e 's/</\&lt;/g' \
             -e 's/>/\&gt;/g')
-        printf '%s\n' "$_safe_line" >> "$LOG"
+        printf '%s\\n\\n' "$_safe_line" >> "$LOG"
     done < "$_banner_clean"
 
+    printf '\\n' >> "$LOG"
     return 0
 }
 
@@ -1193,15 +1194,12 @@ log_ssh_debug_summary() {
 
     if [ -s "$SSH_LOG" ]; then
         grep -hE \
-            '^(debug1: (Connecting to |Connection established\.|Remote protocol version |Authenticating to |SSH2_MSG_KEXINIT (sent|received)|kex: algorithm:|kex: host key algorithm:|kex: server->client cipher:|kex: client->server cipher:|expecting SSH2_MSG_KEX_ECDH_REPLY|SSH2_MSG_KEX_ECDH_REPLY received|Server host key:|expecting SSH2_MSG_NEWKEYS|SSH2_MSG_NEWKEYS (sent|received)|SSH2_MSG_SERVICE_ACCEPT received|Authentications that can continue:|Next authentication method:|Authenticated to |Offering public key:|Server accepts key:)|Authentications that can continue:|Next authentication method:|Authenticated to |Warning:|No more authentication methods to try\.|Permission denied|Connection closed|Connection reset|ssh: |kex_exchange_identification:|banner exchange:|ssh_dispatch_run_fatal:|Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|Too many authentication failures|Connection timed out|Operation timed out|Connection refused|No route to host|Network is unreachable)' \
+            '^(debug1: (Connection established\.|Remote protocol version |Authenticating to |SSH2_MSG_KEXINIT (sent|received)|kex: algorithm:|kex: host key algorithm:|kex: server->client cipher:|kex: client->server cipher:|expecting SSH2_MSG_KEX_ECDH_REPLY|SSH2_MSG_KEX_ECDH_REPLY received|Server host key:|expecting SSH2_MSG_NEWKEYS|SSH2_MSG_NEWKEYS (sent|received)|SSH2_MSG_SERVICE_ACCEPT received|Authentications that can continue:|Next authentication method:|Authenticated to |Offering public key:|Server accepts key:)|Authentications that can continue:|Next authentication method:|Authenticated to |Warning:|No more authentication methods to try\.|Permission denied|Connection closed|Connection reset|ssh: |kex_exchange_identification:|banner exchange:|ssh_dispatch_run_fatal:|Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|Too many authentication failures|Connection timed out|Operation timed out|Connection refused|No route to host|Network is unreachable)' \
             "$SSH_LOG" 2>/dev/null |
             awk '{ gsub(/\r/, ""); sub(/^debug1: /, ""); if (NF && !seen[$0]++) print }' > "$_debug_summary"
     fi
 
     [ -s "$_debug_summary" ] || return 0
-
-    printf '<span color="#808080">[%s] SSH Debug:</span>\n' \
-        "$(date '+%Y-%m-%d %H:%M:%S')" >> "$LOG"
 
     while IFS= read -r _debug_line || [ -n "$_debug_line" ]; do
         _safe_debug_line=$(printf '%s' "$_debug_line" | sed \
@@ -1238,9 +1236,9 @@ log_ssh_failure_details() {
     fi
 
     wait_ssh_banner_output
-    log_server_banner
     log_ssh_debug_summary
     log_error "$_ssh_failure_message"
+    log_server_banner
 }
 
 ssh_auth_failed() {
@@ -1456,9 +1454,9 @@ else
                             if [ "$SSH_WAIT_TIMEOUT" = "1" ] || ssh_connection_timed_out; then
                                 SSH_TIMEOUT_COUNT=$((SSH_TIMEOUT_COUNT + 1))
                                 wait_ssh_banner_output
-                                log_server_banner
                                 log_ssh_debug_summary
                                 log_error "SSH connection/login timed out ($SSH_TIMEOUT_COUNT/$SSH_TIMEOUT_LIMIT)."
+                                log_server_banner
 
                                 if [ "$SSH_TIMEOUT_COUNT" -ge "$SSH_TIMEOUT_LIMIT" ]; then
                                     log_warning "SSH login timed out $SSH_TIMEOUT_LIMIT consecutive times. Please check your network or SSH credentials. SlowDNS service stopped."
