@@ -207,7 +207,10 @@ jobs:
             echo "::error::UDP-Custom native ngtcp2 helper syntax failed"
             exit 1
           fi
-          grep -Fq 'NGTCP2_DEBUG_PATCH=' UDP-Custom/scripts/build-openwrt-matrix.sh
+          if ! grep -Fq 'NGTCP2_DEBUG_PATCH="$SCRIPT_DIR/../patches/ngtcp2/0001-debug-log-internal-errors.patch"' UDP-Custom/scripts/build-openwrt-matrix.sh; then
+            echo "::error::UDP-Custom matrix build script has an invalid ngtcp2 diagnostics patch path"
+            exit 1
+          fi
           grep -Fq 'NGTCP2_DEBUG_PATCH=' UDP-Custom/scripts/build-openwrt-mt7621.sh
           grep -Fq 'DEBUG_PATCH=' UDP-Custom/scripts/build-ngtcp2-gnutls.sh
           grep -Fq 'reason=stream_reorder_buffer_fragmented' UDP-Custom/patches/ngtcp2/0001-debug-log-internal-errors.patch
