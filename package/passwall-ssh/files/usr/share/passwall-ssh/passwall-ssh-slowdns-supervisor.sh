@@ -1198,7 +1198,8 @@ log_ssh_tunnel_progress() {
         SSH_STAGE_KEX=1
     fi
 
-    if [ "${SSH_STAGE_SERVER:-0}" != "1" ]; then
+    if [ "${SSH_STAGE_KEX:-0}" = "1" ] &&
+       [ "${SSH_STAGE_SERVER:-0}" != "1" ]; then
         _ssh_server=$(sed -n             's/^debug1: Remote protocol version [^,]*, remote software version //p'             "$SSH_LOG" 2>/dev/null | head -n 1)
         if [ -n "$_ssh_server" ]; then
             log "SSH Server : $_ssh_server"
@@ -1206,7 +1207,8 @@ log_ssh_tunnel_progress() {
         fi
     fi
 
-    if [ "${SSH_STAGE_HOST_KEY:-0}" != "1" ]; then
+    if [ "${SSH_STAGE_SERVER:-0}" = "1" ] &&
+       [ "${SSH_STAGE_HOST_KEY:-0}" != "1" ]; then
         _ssh_host_key=$(sed -n             's/^debug1: Server host key: //p' "$SSH_LOG" 2>/dev/null | head -n 1)
         if [ -n "$_ssh_host_key" ]; then
             _ssh_host_algorithm=${_ssh_host_key%% *}
@@ -1218,13 +1220,16 @@ log_ssh_tunnel_progress() {
 
     # The banner is emitted only when SSH has actually supplied one.
     if [ "${SSH_BANNER_LOGGED:-0}" != "1" ] &&
+       [ "${SSH_BANNER_CHECKED:-0}" != "1" ] &&
        [ "${SSH_STAGE_HOST_KEY:-0}" = "1" ] &&
        [ -s "$SSH_OUTPUT_LOG" ]; then
         wait_ssh_banner_output
         log_server_banner
+        SSH_BANNER_CHECKED=1
     fi
 
-    if [ "${SSH_STAGE_KEYS:-0}" != "1" ] &&
+    if [ "${SSH_STAGE_HOST_KEY:-0}" = "1" ] &&
+       [ "${SSH_STAGE_KEYS:-0}" != "1" ] &&
        grep -q 'SSH2_MSG_NEWKEYS received' "$SSH_LOG" 2>/dev/null; then
         log "Session Keys Established"
         SSH_STAGE_KEYS=1
@@ -1239,7 +1244,8 @@ log_ssh_tunnel_progress() {
         fi
     fi
 
-    if [ "${SSH_STAGE_AUTH:-0}" != "1" ] &&
+    if [ "${SSH_STAGE_KEYS:-0}" = "1" ] &&
+       [ "${SSH_STAGE_AUTH:-0}" != "1" ] &&
        grep -q 'SSH2_MSG_SERVICE_ACCEPT received' "$SSH_LOG" 2>/dev/null; then
         log "Authenticating SSH Account..."
         SSH_STAGE_AUTH=1
@@ -1391,6 +1397,7 @@ else
                 SSH_STAGE_AUTH=0
                 SSH_STAGE_AUTH_OK=0
                 SSH_BANNER_LOGGED=0
+                SSH_BANNER_CHECKED=0
                 export SSHPASS="$SSH_PASSWORD"
 
                 sshpass -e ssh -l "$SSH_USERNAME" \
