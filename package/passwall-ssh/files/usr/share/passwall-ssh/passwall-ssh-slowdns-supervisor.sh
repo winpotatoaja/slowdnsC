@@ -1057,7 +1057,7 @@ dnstt_ready() {
 wait_ssh_banner_output() {
     # USERAUTH_BANNER is only valid after SSH user-authentication has started.
     # Skip the delay entirely for KEX failures before the service is accepted.
-    if ! grep -Eq 'SSH2_MSG_SERVICE_ACCEPT received|Authentications that can continue:' "$SSH_LOG" 2>/dev/null; then
+    if ! grep -Eiq 'SSH2_MSG_SERVICE_ACCEPT received|Authentications that can continue:|Permission denied|Authentication failed' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
         return 0
     fi
 
