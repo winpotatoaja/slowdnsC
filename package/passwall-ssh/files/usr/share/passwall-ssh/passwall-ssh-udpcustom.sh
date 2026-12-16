@@ -588,7 +588,7 @@ start_core_and_routing() {
     log_plain "SOCKS5 is listening on $SOCKS_ADDR."
     log "Preparing VPN routes..."
     rm -f "$NEED_RESTART_FILE"
-    if ! sh "$ROUTING_SCRIPT" start; then
+    if ! PASSWALL_SILENT_ROUTE_LOG=1 sh "$ROUTING_SCRIPT" start; then
         log_error "TUN routing failed to start."
         rm -f "$NEED_RESTART_FILE"
         stop_all
