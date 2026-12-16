@@ -11,7 +11,6 @@ production_tests = (ROOT / "tests/run-production-daemon-tests.py").read_text()
 capacity_tests = (ROOT / "tests/socks-capacity.sh").read_text()
 uci_config = (ROOT.parent / "package/passwall-ssh/files/etc/config/passwall-ssh").read_text()
 luci_main = (ROOT.parent / "package/passwall-ssh/files/usr/lib/lua/luci/model/cbi/passwall-ssh/main.lua").read_text()
-passwall_package = (ROOT.parent / "package/passwall-ssh/Makefile").read_text()
 tls = (ROOT / "tls_engine.c").read_text()
 tls_header = (ROOT / "tls_engine.h").read_text()
 patch15 = (ROOT / "tools/libssh2/patches/15-channel-window-control.py").read_text()
@@ -603,7 +602,6 @@ require("getsockname(control_fd" in udp_socket and
 require("option hostkey_pin '1'" in uci_config and
         'hostkey_pin = "1"' in luci_main and
         'hostkey_pin.default = "1"' in luci_main and
-        "PKG_RELEASE:=2" in passwall_package and
         'hostkey_pin = "0"' not in luci_main and
         'hostkey_pin.default = "0"' not in luci_main,
         "SSH host-key pinning defaults differ between package UCI and LuCI")

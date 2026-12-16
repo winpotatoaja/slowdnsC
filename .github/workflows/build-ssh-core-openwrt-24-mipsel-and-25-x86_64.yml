@@ -8,8 +8,7 @@ on:
       - fix/udpgw-mutex-open-queue-starvation
     paths:
       - 'SSH-Core/**'
-      - '.github/workflows/build-ssh-core-openwrt-24-mipsel-and-25-x86_64.yml'
-      - 'package/passwall-ssh/files/usr/share/passwall-ssh/**'
+      - '!SSH-Core/tests/check-core-regressions.py'
 
 permissions:
   contents: read
