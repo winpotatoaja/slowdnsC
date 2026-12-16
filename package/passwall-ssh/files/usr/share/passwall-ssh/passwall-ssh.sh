@@ -49,7 +49,13 @@ else
     [ -n "$UDPGW_PORT" ] || UDPGW_PORT="7300"
 
     if [ "$PROXY_TYPE" = "HTTP" ] && [ -n "$PROXY_RAW" ] && [ "$PROXY_RAW" != "none" ] && [ "$PROXY_RAW" != "None" ]; then
-        DIAL_HOST="${PROXY_RAW%%:*}"
+        case "$PROXY_RAW" in
+            \[*\]:*) DIAL_HOST="${PROXY_RAW#\[}"; DIAL_HOST="${DIAL_HOST%%]*}" ;;
+            \[*\]) DIAL_HOST="${PROXY_RAW#\[}"; DIAL_HOST="${DIAL_HOST%\]}" ;;
+            *:*:*) DIAL_HOST="$PROXY_RAW" ;;
+            *:*) DIAL_HOST="${PROXY_RAW%%:*}" ;;
+            *) DIAL_HOST="$PROXY_RAW" ;;
+        esac
     else
         DIAL_HOST="$HOST"
     fi
