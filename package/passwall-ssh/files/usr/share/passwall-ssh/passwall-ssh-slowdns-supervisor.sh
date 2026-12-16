@@ -1205,9 +1205,8 @@ log_ssh_failure_details() {
     elif grep -Eiq 'Address already in use|forwarding failed' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
         log_error "Failed to open local SOCKS5 port $SOCKS_PORT."
     else
-        log_error "SSH handshake failed; diagnostic details saved to $SSH_LOG."
+        log_error "SSH handshake failed."
     fi
-    [ -s "$SSH_OUTPUT_LOG" ] && tail -n 10 "$SSH_OUTPUT_LOG" >> "$LOG" 2>/dev/null
 }
 
 ssh_auth_failed() {
