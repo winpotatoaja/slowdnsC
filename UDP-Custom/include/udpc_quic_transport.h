@@ -32,6 +32,11 @@ struct udpc_hysteria_transport_stats {
     uint64_t quic_rx_packets;
     size_t udp_socket_rcvbuf_bytes;
     uint64_t udp_socket_rxq_drops;
+    uint64_t rx_batch_count;
+    uint64_t rx_batch_packets;
+    uint64_t rx_batch_max_packets;
+    uint64_t rx_batch_limit_hits;
+    uint64_t rx_batch_duration_ns_max;
     uint64_t datagrams_received;
     uint64_t datagrams_accepted;
     uint64_t datagrams_tx_congestion_dropped;
