@@ -237,7 +237,7 @@ pin_server_hosts() {
     fi
     _ips=$(resolve_ipv4_list "$SERVER" || true)
     if [ -z "$_ips" ]; then
-        log_error "Failed to resolve server '$SERVER' to an IPv4 address."
+        log_error "UDP Custom QUIC endpoint requires an IPv4 address or a hostname with an A record; an IPv6-only server endpoint is not supported yet."
         return 1
     fi
     printf '%s\n' "$_ips" > "$SERVER_IPS_FILE"
