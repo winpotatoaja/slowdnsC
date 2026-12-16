@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
@@ -172,6 +173,11 @@ struct quic_runtime {
     uint32_t udp_socket_rxq_overflow_last;
     uint64_t udp_socket_rxq_drops;
     int udp_socket_rxq_overflow_enabled;
+    uint64_t rx_batch_count;
+    uint64_t rx_batch_packets;
+    uint64_t rx_batch_max_packets;
+    uint64_t rx_batch_limit_hits;
+    uint64_t rx_batch_duration_ns_max;
     int rng_failed;
     struct sockaddr_in server_addr;
     struct sockaddr_in local_addr;
@@ -331,6 +337,8 @@ static int resolve_server_ipv4(const char *host, struct sockaddr_in *out,
 static int create_udp_socket(struct quic_runtime *rt, char *error, size_t error_cap)
 {
     socklen_t local_len = sizeof(rt->local_addr);
+    unsigned long long socket_inode = 0;
+    struct stat socket_stat;
     rt->fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (rt->fd < 0) {
         if (error && error_cap)
@@ -370,6 +378,8 @@ static int create_udp_socket(struct quic_runtime *rt, char *error, size_t error_
         if (getsockopt(rt->fd, SOL_SOCKET, SO_RCVBUF,
                        &actual, &actual_len) == 0 && actual > 0)
             rt->udp_socket_rcvbuf_bytes = (size_t)actual;
+        if (fstat(rt->fd, &socket_stat) == 0)
+            socket_inode = (unsigned long long)socket_stat.st_ino;
 
 #ifdef SO_RXQ_OVFL
         {
@@ -383,10 +393,11 @@ static int create_udp_socket(struct quic_runtime *rt, char *error, size_t error_
         }
 #endif
         fprintf(stderr,
-                "[QUIC-UDP] receive_buffer_bytes=%zu requested_bytes=%u rxq_overflow=%s\\n",
+                "[QUIC-UDP] receive_buffer_bytes=%zu requested_bytes=%u rxq_overflow=%s socket_inode=%llu\n",
                 rt->udp_socket_rcvbuf_bytes,
                 (unsigned int)UDPC_QUIC_SOCKET_RCVBUF_BYTES,
-                rt->udp_socket_rxq_overflow_enabled ? "enabled" : "unavailable");
+                rt->udp_socket_rxq_overflow_enabled ? "enabled" : "unavailable",
+                socket_inode);
     }
 
     memset(&rt->local_addr, 0, sizeof(rt->local_addr));
@@ -1434,12 +1445,27 @@ static int drain_quic_packets(struct quic_runtime *rt,
                               char *error, size_t error_cap)
 {
     unsigned int i;
+    unsigned int packets = 0;
+    uint64_t start_ns = monotonic_ns();
+    uint64_t end_ns;
 
     for (i = 0; i < UDPC_QUIC_RX_BATCH_LIMIT; i++) {
         int rv = receive_quic_packet(rt, error, error_cap);
         if (rv < 0) return -1;
         if (rv == 0) break;
+        packets++;
     }
+
+    rt->rx_batch_count++;
+    rt->rx_batch_packets += packets;
+    if (packets > rt->rx_batch_max_packets)
+        rt->rx_batch_max_packets = packets;
+    if (i == UDPC_QUIC_RX_BATCH_LIMIT)
+        rt->rx_batch_limit_hits++;
+    end_ns = monotonic_ns();
+    if (end_ns >= start_ns &&
+        end_ns - start_ns > rt->rx_batch_duration_ns_max)
+        rt->rx_batch_duration_ns_max = end_ns - start_ns;
     return 0;
 }
 
@@ -2430,6 +2456,11 @@ void udpc_hysteria_get_transport_stats(
     stats->quic_rx_packets = rt->rx_quic_packets;
     stats->udp_socket_rcvbuf_bytes = rt->udp_socket_rcvbuf_bytes;
     stats->udp_socket_rxq_drops = rt->udp_socket_rxq_drops;
+    stats->rx_batch_count = rt->rx_batch_count;
+    stats->rx_batch_packets = rt->rx_batch_packets;
+    stats->rx_batch_max_packets = rt->rx_batch_max_packets;
+    stats->rx_batch_limit_hits = rt->rx_batch_limit_hits;
+    stats->rx_batch_duration_ns_max = rt->rx_batch_duration_ns_max;
     stats->datagrams_received = rt->datagrams_received;
     stats->datagrams_accepted = rt->datagrams_accepted;
     stats->datagrams_tx_congestion_dropped =
