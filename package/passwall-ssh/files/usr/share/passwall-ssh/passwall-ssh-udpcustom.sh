@@ -329,7 +329,6 @@ write_runtime_config() {
     SNI=$(uci_value uc_sni)
     [ -n "$SNI" ] || SNI=$(uci_value sni)
     ALLOW_INSECURE=$(uci -q get "$UCI_PACKAGE.main.udp_allow_insecure" 2>/dev/null || true)
-    read_debug_log_setting
     USERNAME=$(uci_value username)
     PASSWORD=$(uci_value password)
     SEND_BPS=$(uci_value send_bps)

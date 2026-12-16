@@ -57,6 +57,10 @@ jobs:
           test "$(grep -c '^DEBUG_LOG=' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh)" -eq 1
           grep -Fxq 'DEBUG_LOG=0' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh
           grep -Fq 'passwall-ssh.main.debug_log' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh
+          if grep -Fq 'read_debug_log_setting' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh; then
+            echo "::error::Removed debug logging helper is still referenced."
+            false
+          fi
           grep -Fq 'DEBUG_LOG="$DEBUG_LOG" "$UDP_BIN"' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh
           grep -Fq 's:option(Flag, "debug_log", translate("Debug Logging")' package/passwall-ssh/files/usr/lib/lua/luci/model/cbi/passwall-ssh/main.lua
           grep -Fq "option debug_log '0'" package/passwall-ssh/files/etc/config/passwall-ssh
