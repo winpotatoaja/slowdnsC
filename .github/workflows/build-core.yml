@@ -533,8 +533,13 @@ jobs:
           test ! -e "$CORE_ROOT/usr/bin/passwall-ssh-udpgw-proxy"
           test -x "$SLOWDNS_ROOT/usr/bin/slowdns"
           test -x "$UDPC_ROOT/bin/udp-custom"
-          test -s "$UDPC_ROOT/lib/libngtcp2.so.16"
-          test -s "$UDPC_ROOT/lib/libngtcp2_crypto_gnutls.so.8"
+          for soname in libngtcp2.so.16 libngtcp2_crypto_gnutls.so.8; do
+            if [[ ! -s "$UDPC_ROOT/lib/$soname" ]]; then
+              echo "::error::Missing UDP-Custom runtime SONAME: $UDPC_ROOT/lib/$soname"
+              find "$UDPC_ROOT/lib" -maxdepth 1 -name 'libngtcp2*' -printf '%f -> %l\\n' | sort
+              exit 1
+            fi
+          done
 
           install -m 0755 "$CORE_ROOT/usr/bin/passwall-ssh-core" "$OUT/usr/bin/passwall-ssh-core"
           install -m 0755 "$SLOWDNS_ROOT/usr/bin/slowdns" "$OUT/usr/bin/slowdns"
@@ -560,8 +565,30 @@ jobs:
           UDPC_DYNAMIC="$(readelf -d "$OUT/usr/bin/udp-custom")"
           printf '%s\n' "$UDPC_DYNAMIC" | grep -Fq 'libngtcp2.so.16'
           printf '%s\n' "$UDPC_DYNAMIC" | grep -Fq 'libngtcp2_crypto_gnutls.so.8'
-          test -f "$OUT/usr/lib/libngtcp2.so.16.2.3"
-          test -f "$OUT/usr/lib/libngtcp2_crypto_gnutls.so.8.1.1"
+          # ngtcp2 1.26.0 keeps the SONAMEs stable while the full
+          # shared-object versions can change. Validate the SONAME links and
+          # that each link resolves to a bundled file instead of pinning
+          # historical filenames such as .16.2.3 / .8.1.1.
+          for soname in libngtcp2.so.16 libngtcp2_crypto_gnutls.so.8; do
+            library="$OUT/usr/lib/$soname"
+            if [[ ! -s "$library" ]]; then
+              echo "::error::Missing bundled QUIC runtime SONAME: $library"
+              find "$OUT/usr/lib" -maxdepth 1 -name 'libngtcp2*' -printf '%f -> %l\\n' | sort
+              exit 1
+            fi
+            resolved_library="$(readlink -f "$library" || true)"
+            case "$resolved_library" in
+              "$OUT/usr/lib/"*) ;;
+              *)
+                echo "::error::QUIC runtime SONAME does not resolve inside the bundle: $library -> $resolved_library"
+                exit 1
+                ;;
+            esac
+            if [[ ! -s "$resolved_library" ]]; then
+              echo "::error::QUIC runtime target is missing or empty: $library -> $resolved_library"
+              exit 1
+            fi
+          done
           for bin in passwall-ssh-core slowdns udp-custom; do
             test -x "$OUT/usr/bin/$bin"
             file "$OUT/usr/bin/$bin"
