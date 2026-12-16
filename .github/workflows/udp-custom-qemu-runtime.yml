@@ -685,9 +685,8 @@ jobs:
                           }
                           return result
                       }
-                      NR > 1 && $10 == inode {
-                          split($5, queues, ":")
-                          print hexdec(queues[2])
+                      NR > 1 && $12 == inode {
+                          print hexdec($6)
                           found = 1
                           exit
                       }
