@@ -398,9 +398,21 @@ jobs:
           LIBSSH2_SRC="$(find build_dir -maxdepth 3 -type d -name 'libssh2-1.11.1' -print -quit)"
           test -n "$LIBSSH2_SRC"
           "$GITHUB_WORKSPACE/SSH-Core/tools/prepare-libssh2.sh" "$LIBSSH2_SRC"
-          # prepare-libssh2 patches SSH-Core/ssh-core.c; refresh the SDK copy so
-          # the patched runtime cipher selection is included in the compiled core.
-          cp "$GITHUB_WORKSPACE/SSH-Core/ssh-core.c" package/passwall-ssh-core/src/ssh-core.c
+          # The libssh2 patch sequence can update both SSH-Core source and
+          # the diagnostic ABI header. Refresh every top-level C/header file
+          # after patching so the SDK never compiles a mixed source snapshot.
+          find "$GITHUB_WORKSPACE/SSH-Core" -maxdepth 1 -type f \
+            \( -name '*.c' -o -name '*.h' \) \
+            -exec cp -t package/passwall-ssh-core/src/ {} +
+
+          # Guard the two files whose ABI/source mismatch caused run #26 to fail.
+          for source in ssh-core.c libssh2_diag.h; do
+            if ! cmp -s "$GITHUB_WORKSPACE/SSH-Core/$source" "package/passwall-ssh-core/src/$source"; then
+              echo "::error::SDK source is out of sync after libssh2 patching: $source"
+              exit 1
+            fi
+          done
+          echo "PASS: patched SSH-Core C sources and diagnostic headers are synchronized."
           make package/feeds/packages/libssh2/configure V=s
           make package/feeds/packages/libssh2/compile -j"$(nproc)" V=s
 
