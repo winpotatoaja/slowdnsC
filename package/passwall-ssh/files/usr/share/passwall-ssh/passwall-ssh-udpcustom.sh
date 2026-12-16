@@ -49,7 +49,7 @@ log() {
 }
 
 log_success() {
-    printf '<font color="#00FF00">[%s] UDP Custom: %s</font>\n' \
+    printf '<font color="#00FF00">[%s] %s</font>\n' \
         "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE"
 }
 
