@@ -371,13 +371,22 @@ header_ui.cfgvalue = function()
     }
 
     #cbi-passwall-ssh-profile .pw-profile-add-top {
-        display: flex !important;
+        display: inline-flex !important;
+        width: auto !important;
+        max-width: max-content !important;
+        align-items: center !important;
         justify-content: flex-start !important;
         margin: 0 0 12px 0 !important;
+        padding: 0 !important;
         text-align: left !important;
     }
     #cbi-passwall-ssh-profile .pw-profile-add-top .cbi-button-add {
+        display: inline-block !important;
+        width: auto !important;
+        min-width: 0 !important;
+        max-width: max-content !important;
         margin: 0 !important;
+        flex: 0 0 auto !important;
     }
 
     .pw-save-apply {
