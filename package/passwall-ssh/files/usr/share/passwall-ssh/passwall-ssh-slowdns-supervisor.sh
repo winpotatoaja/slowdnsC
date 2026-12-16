@@ -1219,16 +1219,6 @@ log_ssh_tunnel_progress() {
         fi
     fi
 
-    # The banner is emitted only when SSH has actually supplied one.
-    if [ "${SSH_BANNER_LOGGED:-0}" != "1" ] &&
-       [ "${SSH_BANNER_CHECKED:-0}" != "1" ] &&
-       [ "${SSH_STAGE_HOST_KEY:-0}" = "1" ] &&
-       [ -s "$SSH_OUTPUT_LOG" ]; then
-        wait_ssh_banner_output
-        log_server_banner
-        SSH_BANNER_CHECKED=1
-    fi
-
     if [ "${SSH_STAGE_HOST_KEY:-0}" = "1" ] &&
        [ "${SSH_STAGE_KEYS:-0}" != "1" ] &&
        grep -q 'SSH2_MSG_NEWKEYS received' "$SSH_LOG" 2>/dev/null; then
@@ -1284,6 +1274,8 @@ log_ssh_failure_details() {
 
     log_ssh_tunnel_progress
     log_error "$_ssh_failure_message"
+    wait_ssh_banner_output
+    log_server_banner
 }
 
 ssh_auth_failed() {
@@ -1396,7 +1388,6 @@ else
                 SSH_STAGE_AUTH=0
                 SSH_STAGE_AUTH_OK=0
                 SSH_BANNER_LOGGED=0
-                SSH_BANNER_CHECKED=0
                 export SSHPASS="$SSH_PASSWORD"
 
                 sshpass -e ssh -l "$SSH_USERNAME" \
@@ -1512,9 +1503,9 @@ else
                             if [ "$SSH_WAIT_TIMEOUT" = "1" ] || ssh_connection_timed_out; then
                                 SSH_TIMEOUT_COUNT=$((SSH_TIMEOUT_COUNT + 1))
                                 log_ssh_tunnel_progress
+                                log_error "SSH connection/login timed out ($SSH_TIMEOUT_COUNT/$SSH_TIMEOUT_LIMIT)."
                                 wait_ssh_banner_output
                                 log_server_banner
-                                log_error "SSH connection/login timed out ($SSH_TIMEOUT_COUNT/$SSH_TIMEOUT_LIMIT)."
 
                                 if [ "$SSH_TIMEOUT_COUNT" -ge "$SSH_TIMEOUT_LIMIT" ]; then
                                     log_warning "SSH login timed out $SSH_TIMEOUT_LIMIT consecutive times. Please check your network or SSH credentials. SlowDNS service stopped."
