@@ -1193,7 +1193,7 @@ log_ssh_debug_summary() {
 
     if [ -s "$SSH_LOG" ]; then
         grep -E \
-            '^(debug1: (Connecting to |Connection established\.|Remote protocol version |Authenticating to |SSH2_MSG_KEXINIT (sent|received)|kex: algorithm:|kex: host key algorithm:|kex: server->client cipher:|kex: client->server cipher:|expecting SSH2_MSG_KEX_ECDH_REPLY|SSH2_MSG_KEX_ECDH_REPLY received|Server host key:|expecting SSH2_MSG_NEWKEYS|SSH2_MSG_NEWKEYS (sent|received)|SSH2_MSG_SERVICE_ACCEPT received|Authentications that can continue:|Next authentication method:|Authenticated to |Offering public key:|Server accepts key:)|Authentications that can continue:|Next authentication method:|Authenticated to |Warning:|No more authentication methods to try\.|Permission denied|Connection closed|Connection reset|ssh: )' \
+            '^(debug1: (Connecting to |Connection established\.|Remote protocol version |Authenticating to |SSH2_MSG_KEXINIT (sent|received)|kex: algorithm:|kex: host key algorithm:|kex: server->client cipher:|kex: client->server cipher:|expecting SSH2_MSG_KEX_ECDH_REPLY|SSH2_MSG_KEX_ECDH_REPLY received|Server host key:|expecting SSH2_MSG_NEWKEYS|SSH2_MSG_NEWKEYS (sent|received)|SSH2_MSG_SERVICE_ACCEPT received|Authentications that can continue:|Next authentication method:|Authenticated to |Offering public key:|Server accepts key:)|Authentications that can continue:|Next authentication method:|Authenticated to |Warning:|No more authentication methods to try\.|Permission denied|Connection closed|Connection reset|ssh: |kex_exchange_identification:|banner exchange:|ssh_dispatch_run_fatal:|Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|Too many authentication failures|Connection timed out|Operation timed out|Connection refused|No route to host|Network is unreachable)' \
             "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null |
             awk '!seen[$0]++' > "$_debug_summary"
     fi
@@ -1452,6 +1452,7 @@ else
                             if [ "$SSH_WAIT_TIMEOUT" = "1" ] || ssh_connection_timed_out; then
                                 SSH_TIMEOUT_COUNT=$((SSH_TIMEOUT_COUNT + 1))
                                 log_error "SSH connection/login timed out ($SSH_TIMEOUT_COUNT/$SSH_TIMEOUT_LIMIT)."
+                                log_ssh_debug_summary
 
                                 if [ "$SSH_TIMEOUT_COUNT" -ge "$SSH_TIMEOUT_LIMIT" ]; then
                                     log_warning "SSH login timed out $SSH_TIMEOUT_LIMIT consecutive times. Please check your network or SSH credentials. SlowDNS service stopped."
