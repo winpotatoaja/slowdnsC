@@ -52,9 +52,16 @@ jobs:
           cache-dependency-path: Slow-Dns/go.sum
 
       - name: Install OpenSSL development headers
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libssl-dev
+          set -euo pipefail
+          for repo_file in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+            if [[ -f "$repo_file" ]] && sudo grep -Fq 'packages.microsoft.com' "$repo_file"; then
+              sudo rm -f "$repo_file"
+            fi
+          done
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libssl-dev
 
       - name: Run SlowDNS C protocol, interoperability and integration tests
         run: make -C Slow-Dns-C clean test
@@ -227,6 +234,7 @@ jobs:
             exit 1
           fi
           echo "PASS: libssh2 Python patch syntax"
+
       - name: Compile integrated C UDPGW bridge
         shell: bash
         run: |
@@ -244,8 +252,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          for repo_file in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+            if [[ -f "$repo_file" ]] && sudo grep -Fq 'packages.microsoft.com' "$repo_file"; then
+              sudo rm -f "$repo_file"
+            fi
+          done
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
             build-essential clang flex bison gawk gettext git \
             libncurses-dev libssl-dev python3 rsync unzip wget zstd \
             curl ca-certificates binutils file cmake zlib1g-dev perl patch
