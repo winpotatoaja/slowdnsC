@@ -151,6 +151,7 @@ cleanup_ipv6_rules() {
             while IFS= read -r _ip || [ -n "$_ip" ]; do
                 ipv6_ok "$_ip" || continue
                 ip -6 rule del pref "$BYPASS_PREF" to "$_ip/128" table main 2>/dev/null || true
+                ip -6 route del "$_ip/128" table "$ROUTE_TABLE" 2>/dev/null || true
             done < "$IPV6_BYPASS_STATE"
         fi
         ip -6 rule del pref "$ROUTE_PREF" fwmark 1 table "$ROUTE_TABLE" 2>/dev/null || true
@@ -556,12 +557,12 @@ setup_route() {
             return 1
         }
         for _ip in $ALL_BYPASS_IPS6; do
-            ip -6 rule add pref "$BYPASS_PREF" to "$_ip/128" table main || {
-                fatal "Failed to add IPv6 endpoint bypass rule for $_ip."
-                return 1
-            }
             printf '%s\n' "$_ip" >> "$IPV6_BYPASS_STATE" || {
                 fatal "Failed to record IPv6 endpoint bypass rule for $_ip."
+                return 1
+            }
+            ip -6 rule add pref "$BYPASS_PREF" to "$_ip/128" table main || {
+                fatal "Failed to add IPv6 endpoint bypass rule for $_ip."
                 return 1
             }
             if [ -n "$WAN_GW6" ] && ipv6_ok "$WAN_GW6"; then
