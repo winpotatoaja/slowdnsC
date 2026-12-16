@@ -47,6 +47,18 @@ fi
 
 [ -n "$HOST" ] || { log_error "FAILED: SSH host is required."; exit 1; }
 [ -n "$USERNAME" ] || { log_error "FAILED: SSH username is required."; exit 1; }
+
+case "$HOST" in
+    \[*\]:*)
+        HOST_PORT="${HOST#*]:}"
+        HOST="${HOST#\[}"
+        HOST="${HOST%%]*}"
+        ;;
+    \[*\])
+        HOST="${HOST#\[}"
+        HOST="${HOST%\]}"
+        ;;
+esac
 [ -n "$HOST_PORT" ] || HOST_PORT="443"
 [ -n "$PROXY_PORT" ] || PROXY_PORT="80"
 [ -n "$SNI" ] || SNI="$HOST"
@@ -55,6 +67,20 @@ fi
 PROXY=""
 if [ "$PROXY_TYPE" = "HTTP" ] && [ -n "$PROXY_RAW" ] && [ "$PROXY_RAW" != "none" ] && [ "$PROXY_RAW" != "None" ]; then
     case "$PROXY_RAW" in
+        \[*\]:*)
+            PROXY="${PROXY_RAW#\[}"
+            PROXY="${PROXY%%]*}"
+            PROXY_PORT="${PROXY_RAW#*]:}"
+            ;;
+        \[*\])
+            PROXY="${PROXY_RAW#\[}"
+            PROXY="${PROXY%\]}"
+            ;;
+        *:*:*)
+            # Unbracketed IPv6 is treated as an address; use [IPv6]:port
+            # when an explicit proxy port is included in the same field.
+            PROXY="$PROXY_RAW"
+            ;;
         *:*)
             PROXY="${PROXY_RAW%%:*}"
             PROXY_PORT="${PROXY_RAW#*:}"
