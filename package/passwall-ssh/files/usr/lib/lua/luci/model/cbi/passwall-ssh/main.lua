@@ -371,21 +371,23 @@ header_ui.cfgvalue = function()
     }
 
     #cbi-passwall-ssh-profile .pw-profile-add-top {
-        display: inline-flex !important;
+        display: block !important;
         width: auto !important;
         max-width: max-content !important;
-        align-items: center !important;
-        justify-content: flex-start !important;
+        min-width: 0 !important;
         margin: 0 0 12px 0 !important;
         padding: 0 !important;
         text-align: left !important;
+        flex: 0 0 auto !important;
     }
-    #cbi-passwall-ssh-profile .pw-profile-add-top .cbi-button-add {
+    #cbi-passwall-ssh-profile .pw-profile-add-top > .cbi-button-add {
         display: inline-block !important;
+        box-sizing: border-box !important;
         width: auto !important;
         min-width: 0 !important;
         max-width: max-content !important;
         margin: 0 !important;
+        padding: 0 14px !important;
         flex: 0 0 auto !important;
     }
 
@@ -1203,8 +1205,28 @@ header_ui.cfgvalue = function()
             // Move the existing control above the same table; do not recreate it.
             var addControl = section.querySelector('.cbi-section-create');
             if (addControl && table.parentNode) {
-                table.parentNode.insertBefore(addControl, table);
+                var addButton = addControl.querySelector('.cbi-button-add');
                 addControl.classList.add('pw-profile-add-top');
+
+                // Force compact sizing inline as well, so theme/mobile CSS cannot
+                // stretch the Add button to the full width of the profile table.
+                addControl.style.setProperty('display', 'block', 'important');
+                addControl.style.setProperty('width', 'auto', 'important');
+                addControl.style.setProperty('max-width', 'max-content', 'important');
+                addControl.style.setProperty('min-width', '0', 'important');
+                addControl.style.setProperty('flex', '0 0 auto', 'important');
+
+                if (addButton) {
+                    addButton.style.setProperty('display', 'inline-block', 'important');
+                    addButton.style.setProperty('box-sizing', 'border-box', 'important');
+                    addButton.style.setProperty('width', 'auto', 'important');
+                    addButton.style.setProperty('min-width', '0', 'important');
+                    addButton.style.setProperty('max-width', 'max-content', 'important');
+                    addButton.style.setProperty('flex', '0 0 auto', 'important');
+                    addButton.style.setProperty('padding', '0 14px', 'important');
+                }
+
+                table.parentNode.insertBefore(addControl, table);
             }
 
         }
