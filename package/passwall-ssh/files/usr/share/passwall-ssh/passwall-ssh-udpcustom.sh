@@ -44,7 +44,7 @@ mkdir -p "$RUN_DIR" /tmp/etc
 umask 077
 
 log() {
-    printf '<span color="#3C86AB">[%s] UDP Custom: %s</span>\n' \
+    printf '<span color="#3C86AB">[%s] %s</span>\n' \
         "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE"
 }
 
@@ -54,12 +54,12 @@ log_success() {
 }
 
 log_error() {
-    printf '<font color="#FFA500">[%s] UDP Custom ERROR: %s</font>\n' \
+    printf '<font color="#FFA500">[%s] ERROR: %s</font>\n' \
         "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE"
 }
 
 log_hint() {
-    printf '<font color="#FFA500">[%s] UDP Custom HINT: %s</font>\n' \
+    printf '<font color="#FFA500">[%s] HINT: %s</font>\n' \
         "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE"
 }
 
