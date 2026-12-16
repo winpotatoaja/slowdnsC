@@ -1187,6 +1187,35 @@ ssh_connection_timed_out() {
     grep -Eiq 'Connection timed out|Operation timed out|Timeout, server .* not responding' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null
 }
 
+log_ssh_debug_summary() {
+    _debug_summary="$RUN/ssh-debug-summary.log"
+    : > "$_debug_summary"
+
+    if [ -s "$SSH_LOG" ]; then
+        grep -E \
+            '^debug1: (Connecting to |Connection established\\.|Remote protocol version |Authenticating to |kex: algorithm:|kex: host key algorithm:|kex: server->client cipher:|kex: client->server cipher:|expecting SSH2_MSG_KEX_ECDH_REPLY|SSH2_MSG_KEX_ECDH_REPLY received|Server host key:|expecting SSH2_MSG_NEWKEYS|SSH2_MSG_NEWKEYS (sent|received)|SSH2_MSG_SERVICE_ACCEPT received|Authentications that can continue:|Next authentication method:|Authenticated to |Offering public key:|Server accepts key:)|^(Warning:|No more authentication methods to try\\.|Permission denied|Connection closed|Connection reset|ssh: )' \
+            "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null |
+            awk '!seen[$0]++' > "$_debug_summary"
+    fi
+
+    [ -s "$_debug_summary" ] || return 0
+
+    printf '<span color="#808080">[%s] SSH Debug:</span>\\n' \
+        "$(date '+%Y-%m-%d %H:%M:%S')" >> "$LOG"
+
+    while IFS= read -r _debug_line || [ -n "$_debug_line" ]; do
+        _safe_debug_line=$(printf '%s' "$_debug_line" | sed \
+            -e 's/\\&/\\&amp;/g' \
+            -e 's/</\\&lt;/g' \
+            -e 's/>/\\&gt;/g')
+        printf '<span color="#808080">[%s] %s</span>\\n' \
+            "$(date '+%Y-%m-%d %H:%M:%S')" "$_safe_debug_line" >> "$LOG"
+    done < "$_debug_summary"
+
+    rm -f "$_debug_summary"
+    return 0
+}
+
 log_ssh_failure_details() {
     if grep -Eiq 'Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|Offending .* key' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
         log_error "SSH host key verification failed."
@@ -1207,6 +1236,7 @@ log_ssh_failure_details() {
     else
         log_error "SSH handshake failed."
     fi
+    log_ssh_debug_summary
 }
 
 ssh_auth_failed() {
