@@ -324,7 +324,6 @@ header_ui.cfgvalue = function()
 	.hide-main-fields #cbi-passwall-ssh-main-allow_insecure,
 	.hide-main-fields #cbi-passwall-ssh-main-udp_allow_insecure,
     .hide-main-fields #cbi-passwall-ssh-main-debug_log,
-    .hide-main-fields #cbi-passwall-ssh-main-_tunnel_filter,
 
 	.hide-dns-fields #cbi-passwall-ssh-main-dns_proto,
 	.hide-dns-fields #cbi-passwall-ssh-main-dns_ip,
@@ -843,6 +842,29 @@ header_ui.cfgvalue = function()
                 .catch(function(e) { console.log("Failed to load update status"); });
         }
 
+        function setTunnelFilterVisibility(tabName) {
+            var filter = document.querySelector('.pw-tunnel-filter');
+            if (!filter) return;
+
+            // Hide the entire LuCI option row, including its "Tunnel" label.
+            var row = filter;
+            while (row && row !== document.body) {
+                if (row.classList && row.classList.contains('cbi-value')) break;
+                row = row.parentElement;
+            }
+
+            // Compatibility fallback for LuCI templates that omit .cbi-value.
+            if (!row || row === document.body) {
+                row = document.getElementById('cbi-passwall-ssh-main-_tunnel_filter');
+            }
+            if (!row || row === document.body) {
+                row = filter.parentElement && filter.parentElement.parentElement;
+            }
+
+            if (row) {
+                row.style.display = (tabName === 'main') ? '' : 'none';
+            }
+        }
         function switchTab(tabName) {
             var mode = getSelectedProfileType();
             var visibleTabs = (mode === 'ssh')
@@ -894,6 +916,8 @@ header_ui.cfgvalue = function()
                     secMain.classList.add('hide-main-fields');
                 }
             }
+
+            setTunnelFilterVisibility(tabName);
 
             if (secConfig) secConfig.style.display = (tabName === 'config') ? 'block' : 'none';
             if (saveWrap) saveWrap.style.display = 'flex';
