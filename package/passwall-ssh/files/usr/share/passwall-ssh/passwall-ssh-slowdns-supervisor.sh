@@ -1200,7 +1200,8 @@ log_ssh_tunnel_progress() {
 
     if [ "${SSH_STAGE_KEX:-0}" = "1" ] &&
        [ "${SSH_STAGE_SERVER:-0}" != "1" ]; then
-        _ssh_server=$(sed -n 's/^debug1: Remote protocol version [^,]*, remote software version //p' "$SSH_LOG" 2>/dev/null | head -n 1)
+        _ssh_server=$(sed -n 's/^debug1: Remote protocol version [^,]*, remote software version //p' "$SSH_LOG" 2>/dev/null |
+            tr -d '\r' | awk 'NF { sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, ""); print; exit }')
         if [ -n "$_ssh_server" ]; then
             log "SSH Server : $_ssh_server"
             SSH_STAGE_SERVER=1
@@ -1282,8 +1283,6 @@ log_ssh_failure_details() {
     fi
 
     log_ssh_tunnel_progress
-    wait_ssh_banner_output
-    log_server_banner
     log_error "$_ssh_failure_message"
 }
 
