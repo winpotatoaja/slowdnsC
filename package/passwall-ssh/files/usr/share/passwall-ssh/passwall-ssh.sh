@@ -427,7 +427,7 @@ setup_nft() {
         add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" meta nfproto ipv6 tcp dport 53 accept"
         fi
         RULES="$RULES
-        add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" meta l4proto udp dport { 443, 853 } drop"
+        add rule inet $NFT_TABLE prerouting iifname \"$LAN_IF\" meta l4proto udp udp dport { 443, 853 } drop"
     fi
 
     RULES="$RULES
