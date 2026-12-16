@@ -17,12 +17,32 @@ write_state() {
     mv "$STATE_FILE.tmp" "$STATE_FILE"
 }
 
+get_upstream_route4() {
+    ip -4 route show default 2>/dev/null | awk '$0 !~ /dev tun0/ { print; exit }'
+}
+
+get_upstream_route6() {
+    ip -6 route show default 2>/dev/null | awk '$0 !~ /dev tun0/ { print; exit }'
+}
+
+get_upstream_default() {
+    _route=$(get_upstream_route4)
+    [ -n "$_route" ] || _route=$(get_upstream_route6)
+    printf '%s\n' "$_route"
+}
+
 get_upstream_if() {
-    ip route | awk '/default/ {print $5; exit}'
+    get_upstream_default | awk '{
+        for (i = 1; i <= NF; i++) if ($i == "dev") { print $(i + 1); exit }
+    }'
 }
 
 get_gateway_ip() {
-    ip route | awk '/default/ {print $3; exit}'
+    _gw=$(get_upstream_default | awk '{
+        for (i = 1; i <= NF; i++) if ($i == "via") { print $(i + 1); exit }
+    }')
+    [ -n "$_gw" ] || _gw="on-link"
+    printf '%s\n' "$_gw"
 }
 
 pid_is_running() {
@@ -141,19 +161,8 @@ handle_startup_events() {
     fi
 }
 
-check_ipv6() {
-    local UPSTREAM_IF=$(get_upstream_if)
-    [ -z "$UPSTREAM_IF" ] && return
-
-    HAS_IPV6_IP=$(ip -6 addr show dev "$UPSTREAM_IF" scope global 2>/dev/null | grep -oE 'inet6 [23][0-9a-f:]+')
-    HAS_IPV6_ROUTE=$(ip -6 route show default dev "$UPSTREAM_IF" 2>/dev/null)
-
-    if [ -n "$HAS_IPV6_IP" ] || [ -n "$HAS_IPV6_ROUTE" ]; then
-        echo "<font color=\"#FFA500\">[$(date '+%Y-%m-%d %H:%M:%S')] [FATAL] Public IPv6 detected on ($UPSTREAM_IF)!</font>" >> "$LOG"
-        echo "<font color=\"#FFA500\">[$(date '+%Y-%m-%d %H:%M:%S')] Service stopped. Please Disable IPv6!</font>" >> "$LOG"
-        trigger_stop
-    fi
-}
+# IPv6 is a supported client-side address family. Do not stop the service
+# merely because the WAN has a global IPv6 address or default route.
 
 wait_port() {
     local PORT="$1"
@@ -180,12 +189,11 @@ wait_port() {
     done
 }
 
-log "Checking Upstream interface & Gateway..."
+log "Checking upstream IPv4/IPv6 route..."
 write_state "STARTING"
 wait_for_upstream || trigger_restart "Upstream/Gateway not ready at startup!"
-INITIAL_UPSTREAM_IF="$(get_upstream_if)"
-
-check_ipv6
+INITIAL_UPSTREAM_ROUTE4="$(get_upstream_route4)"
+INITIAL_UPSTREAM_ROUTE6="$(get_upstream_route6)"
 
 if [ ! -x "$CORE_BIN" ]; then
     trigger_restart "passwall-ssh-core binary was not found."
@@ -218,14 +226,17 @@ while true; do
 
     handle_startup_events
 
-    CURRENT_UPSTREAM_IF="$(get_upstream_if)"
-    CURRENT_GW_IP="$(get_gateway_ip)"
+    CURRENT_UPSTREAM_ROUTE4="$(get_upstream_route4)"
+    CURRENT_UPSTREAM_ROUTE6="$(get_upstream_route6)"
 
-    if [ -z "$CURRENT_UPSTREAM_IF" ] || [ -z "$CURRENT_GW_IP" ]; then
-        trigger_restart "Upstream Interface/Gateway Disconnected!"
+    if [ -z "$CURRENT_UPSTREAM_ROUTE4" ] && [ -z "$CURRENT_UPSTREAM_ROUTE6" ]; then
+        trigger_restart "Upstream IPv4/IPv6 default route disconnected!"
     fi
-    if [ "$CURRENT_UPSTREAM_IF" != "$INITIAL_UPSTREAM_IF" ]; then
-        trigger_restart "Upstream Interface Changed ($INITIAL_UPSTREAM_IF -> $CURRENT_UPSTREAM_IF)!"
+    if [ "$CURRENT_UPSTREAM_ROUTE4" != "$INITIAL_UPSTREAM_ROUTE4" ]; then
+        trigger_restart "Upstream IPv4 route changed ($INITIAL_UPSTREAM_ROUTE4 -> $CURRENT_UPSTREAM_ROUTE4)!"
+    fi
+    if [ "$CURRENT_UPSTREAM_ROUTE6" != "$INITIAL_UPSTREAM_ROUTE6" ]; then
+        trigger_restart "Upstream IPv6 route changed ($INITIAL_UPSTREAM_ROUTE6 -> $CURRENT_UPSTREAM_ROUTE6)!"
     fi
 
     if [ -f "$CORE_PID_FILE" ]; then

@@ -122,7 +122,7 @@ local function mode_display_name(mode)
 end
 
 local function get_initial_local_ip()
-    local route_out = sys.exec([[ip route 2>/dev/null | awk '/^default/ {
+    local route_script = [[awk '/^default/ {
         src=""; dev="";
         for(i=1;i<=NF;i++) {
             if($i=="src") src=$(i+1);
@@ -131,7 +131,11 @@ local function get_initial_local_ip()
         if(dev!="tun0" && (src!="" || dev!="")) { print src "|" dev; found=1; exit }
         if(!fallback && (src!="" || dev!="")) fallback=src "|" dev;
     }
-    END { if(!found && fallback!="") print fallback }']]) or ""
+    END { if(!found && fallback!="") print fallback }]]
+    local route_out = sys.exec("ip -4 route show default 2>/dev/null | " .. route_script) or ""
+    if route_out == "" then
+        route_out = sys.exec("ip -6 route show default 2>/dev/null | " .. route_script) or ""
+    end
     route_out = route_out:gsub("[\r\n]+", "")
     local src_ip, dev = route_out:match("^([^|]*)|([^|]*)$")
     src_ip = (src_ip or ""):gsub("%s+", "")
@@ -139,6 +143,9 @@ local function get_initial_local_ip()
 
     if src_ip == "" and dev ~= "" and dev:match("^[%w%.%-_]+$") then
         src_ip = (sys.exec("ip -4 addr show dev '" .. dev .. "' 2>/dev/null | awk '/inet / {split($2,a,\"/\"); print a[1]; exit}'") or ""):gsub("%s+", "")
+        if src_ip == "" then
+            src_ip = (sys.exec("ip -6 addr show dev '" .. dev .. "' scope global 2>/dev/null | awk '/inet6/ && $2 !~ /^fe80:/ {split($2,a,\"/\"); print a[1]; exit}'") or ""):gsub("%s+", "")
+        end
     end
 
     if src_ip ~= "" and dev ~= "" then

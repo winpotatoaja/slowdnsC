@@ -16,13 +16,14 @@ DNSTT_NOISE_TIMEOUT="60s"
 DNSTT_START_TIMEOUT=65
 
 TUN_DEV="tun0"
-TUN_IP="172.25.0.1/30"
 TUN_NET="172.25.0.0/30"
-TUN_GATEWAY="172.25.0.2"
 SOCKS_PORT="1080"
 SOCKS_ADDR="127.0.0.1:$SOCKS_PORT"
-TUN2SOCKS_BIN="/usr/bin/badvpn-tun2socks"
-TUN2SOCKS_PID="$RUN/tun2socks.pid"
+HEV_BIN="/usr/bin/hev-socks5-tunnel"
+HEV_CONF="$RUN/hev.yml"
+HEV_LOG="$RUN/hev.log"
+HEV_PID="$RUN/hev.pid"
+LEGACY_TUN_PID="$RUN/tun2socks.pid"
 TUN_CREATED="$RUN/tun.created"
 RP_FILTER_BACKUP="$RUN/rp_filter.all" # Legacy backup from older versions.
 SYSCTL_BACKUP="$RUN/kernel-sysctl.bak"
@@ -620,10 +621,17 @@ relax_rp_filter() {
 stop_routing() {
     stop_smartdns
 
-    if [ -f "$TUN2SOCKS_PID" ]; then
-        terminate_pid "$(cat "$TUN2SOCKS_PID" 2>/dev/null)"
-        rm -f "$TUN2SOCKS_PID"
+    if [ -f "$HEV_PID" ]; then
+        terminate_pid "$(cat "$HEV_PID" 2>/dev/null)"
+        rm -f "$HEV_PID"
     fi
+
+    # Remove a stale legacy tunnel process during upgrade; no legacy engine is started.
+    if [ -f "$LEGACY_TUN_PID" ]; then
+        terminate_pid "$(cat "$LEGACY_TUN_PID" 2>/dev/null)"
+        rm -f "$LEGACY_TUN_PID"
+    fi
+    rm -f "$HEV_CONF"
 
     # Remove only routes and policy rules that this supervisor recorded as created.
     if [ -f "$ROUTE_STATE" ]; then
@@ -675,7 +683,7 @@ add rule inet $NFT_TABLE output meta nfproto ipv6 oifname != "lo" drop
 add rule inet $NFT_TABLE dstnat iifname "$LAN_IF" meta nfproto ipv4 udp dport 53 redirect to :53
 add rule inet $NFT_TABLE dstnat iifname "$LAN_IF" meta nfproto ipv4 tcp dport 53 redirect to :53
 
-# Block LAN -> WAN UDP (WebRTC STUN, QUIC, external UDP DNS) since SSH/tun2socks is TCP-only.
+# Keep LAN UDP fail-closed: this SlowDNS profile uses OpenSSH -D, which only provides SOCKS5 TCP CONNECT.
 add rule inet $NFT_TABLE forward iifname "$LAN_IF" oifname != "$LAN_IF" meta nfproto ipv4 meta l4proto udp drop
 
 # Loopback, local tunnel, multicast, broadcast, and LAN stay direct.
@@ -743,9 +751,104 @@ EOF
     return 0
 }
 
+write_hev_config() {
+    _tmp_conf="$HEV_CONF.tmp.$$"
+
+    {
+        printf '%s\n' \
+            'tunnel:' \
+            "  name: $TUN_DEV" \
+            '  mtu: 1500' \
+            '  multi-queue: false' \
+            '  ipv4: 172.25.0.1' \
+            "  icmp: 'off'" \
+            'socks5:' \
+            '  address: 127.0.0.1' \
+            "  port: $SOCKS_PORT" \
+            "  udp: 'udp'" \
+            'misc:' \
+            '  log-file: stderr' \
+            '  log-level: warn' \
+            '  limit-nofile: 65535'
+    } > "$_tmp_conf" || {
+        rm -f "$_tmp_conf"
+        log_error "Failed to write HEV configuration."
+        return 1
+    }
+
+    chmod 600 "$_tmp_conf" || {
+        rm -f "$_tmp_conf"
+        log_error "Failed to secure HEV configuration."
+        return 1
+    }
+    mv -f "$_tmp_conf" "$HEV_CONF" || {
+        rm -f "$_tmp_conf"
+        log_error "Failed to install HEV configuration."
+        return 1
+    }
+    return 0
+}
+
+start_hev() {
+    _wait=0
+    _pid=""
+
+    if [ ! -x "$HEV_BIN" ]; then
+        log_error "HEV runtime $HEV_BIN was not found or is not executable."
+        return 1
+    fi
+
+    if ip link show "$TUN_DEV" >/dev/null 2>&1; then
+        log_error "Interface $TUN_DEV already exists; refusing to take over an unowned TUN."
+        return 1
+    fi
+
+    write_hev_config || return 1
+    : > "$HEV_LOG"
+
+    "$HEV_BIN" "$HEV_CONF" >> "$HEV_LOG" 2>&1 </dev/null &
+    _pid=$!
+    printf '%s\n' "$_pid" > "$HEV_PID" || {
+        terminate_pid "$_pid"
+        rm -f "$HEV_PID"
+        return 1
+    }
+
+    while [ "$_wait" -lt 10 ]; do
+        if ! kill -0 "$_pid" 2>/dev/null; then
+            wait "$_pid" 2>/dev/null
+            [ -s "$HEV_LOG" ] && tail -n 12 "$HEV_LOG" >> "$LOG"
+            log_error "HEV exited before bringing up $TUN_DEV."
+            rm -f "$HEV_PID"
+            return 1
+        fi
+
+        if ip link show "$TUN_DEV" 2>/dev/null | grep -q "UP"; then
+            : > "$TUN_CREATED" || {
+                log_error "Failed to record ownership of HEV interface $TUN_DEV."
+                terminate_pid "$_pid"
+                rm -f "$HEV_PID"
+                ip link del "$TUN_DEV" 2>/dev/null
+                return 1
+            }
+            return 0
+        fi
+
+        sleep 1
+        _wait=$((_wait + 1))
+    done
+
+    [ -s "$HEV_LOG" ] && tail -n 12 "$HEV_LOG" >> "$LOG"
+    log_error "HEV did not bring $TUN_DEV UP within 10 seconds."
+    terminate_pid "$_pid"
+    rm -f "$HEV_PID"
+    ip link del "$TUN_DEV" 2>/dev/null
+    return 1
+}
+
 start_routing() {
-    if [ ! -x "$TUN2SOCKS_BIN" ]; then
-        log_error "$TUN2SOCKS_BIN was not found or is not executable."
+    if [ ! -x "$HEV_BIN" ]; then
+        log_error "$HEV_BIN was not found or is not executable."
         return 1
     fi
     if ! command -v nft >/dev/null 2>&1 || ! command -v ip >/dev/null 2>&1; then
@@ -790,40 +893,18 @@ start_routing() {
         log_warning "Firewall flow offloading is enabled and may bypass nftables marking. Consider disabling flow offloading."
     fi
 
-    if ! ip tuntap add mode tun dev "$TUN_DEV"; then
-        log_error "Failed to create TUN interface $TUN_DEV."
-        return 1
-    fi
-    : > "$TUN_CREATED"
-
-    if ! ip addr add "$TUN_IP" dev "$TUN_DEV" || ! ip link set "$TUN_DEV" up; then
-        routing_fail "Failed to configure or bring up interface $TUN_DEV."
-        return 1
-    fi
     : > "$ROUTE_STATE" || {
-        routing_fail "Failed to create routing ownership state."
+        log_error "Failed to create routing ownership state."
         return 1
     }
 
-    if ! relax_rp_filter; then
-        routing_fail "Failed to save or apply the required kernel routing sysctls."
+    if ! start_hev; then
+        routing_fail "Failed to start HEV SOCKS5 TUN frontend."
         return 1
     fi
 
-    "$TUN2SOCKS_BIN" \
-        --tundev "$TUN_DEV" \
-        --netif-ipaddr "$TUN_GATEWAY" \
-        --netif-netmask 255.255.255.252 \
-        --socks-server-addr "$SOCKS_ADDR" \
-        --udpgw-remote-server-addr 127.0.0.1:7100 \
-        --udpgw-max-connections 128 \
-        --udpgw-connection-buffer-size 8 \
-        >/dev/null 2>&1 &
-    _pid=$!
-    printf '%s\n' "$_pid" > "$TUN2SOCKS_PID"
-    sleep 1
-    if ! kill -0 "$_pid" 2>/dev/null; then
-        routing_fail "BadVPN tun2socks failed to start."
+    if ! relax_rp_filter; then
+        routing_fail "Failed to save or apply the required kernel routing sysctls."
         return 1
     fi
 
@@ -905,6 +986,10 @@ routing_watchdog() {
         route_log "SmartDNS process stopped unexpectedly."
         return 1
     fi
+    if ! pid_alive "$HEV_PID"; then
+        route_log "HEV TUN frontend stopped unexpectedly."
+        return 1
+    fi
 
     if [ -f "$DNSTT_LOG" ]; then
         _dnstt_log_size=$(wc -c < "$DNSTT_LOG" 2>/dev/null | tr -d '[:space:]')
@@ -970,10 +1055,19 @@ dnstt_ready() {
 }
 
 wait_ssh_banner_output() {
+    # USERAUTH_BANNER is only valid after SSH user-authentication has started.
+    # Skip the delay entirely for KEX failures before the service is accepted.
+    if ! grep -Eiq 'SSH2_MSG_SERVICE_ACCEPT received|Authentications that can continue:|Permission denied|Authentication failed' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
+        return 0
+    fi
+
     _last_size="-1"
     _stable=0
     _ticks=0
 
+    # Wait for sshpass/OpenSSH to flush the server banner to SSH_OUTPUT_LOG.
+    # Do not stop early when the file is still empty: the banner can arrive
+    # together with the final authentication response.
     while [ "$_ticks" -lt 8 ] && [ "$STOPPING" = "0" ]; do
         _current_size=$(wc -c < "$SSH_OUTPUT_LOG" 2>/dev/null | tr -d '[:space:]')
         case "$_current_size" in
@@ -1007,10 +1101,6 @@ wait_ssh_banner_output() {
 
         [ "$_stable" -ge 3 ] && break
 
-        if [ "$_current_size" -eq 0 ] && [ "$_ticks" -ge 2 ]; then
-            break
-        fi
-
         _last_size="$_current_size"
         sleep 1
         _ticks=$((_ticks + 1))
@@ -1020,6 +1110,7 @@ wait_ssh_banner_output() {
 }
 
 log_server_banner() {
+    [ "${SSH_BANNER_LOGGED:-0}" = "1" ] && return 0
     [ -s "$SSH_OUTPUT_LOG" ] || return 0
 
     _banner_clean="$RUN/ssh-banner-clean.txt"
@@ -1082,8 +1173,9 @@ log_server_banner() {
 
     [ -s "$_banner_clean" ] || return 0
 
-    printf '<span color="#3C86AB">[%s] Server Message:</span>\n' \
-        "$(date '+%Y-%m-%d %H:%M:%S')" >> "$LOG"
+    # Keep the server banner visually separated from timestamped service logs.
+    log "Server Message:"
+    printf '\n' >> "$LOG"
 
     while IFS= read -r _line || [ -n "$_line" ]; do
         [ -n "$_line" ] || continue
@@ -1092,9 +1184,11 @@ log_server_banner() {
             -e 's/&/\&amp;/g' \
             -e 's/</\&lt;/g' \
             -e 's/>/\&gt;/g')
-        printf '%s\n' "$_safe_line" >> "$LOG"
+        printf '%s\n\n' "$_safe_line" >> "$LOG"
     done < "$_banner_clean"
 
+    printf '\n' >> "$LOG"
+    SSH_BANNER_LOGGED=1
     return 0
 }
 
@@ -1102,27 +1196,91 @@ ssh_connection_timed_out() {
     grep -Eiq 'Connection timed out|Operation timed out|Timeout, server .* not responding' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null
 }
 
-log_ssh_failure_details() {
-    if grep -Eiq 'Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|Offending .* key' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
-        log_error "SSH host key verification failed."
-    elif grep -Eiq 'Permission denied|Authentication failed' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
-        log_error "SSH authentication failed. Please check your Username and Password."
-    elif grep -Eiq 'Too many authentication failures' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
-        log_error "Too many failed SSH authentication attempts."
-    elif grep -Eiq 'Connection timed out|Operation timed out|Timeout, server .* not responding' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
-        log_error "SSH connection timed out over SlowDNS tunnel."
-    elif grep -Eiq 'Connection refused' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
-        log_error "Connection refused by target SSH service."
-    elif grep -Eiq 'kex_exchange_identification|banner exchange|Connection reset by peer|closed by remote host' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
-        log_error "Connection dropped during SSH handshake."
-    elif grep -Eiq 'No route to host|Network is unreachable' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
-        log_error "Target SSH server is unreachable via SlowDNS."
-    elif grep -Eiq 'Address already in use|forwarding failed' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
-        log_error "Failed to open local SOCKS5 port $SOCKS_PORT."
-    else
-        log_error "SSH handshake failed; diagnostic details saved to $SSH_LOG."
+log_ssh_tunnel_progress() {
+    if [ "${SSH_STAGE_KEX:-0}" != "1" ] &&
+       grep -q 'SSH2_MSG_KEXINIT sent' "$SSH_LOG" 2>/dev/null; then
+        log "Starting Key Exchange"
+        SSH_STAGE_KEX=1
     fi
-    [ -s "$SSH_OUTPUT_LOG" ] && tail -n 10 "$SSH_OUTPUT_LOG" >> "$LOG" 2>/dev/null
+
+    if [ "${SSH_STAGE_KEX:-0}" = "1" ] &&
+       [ "${SSH_STAGE_SERVER:-0}" != "1" ]; then
+        _ssh_server=$(sed -n 's/^debug1: Remote protocol version [^,]*, remote software version //p' "$SSH_LOG" 2>/dev/null |
+            tr -d '\r' | awk 'NF { sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, ""); print; exit }')
+        if [ -n "$_ssh_server" ]; then
+            log "SSH Server : $_ssh_server"
+            SSH_STAGE_SERVER=1
+        fi
+    fi
+
+    if [ "${SSH_STAGE_SERVER:-0}" = "1" ] &&
+       [ "${SSH_STAGE_HOST_KEY:-0}" != "1" ]; then
+        _ssh_host_key=$(sed -n 's/^debug1: Server host key: //' "$SSH_LOG" 2>/dev/null | head -n 1)
+        if [ -n "$_ssh_host_key" ]; then
+            _ssh_host_algorithm=${_ssh_host_key%% *}
+            _ssh_host_fingerprint=${_ssh_host_key#* }
+            log "SSH Host Key ($_ssh_host_algorithm): $_ssh_host_fingerprint"
+            SSH_STAGE_HOST_KEY=1
+        fi
+    fi
+
+    if [ "${SSH_STAGE_HOST_KEY:-0}" = "1" ] &&
+       [ "${SSH_STAGE_KEYS:-0}" != "1" ] &&
+       grep -q 'SSH2_MSG_NEWKEYS received' "$SSH_LOG" 2>/dev/null; then
+        log "Session Keys Established"
+        SSH_STAGE_KEYS=1
+
+        _ssh_cipher_line=$(grep 'kex: server->client cipher:' "$SSH_LOG" 2>/dev/null | tail -n 1)
+        _ssh_cipher=$(printf '%s\n' "$_ssh_cipher_line" |
+            sed -n 's/.*cipher: \([^ ]*\) MAC: \([^ ]*\).*/\1/p')
+        _ssh_mac=$(printf '%s\n' "$_ssh_cipher_line" |
+            sed -n 's/.*cipher: \([^ ]*\) MAC: \([^ ]*\).*/\2/p')
+        if [ -n "$_ssh_cipher" ] && [ -n "$_ssh_mac" ]; then
+            log "SSH Cipher: $_ssh_cipher | MAC: $_ssh_mac"
+        fi
+    fi
+
+    if [ "${SSH_STAGE_KEYS:-0}" = "1" ] &&
+       [ "${SSH_STAGE_AUTH:-0}" != "1" ] &&
+       grep -q 'SSH2_MSG_SERVICE_ACCEPT received' "$SSH_LOG" 2>/dev/null; then
+        log "Authenticating SSH Account..."
+        SSH_STAGE_AUTH=1
+    fi
+
+    if [ "${SSH_STAGE_AUTH_OK:-0}" != "1" ] &&
+       grep -q 'Authenticated to ' "$SSH_LOG" 2>/dev/null; then
+        log_success "SSH authentication succeeded."
+        SSH_STAGE_AUTH_OK=1
+    fi
+
+    return 0
+}
+
+log_ssh_failure_details() {
+    _ssh_failure_message="SSH handshake failed."
+
+    if grep -Eiq 'Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|Offending .* key' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
+        _ssh_failure_message="SSH host key verification failed."
+    elif grep -Eiq 'Permission denied|Authentication failed' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
+        _ssh_failure_message="SSH authentication failed. Please check your Username and Password."
+    elif grep -Eiq 'Too many authentication failures' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
+        _ssh_failure_message="Too many failed SSH authentication attempts."
+    elif grep -Eiq 'Connection timed out|Operation timed out|Timeout, server .* not responding' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
+        _ssh_failure_message="SSH connection timed out over SlowDNS tunnel."
+    elif grep -Eiq 'Connection refused' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
+        _ssh_failure_message="Connection refused by target SSH service."
+    elif grep -Eiq 'kex_exchange_identification|banner exchange|Connection reset by peer|closed by remote host' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
+        _ssh_failure_message="SSH handshake failed."
+    elif grep -Eiq 'No route to host|Network is unreachable' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
+        _ssh_failure_message="Target SSH server is unreachable via SlowDNS."
+    elif grep -Eiq 'Address already in use|forwarding failed' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null; then
+        _ssh_failure_message="Failed to open local SOCKS5 port $SOCKS_PORT."
+    fi
+
+    log_ssh_tunnel_progress
+    wait_ssh_banner_output
+    log_server_banner
+    log_error "$_ssh_failure_message"
 }
 
 ssh_auth_failed() {
@@ -1228,6 +1386,13 @@ else
                 log "SlowDNS listener ready on $DNSTT_LOCAL_ADDR"
                 : > "$SSH_LOG"
                 : > "$SSH_OUTPUT_LOG"
+                SSH_STAGE_KEX=0
+                SSH_STAGE_SERVER=0
+                SSH_STAGE_HOST_KEY=0
+                SSH_STAGE_KEYS=0
+                SSH_STAGE_AUTH=0
+                SSH_STAGE_AUTH_OK=0
+                SSH_BANNER_LOGGED=0
                 export SSHPASS="$SSH_PASSWORD"
 
                 sshpass -e ssh -l "$SSH_USERNAME" \
@@ -1251,13 +1416,16 @@ else
 
                 SSH_PID=$!
                 unset SSHPASS SSH_PASSWORD
-                log "Starting SSH handshake and authentication..."
+                SSH_CLIENT_VERSION=$(ssh -V 2>&1 |
+                    sed -n 's/^\(OpenSSH_[^, ]*\).*/\1/p')
+                [ -n "$SSH_CLIENT_VERSION" ] && log "SSH Client : $SSH_CLIENT_VERSION"
 
                 count=0
                 AUTH_OK=0
                 SOCKS_OK=0
                 SSH_WAIT_TIMEOUT=0
                 while [ "$count" -lt "$SSH_AUTH_TIMEOUT" ] && [ "$STOPPING" = "0" ]; do
+                    log_ssh_tunnel_progress
                     if grep -q "Authenticated to" "$SSH_LOG"; then
                         AUTH_OK=1
                         break
@@ -1271,6 +1439,7 @@ else
                     sleep 1
                     count=$((count + 1))
                 done
+                log_ssh_tunnel_progress
 
                 if [ "$AUTH_OK" != "1" ] &&
                    [ "$count" -ge "$SSH_AUTH_TIMEOUT" ] &&
@@ -1292,6 +1461,7 @@ else
                           kill -0 "$SSH_PID" 2>/dev/null; do
                         if port_listening "$SOCKS_PORT"; then
                             SOCKS_OK=1
+                            log "SOCKS5 Listening : $SOCKS_ADDR"
                             break
                         fi
                         sleep 1
@@ -1308,7 +1478,7 @@ else
                    kill -0 "$SSH_PID" 2>/dev/null &&
                    kill -0 "$DNSTT_PID" 2>/dev/null &&
                    [ "$STOPPING" = "0" ]; then
-                    log "SSH authentication succeeded. Preparing VPN routes..."
+                    log "Preparing VPN routes"
                     if start_routing; then
                         log_success "Service Started"
                         write_status "CONNECTED"
@@ -1316,7 +1486,7 @@ else
                         while [ "$STOPPING" = "0" ] &&
                               kill -0 "$SSH_PID" 2>/dev/null &&
                               kill -0 "$DNSTT_PID" 2>/dev/null &&
-                              pid_alive "$TUN2SOCKS_PID"
+                              pid_alive "$HEV_PID"
                         do
                             _tick=$((_tick + 1))
                             if [ "$_tick" -ge 30 ]; then
@@ -1326,7 +1496,7 @@ else
                             sleep 1
                         done
                         if [ "$STOPPING" = "0" ]; then
-                            pid_alive "$TUN2SOCKS_PID" || route_log "BadVPN tun2socks process stopped."
+                            pid_alive "$HEV_PID" || route_log "HEV TUN frontend process stopped."
                             log "SlowDNS disconnected. Reconnecting..."
                         fi
                     else
@@ -1337,7 +1507,10 @@ else
                         if [ "$AUTH_OK" != "1" ]; then
                             if [ "$SSH_WAIT_TIMEOUT" = "1" ] || ssh_connection_timed_out; then
                                 SSH_TIMEOUT_COUNT=$((SSH_TIMEOUT_COUNT + 1))
+                                log_ssh_tunnel_progress
                                 log_error "SSH connection/login timed out ($SSH_TIMEOUT_COUNT/$SSH_TIMEOUT_LIMIT)."
+                                wait_ssh_banner_output
+                                log_server_banner
 
                                 if [ "$SSH_TIMEOUT_COUNT" -ge "$SSH_TIMEOUT_LIMIT" ]; then
                                     log_warning "SSH login timed out $SSH_TIMEOUT_LIMIT consecutive times. Please check your network or SSH credentials. SlowDNS service stopped."

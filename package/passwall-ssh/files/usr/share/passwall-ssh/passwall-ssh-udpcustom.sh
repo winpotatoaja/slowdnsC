@@ -17,6 +17,7 @@ SMARTDNS_PID="/var/run/passwall-ssh-smartdns.pid"
 STATUS_FILE="/tmp/etc/passwall-ssh.state"
 LOG_FILE="/tmp/etc/passwall-ssh.log"
 NEED_RESTART_FILE="/tmp/etc/passwall-ssh.need_restart"
+SUPERVISOR_PID_FILE="/var/run/passwall-ssh-udpcustom-supervisor.pid"
 SOCKS_ADDR="127.0.0.1:1080"
 START_TIMEOUT=30
 RETRY_LIMIT=30
@@ -36,22 +37,33 @@ CONNECTION_RECEIVE_WINDOW_MIB=""
 # Diagnostic logging follows the Main > UDP Custom > Debug Log checkbox.
 # Default to OFF when the option is absent (existing configurations).
 DEBUG_LOG=0
+_CORE_LOG_LINES=0
+AUTH_FATAL=0
 
 mkdir -p "$RUN_DIR" /tmp/etc
 umask 077
 
 log() {
-    printf '<span color="#3C86AB">[%s] UDP Custom: %s</span>\n' \
+    printf '<span color="#3C86AB">[%s] %s</span>\n' \
+        "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE"
+}
+
+log_plain() {
+    printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE"
+}
+
+log_success() {
+    printf '<font color="#00FF00">[%s] %s</font>\n' \
         "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE"
 }
 
 log_error() {
-    printf '<font color="#FFA500">[%s] UDP Custom ERROR: %s</font>\n' \
+    printf '<font color="#FFA500">[%s] ERROR: %s</font>\n' \
         "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE"
 }
 
 log_hint() {
-    printf '<font color="#FFA500">[%s] UDP Custom HINT: %s</font>\n' \
+    printf '<font color="#FFA500">[%s] HINT: %s</font>\n' \
         "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE"
 }
 
@@ -153,12 +165,52 @@ wait_for_upstream() {
     return 1
 }
 
+read_core_stage_events() {
+    [ -s "$CORE_LOG" ] || return 0
+
+    _line_count=$(wc -l < "$CORE_LOG" 2>/dev/null | tr -d '[:space:]' || true)
+    case "$_line_count" in
+        ""|*[!0-9]*) return 0 ;;
+    esac
+    if [ "$_line_count" -lt "$_CORE_LOG_LINES" ]; then
+        _CORE_LOG_LINES=0
+    fi
+    [ "$_line_count" -gt "$_CORE_LOG_LINES" ] || return 0
+
+    _first_line=$((_CORE_LOG_LINES + 1))
+    _CORE_LOG_LINES=$_line_count
+    sed -n "${_first_line},${_line_count}p" "$CORE_LOG" |
+        while IFS= read -r _core_line || [ -n "$_core_line" ]; do
+            case "$_core_line" in
+                "UDPC_STAGE|INFO|"*)
+                    _stage_message=${_core_line#UDPC_STAGE|INFO|}
+                    log "$_stage_message"
+                    ;;
+                "UDPC_STAGE|SUCCESS|"*)
+                    _stage_message=${_core_line#UDPC_STAGE|SUCCESS|}
+                    log_success "$_stage_message"
+                    ;;
+                "UDPC_STAGE|WARNING|"*)
+                    _stage_message=${_core_line#UDPC_STAGE|WARNING|}
+                    log_hint "$_stage_message"
+                    ;;
+                "UDPC_STAGE|ERROR|"*)
+                    _stage_message=${_core_line#UDPC_STAGE|ERROR|}
+                    log_error "$_stage_message"
+                    ;;
+            esac
+        done
+}
+
 append_core_log_tail() {
     [ "$DEBUG_LOG" = "1" ] || return 0
     [ -s "$CORE_LOG" ] || return 0
     log "DEBUG_LOG core log tail (last 20 lines):"
     tail -n 20 "$CORE_LOG" |
         while IFS= read -r _core_line || [ -n "$_core_line" ]; do
+            case "$_core_line" in
+                UDPC_STAGE\|*) continue ;;
+            esac
             _safe_line=$(printf '%s' "$_core_line" |
                 sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')
             printf '[DEBUG_LOG] %s\n' "$_safe_line" >> "$LOG_FILE"
@@ -237,7 +289,7 @@ pin_server_hosts() {
     fi
     _ips=$(resolve_ipv4_list "$SERVER" || true)
     if [ -z "$_ips" ]; then
-        log_error "Failed to resolve server '$SERVER' to an IPv4 address."
+        log_error "UDP Custom QUIC endpoint requires an IPv4 address or a hostname with an A record; an IPv6-only server endpoint is not supported yet."
         return 1
     fi
     printf '%s\n' "$_ips" > "$SERVER_IPS_FILE"
@@ -255,17 +307,18 @@ pin_server_hosts() {
 diagnose_core_failure() {
     [ -s "$CORE_LOG" ] || return 0
 
+    if grep -Eiq 'reason=auth error|auth error|authentication failed|auth failed|unauthorized|invalid username|wrong password|invalid password' "$CORE_LOG" 2>/dev/null; then
+        AUTH_FATAL=1
+        log_hint "The remote server rejected Hysteria authentication. The account may be expired/disabled, or the Username/Password may be incorrect."
+        return 0
+    fi
+
     if grep -Eiq 'ERR_CRYPTO|certificate|x509|verify failed|unknown ca|self[- ]signed|handshake_failure|bad_certificate|tls:' "$CORE_LOG" 2>/dev/null; then
         if [ "$ALLOW_INSECURE" != "true" ]; then
             log_hint "TLS/QUIC certificate verification failed while UDP Custom Allow Insecure is OFF. Enable its checkbox in the Main tab or verify your SNI configuration."
         else
             log_hint "TLS/QUIC handshake failed although UDP Custom Allow Insecure is ON. Verify the Server, Port, SNI, and server TLS/QUIC configuration."
         fi
-        return 0
-    fi
-
-    if grep -Eiq 'authentication failed|auth failed|unauthorized|invalid username|wrong password|invalid password' "$CORE_LOG" 2>/dev/null; then
-        log_hint "Server authentication failed. Please verify the Username and Password in your UDP Custom profile."
         return 0
     fi
 
@@ -490,6 +543,7 @@ start_core_and_routing() {
     pin_server_hosts || return 1
 
     : > "$CORE_LOG"
+    _CORE_LOG_LINES=0
     log "Starting UDP Custom core ($SERVER:$PORTS)..."
     DEBUG_LOG="$DEBUG_LOG" "$UDP_BIN" -c "$CONFIG_FILE" >> "$CORE_LOG" 2>&1 </dev/null &
     _pid=$!
@@ -499,7 +553,9 @@ start_core_and_routing() {
     _wait=0
     _socks_ready=0
     while [ "$STOPPING" = "0" ] && [ "$_wait" -lt "$START_TIMEOUT" ]; do
+        read_core_stage_events
         if ! pid_running "$_pid"; then
+            read_core_stage_events
             log_error "Core exited during startup."
             log_core_exit_status "$_pid"
             append_core_log_tail
@@ -521,13 +577,15 @@ start_core_and_routing() {
     fi
 
     if [ "$_socks_ready" != "1" ]; then
+        read_core_stage_events
         log_error "Timed out waiting for local SOCKS5 listener $SOCKS_ADDR."
         diagnose_core_failure
         stop_core
         return 1
     fi
 
-    log "SOCKS5 is listening on $SOCKS_ADDR. Enabling TUN routing..."
+    read_core_stage_events
+    log_plain "SOCKS5 is listening on $SOCKS_ADDR."
     rm -f "$NEED_RESTART_FILE"
     if ! sh "$ROUTING_SCRIPT" start; then
         log_error "TUN routing failed to start."
@@ -578,6 +636,7 @@ supervise_loop() {
         fi
 
         _init_if=$(get_upstream_if)
+        AUTH_FATAL=0
 
         if start_core_and_routing; then
             _retries=0
@@ -585,6 +644,7 @@ supervise_loop() {
             while [ "$STOPPING" = "0" ]; do
                 sleep 2
                 _tick=$((_tick + 1))
+                read_core_stage_events
 
                 _cur_if=$(get_upstream_if)
                 if [ -z "$_cur_if" ] || [ "$_cur_if" != "$_init_if" ]; then
@@ -594,6 +654,7 @@ supervise_loop() {
 
                 _core_pid=$(cat "$PID_FILE" 2>/dev/null || true)
                 if ! pid_running "$_core_pid"; then
+                    read_core_stage_events
                     log_error "udp-custom process stopped unexpectedly!"
                     log_core_exit_status "$_core_pid"
                     append_core_log_tail
@@ -632,12 +693,23 @@ supervise_loop() {
             done
         else
             _retries=$((_retries + 1))
-            if [ "$_retries" -ge "$RETRY_LIMIT" ]; then
+            if [ "$_retries" -ge "$RETRY_LIMIT" ] && [ "$AUTH_FATAL" != "1" ]; then
                 log_error "UDP Custom failed $RETRY_LIMIT consecutive attempts. Stopping service."
                 stop_all
                 write_status "ERROR"
                 exit 1
             fi
+        fi
+
+        if [ "$AUTH_FATAL" = "1" ]; then
+            write_status "ERROR"
+            # This supervisor is the process managed by init.d. Remove its
+            # PID marker first so init.d stop does not signal its caller.
+            rm -f "$SUPERVISOR_PID_FILE"
+            /etc/init.d/passwall-ssh stop
+            # init.d cleanup writes STOPPED; retain ERROR for the UI status.
+            write_status "ERROR"
+            return 0
         fi
 
         if [ "$STOPPING" = "0" ]; then

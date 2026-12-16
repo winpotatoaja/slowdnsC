@@ -32,6 +32,14 @@ struct app_config {
 static volatile sig_atomic_t stopped = 0;
 static volatile sig_atomic_t stop_signal = 0;
 
+static void app_stage_log(const char *level, const char *message)
+{
+    fprintf(stderr, "UDPC_STAGE|%s|%s\n",
+            level != NULL ? level : "INFO",
+            message != NULL ? message : "UDP Custom event");
+    (void)fflush(stderr);
+}
+
 static const char *signal_name(int signal_number)
 {
     switch (signal_number) {
@@ -443,13 +451,21 @@ int main(int argc, char **argv)
     char recv_bps[32];
     const char *config_path = config_path_from_args(argc, argv);
 
-    if (!config_path)
+    /* Lifecycle messages are always enabled; packet-level diagnostics are not. */
+    (void)setenv("UDPC_STAGE_LOG", "1", 1);
+    app_stage_log("INFO", "Loading UDP Custom runtime configuration");
+
+    if (!config_path) {
+        app_stage_log("ERROR", "Invalid UDP Custom command line");
         return 2;
+    }
 
     if (load_config(config_path, &config, error, sizeof(error)) != 0) {
+        app_stage_log("ERROR", "UDP Custom runtime configuration is invalid");
         fprintf(stderr, "ERROR: %s\n", error);
         return 2;
     }
+    app_stage_log("SUCCESS", "UDP Custom runtime configuration loaded");
 
     (void)snprintf(send_bps, sizeof(send_bps), "%llu",
                    (unsigned long long)config.send_bps);
@@ -530,8 +546,10 @@ int main(int argc, char **argv)
            (double)result.server_send_bps * 8.0 / 1000000.0,
            (double)result.server_recv_bps * 8.0 / 1000000.0);
 
+    app_stage_log("INFO", "Starting local SOCKS5 service");
     if (udpc_socks5_serve(client, getenv("HC_UDP_SOCKS5_LISTEN"), &stopped,
                           error, sizeof(error)) != 0) {
+        app_stage_log("ERROR", "Local SOCKS5 service failed");
         fprintf(stderr, "ERROR: SOCKS5: %s\n", error);
         udpc_hysteria_close(client);
         log_requested_shutdown();
