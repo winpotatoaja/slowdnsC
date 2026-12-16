@@ -84,6 +84,14 @@ struct s5_io_stats {
     uint64_t poll_timeouts;
     uint64_t poll_wait_ns;
     uint64_t pending_bytes_peak;
+    uint64_t quic_poll_calls;
+    uint64_t quic_socket_readable;
+    uint64_t quic_service_gap_ns_max;
+    uint64_t quic_poll_duration_ns_max;
+    uint64_t loop_start_gap_ns_max;
+    uint64_t loop_work_ns_max;
+    uint64_t last_quic_service_ns;
+    uint64_t last_loop_start_ns;
 };
 static void s5_error(char *dst,size_t cap,const char *s){if(dst&&cap)(void)snprintf(dst,cap,"%s",s?s:"SOCKS5 error");}
 static int s5_debug_enabled(void)
@@ -204,6 +212,26 @@ static void s5_log_quic_stats(struct udpc_hysteria_client*client,uint64_t start_
         (unsigned long long)io->poll_wakeups,
         (unsigned long long)io->poll_timeouts,
         (double)io->poll_wait_ns/1000000.0);
+    fprintf(stderr,
+        "[QUIC-RX-BATCH] sample=%s batches=%llu datagrams=%llu max_batch=%llu "
+        "limit_hits=%llu max_drain_us=%.3f\n",
+        sample,
+        (unsigned long long)st.rx_batch_count,
+        (unsigned long long)st.rx_batch_packets,
+        (unsigned long long)st.rx_batch_max_packets,
+        (unsigned long long)st.rx_batch_limit_hits,
+        (double)st.rx_batch_duration_ns_max/1000.0);
+    fprintf(stderr,
+        "[SOCKS-EVENT] sample=%s quic_poll_calls=%llu socket_readable=%llu "
+        "service_gap_max_ms=%.3f poll_max_ms=%.3f loop_start_gap_max_ms=%.3f "
+        "loop_work_max_ms=%.3f\n",
+        sample,
+        (unsigned long long)io->quic_poll_calls,
+        (unsigned long long)io->quic_socket_readable,
+        (double)io->quic_service_gap_ns_max/1000000.0,
+        (double)io->quic_poll_duration_ns_max/1000000.0,
+        (double)io->loop_start_gap_ns_max/1000000.0,
+        (double)io->loop_work_ns_max/1000000.0);
 }
 static uint16_t s5_be16(const uint8_t*p){return(uint16_t)(((uint16_t)p[0]<<8)|p[1]);}
 static void s5_put16(uint8_t*p,uint16_t v){p[0]=(uint8_t)(v>>8);p[1]=(uint8_t)v;}
@@ -753,7 +781,16 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
         nfds_t nf=0;int pr;
         int poll_timeout_ms;
         uint64_t poll_start_ns,poll_end_ns;
+        uint64_t loop_start_ns=s5_monotonic_ns(), loop_end_ns;
+        uint64_t service_start_ns, service_end_ns;
         io_stats.loop_iterations++;
+        if (io_stats.last_loop_start_ns != 0 &&
+            loop_start_ns >= io_stats.last_loop_start_ns &&
+            loop_start_ns - io_stats.last_loop_start_ns >
+                io_stats.loop_start_gap_ns_max)
+            io_stats.loop_start_gap_ns_max =
+                loop_start_ns - io_stats.last_loop_start_ns;
+        io_stats.last_loop_start_ns = loop_start_ns;
         for(i=0;i<S5_MAX_PENDING;i++){
             if(pending[i].active &&
                s5_monotonic_ms() >= pending[i].deadline_ms){
@@ -824,6 +861,8 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
         if(poll_end_ns>=poll_start_ns)io_stats.poll_wait_ns+=poll_end_ns-poll_start_ns;
         if(pr>0)io_stats.poll_wakeups++;
         else if(pr==0)io_stats.poll_timeouts++;
+        if(pr>0 && (fds[1].revents & POLLIN))
+            io_stats.quic_socket_readable++;
         if(pr<0&&errno==EINTR&&stop&&*stop)break;
         if(pr<0&&errno!=EINTR){if(error&&cap)snprintf(error,cap,"poll SOCKS5: %s",strerror(errno));fatal_error=1;break;}
         /*
@@ -833,7 +872,24 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
         if(pr>=0 && (pr==0 ||
            (fds[1].revents&(POLLIN|POLLOUT|POLLERR|POLLHUP)) ||
            udpc_hysteria_next_timeout_ms(client)==0)) {
-            if(udpc_hysteria_poll(client,0,error,cap)){
+            int quic_poll_rv;
+            service_start_ns = s5_monotonic_ns();
+            if (io_stats.last_quic_service_ns != 0 &&
+                service_start_ns >= io_stats.last_quic_service_ns &&
+                service_start_ns - io_stats.last_quic_service_ns >
+                    io_stats.quic_service_gap_ns_max)
+                io_stats.quic_service_gap_ns_max =
+                    service_start_ns - io_stats.last_quic_service_ns;
+            quic_poll_rv = udpc_hysteria_poll(client,0,error,cap);
+            service_end_ns = s5_monotonic_ns();
+            io_stats.quic_poll_calls++;
+            if (service_end_ns >= service_start_ns &&
+                service_end_ns - service_start_ns >
+                    io_stats.quic_poll_duration_ns_max)
+                io_stats.quic_poll_duration_ns_max =
+                    service_end_ns - service_start_ns;
+            io_stats.last_quic_service_ns = service_end_ns;
+            if(quic_poll_rv){
                 if(error&&cap)fprintf(stderr,"SOCKS5 QUIC pump: %s\n",error);
                 fatal_error=1;
                 break;
@@ -1194,6 +1250,15 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
             if(error&&cap)fprintf(stderr,"SOCKS5 QUIC flush: %s\n",error);
             fatal_error=1;
             break;
+        }
+        loop_end_ns = s5_monotonic_ns();
+        if (loop_end_ns >= loop_start_ns && poll_end_ns >= poll_start_ns) {
+            uint64_t iteration_ns = loop_end_ns - loop_start_ns;
+            uint64_t poll_ns = poll_end_ns - poll_start_ns;
+            uint64_t work_ns = iteration_ns > poll_ns
+                ? iteration_ns - poll_ns : 0;
+            if (work_ns > io_stats.loop_work_ns_max)
+                io_stats.loop_work_ns_max = work_ns;
         }
         {
             uint64_t now_ms=s5_monotonic_ms();
