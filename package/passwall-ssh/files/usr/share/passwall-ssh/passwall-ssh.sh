@@ -853,7 +853,9 @@ start() {
     fi
 
     resolve_server || return 1
-    log "Preparing VPN routes"
+    if [ "${PASSWALL_SILENT_ROUTE_LOG:-0}" != "1" ]; then
+        log "Preparing VPN routes"
+    fi
     start_tun_engine || return 1
     setup_nft || return 1
     setup_route || return 1
