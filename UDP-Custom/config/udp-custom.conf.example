@@ -29,5 +29,9 @@ connection_receive_window_mib=40
 # Local QUIC idle timeout: 30-300 seconds.
 udp_idle_timeout_sec=30
 
+# Hysteria UDP DATAGRAM wire-size cap (256-1200 bytes).
+# The QEMU #29/#30-tested configuration uses 1133 bytes.
+max_udp_datagram_wire_size=1133
+
 # Disable QUIC Path MTU Discovery and cap TX UDP packets at 1200 bytes.
 disable_pmtud=false
