@@ -1055,10 +1055,19 @@ dnstt_ready() {
 }
 
 wait_ssh_banner_output() {
+    # USERAUTH_BANNER is only valid after SSH user-authentication has started.
+    # Skip the delay entirely for KEX failures before the service is accepted.
+    if ! grep -Eq 'SSH2_MSG_SERVICE_ACCEPT received|Authentications that can continue:' "$SSH_LOG" 2>/dev/null; then
+        return 0
+    fi
+
     _last_size="-1"
     _stable=0
     _ticks=0
 
+    # Wait for sshpass/OpenSSH to flush the server banner to SSH_OUTPUT_LOG.
+    # Do not stop early when the file is still empty: the banner can arrive
+    # together with the final authentication response.
     while [ "$_ticks" -lt 8 ] && [ "$STOPPING" = "0" ]; do
         _current_size=$(wc -c < "$SSH_OUTPUT_LOG" 2>/dev/null | tr -d '[:space:]')
         case "$_current_size" in
@@ -1091,10 +1100,6 @@ wait_ssh_banner_output() {
         fi
 
         [ "$_stable" -ge 3 ] && break
-
-        if [ "$_current_size" -eq 0 ] && [ "$_ticks" -ge 2 ]; then
-            break
-        fi
 
         _last_size="$_current_size"
         sleep 1
