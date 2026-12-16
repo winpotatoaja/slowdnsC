@@ -658,7 +658,8 @@ only_for_type(sd_pubkey, "slowdns")
 -- ==========================================
 -- 3. UDP CUSTOM SERVER FIELDS
 -- ==========================================
-uc_server = s:option(Value, "server", "Server :")
+uc_server = s:option(Value, "server", "Server :",
+    "The UDP Custom QUIC endpoint currently requires IPv4 or a hostname with an A record. IPv6 destination traffic can still pass through its SOCKS5 tunnel.")
 uc_server:depends("type", "udpcustom")
 only_for_type(uc_server, "udpcustom")
 
