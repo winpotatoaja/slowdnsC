@@ -1105,6 +1105,7 @@ wait_ssh_banner_output() {
 }
 
 log_server_banner() {
+    [ "${SSH_BANNER_LOGGED:-0}" = "1" ] && return 0
     [ -s "$SSH_OUTPUT_LOG" ] || return 0
 
     _banner_clean="$RUN/ssh-banner-clean.txt"
@@ -1168,7 +1169,8 @@ log_server_banner() {
     [ -s "$_banner_clean" ] || return 0
 
     # Keep the server banner visually separated from timestamped service logs.
-    printf '\n\n' >> "$LOG"
+    log "Server Message:"
+    printf '\n' >> "$LOG"
 
     while IFS= read -r _line || [ -n "$_line" ]; do
         [ -n "$_line" ] || continue
@@ -1181,6 +1183,7 @@ log_server_banner() {
     done < "$_banner_clean"
 
     printf '\n' >> "$LOG"
+    SSH_BANNER_LOGGED=1
     return 0
 }
 
@@ -1188,29 +1191,66 @@ ssh_connection_timed_out() {
     grep -Eiq 'Connection timed out|Operation timed out|Timeout, server .* not responding' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null
 }
 
-log_ssh_debug_summary() {
-    _debug_summary="$RUN/ssh-debug-summary.log"
-    : > "$_debug_summary"
-
-    if [ -s "$SSH_LOG" ]; then
-        grep -hE \
-            '^(debug1: (Connection established\.|Remote protocol version |Authenticating to |SSH2_MSG_KEXINIT (sent|received)|kex: algorithm:|kex: host key algorithm:|kex: server->client cipher:|kex: client->server cipher:|expecting SSH2_MSG_KEX_ECDH_REPLY|SSH2_MSG_KEX_ECDH_REPLY received|Server host key:|expecting SSH2_MSG_NEWKEYS|SSH2_MSG_NEWKEYS (sent|received)|SSH2_MSG_SERVICE_ACCEPT received|Authentications that can continue:|Next authentication method:|Authenticated to |Offering public key:|Server accepts key:)|Authentications that can continue:|Next authentication method:|Authenticated to |Warning:|No more authentication methods to try\.|Permission denied|Connection closed|Connection reset|ssh: |kex_exchange_identification:|banner exchange:|ssh_dispatch_run_fatal:|Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|Too many authentication failures|Connection timed out|Operation timed out|Connection refused|No route to host|Network is unreachable)' \
-            "$SSH_LOG" 2>/dev/null |
-            awk '{ gsub(/\r/, ""); sub(/^debug1: /, ""); if (NF && !seen[$0]++) print }' > "$_debug_summary"
+log_ssh_tunnel_progress() {
+    if [ "${SSH_STAGE_KEX:-0}" != "1" ] &&
+       grep -q 'SSH2_MSG_KEXINIT sent' "$SSH_LOG" 2>/dev/null; then
+        log "Starting Key Exchange"
+        SSH_STAGE_KEX=1
     fi
 
-    [ -s "$_debug_summary" ] || return 0
+    if [ "${SSH_STAGE_SERVER:-0}" != "1" ]; then
+        _ssh_server=$(sed -n             's/^debug1: Remote protocol version [^,]*, remote software version //p'             "$SSH_LOG" 2>/dev/null | head -n 1)
+        if [ -n "$_ssh_server" ]; then
+            log "SSH Server : $_ssh_server"
+            SSH_STAGE_SERVER=1
+        fi
+    fi
 
-    while IFS= read -r _debug_line || [ -n "$_debug_line" ]; do
-        _safe_debug_line=$(printf '%s' "$_debug_line" | sed \
-            -e 's/&/\&amp;/g' \
-            -e 's/</\&lt;/g' \
-            -e 's/>/\&gt;/g')
-        printf '<span color="#808080">[%s] %s</span>\n' \
-            "$(date '+%Y-%m-%d %H:%M:%S')" "$_safe_debug_line" >> "$LOG"
-    done < "$_debug_summary"
+    if [ "${SSH_STAGE_HOST_KEY:-0}" != "1" ]; then
+        _ssh_host_key=$(sed -n             's/^debug1: Server host key: //p' "$SSH_LOG" 2>/dev/null | head -n 1)
+        if [ -n "$_ssh_host_key" ]; then
+            _ssh_host_algorithm=${_ssh_host_key%% *}
+            _ssh_host_fingerprint=${_ssh_host_key#* }
+            log "SSH Host Key ($_ssh_host_algorithm): $_ssh_host_fingerprint"
+            SSH_STAGE_HOST_KEY=1
+        fi
+    fi
 
-    rm -f "$_debug_summary"
+    # The banner is emitted only when SSH has actually supplied one.
+    if [ "${SSH_BANNER_LOGGED:-0}" != "1" ] &&
+       [ "${SSH_STAGE_HOST_KEY:-0}" = "1" ] &&
+       [ -s "$SSH_OUTPUT_LOG" ]; then
+        wait_ssh_banner_output
+        log_server_banner
+    fi
+
+    if [ "${SSH_STAGE_KEYS:-0}" != "1" ] &&
+       grep -q 'SSH2_MSG_NEWKEYS received' "$SSH_LOG" 2>/dev/null; then
+        log "Session Keys Established"
+        SSH_STAGE_KEYS=1
+
+        _ssh_cipher_line=$(grep 'kex: server->client cipher:' "$SSH_LOG" 2>/dev/null | tail -n 1)
+        _ssh_cipher=$(printf '%s\n' "$_ssh_cipher_line" |
+            sed -n 's/.*cipher: \([^ ]*\) MAC: \([^ ]*\).*/\1/p')
+        _ssh_mac=$(printf '%s\n' "$_ssh_cipher_line" |
+            sed -n 's/.*cipher: \([^ ]*\) MAC: \([^ ]*\).*/\2/p')
+        if [ -n "$_ssh_cipher" ] && [ -n "$_ssh_mac" ]; then
+            log "SSH Cipher: $_ssh_cipher | MAC: $_ssh_mac"
+        fi
+    fi
+
+    if [ "${SSH_STAGE_AUTH:-0}" != "1" ] &&
+       grep -q 'SSH2_MSG_SERVICE_ACCEPT received' "$SSH_LOG" 2>/dev/null; then
+        log "Authenticating SSH Account..."
+        SSH_STAGE_AUTH=1
+    fi
+
+    if [ "${SSH_STAGE_AUTH_OK:-0}" != "1" ] &&
+       grep -q 'Authenticated to ' "$SSH_LOG" 2>/dev/null; then
+        log_success "SSH authentication succeeded."
+        SSH_STAGE_AUTH_OK=1
+    fi
+
     return 0
 }
 
@@ -1235,10 +1275,10 @@ log_ssh_failure_details() {
         _ssh_failure_message="Failed to open local SOCKS5 port $SOCKS_PORT."
     fi
 
+    log_ssh_tunnel_progress
     wait_ssh_banner_output
-    log_ssh_debug_summary
-    log_error "$_ssh_failure_message"
     log_server_banner
+    log_error "$_ssh_failure_message"
 }
 
 ssh_auth_failed() {
@@ -1344,6 +1384,13 @@ else
                 log "SlowDNS listener ready on $DNSTT_LOCAL_ADDR"
                 : > "$SSH_LOG"
                 : > "$SSH_OUTPUT_LOG"
+                SSH_STAGE_KEX=0
+                SSH_STAGE_SERVER=0
+                SSH_STAGE_HOST_KEY=0
+                SSH_STAGE_KEYS=0
+                SSH_STAGE_AUTH=0
+                SSH_STAGE_AUTH_OK=0
+                SSH_BANNER_LOGGED=0
                 export SSHPASS="$SSH_PASSWORD"
 
                 sshpass -e ssh -l "$SSH_USERNAME" \
@@ -1367,13 +1414,16 @@ else
 
                 SSH_PID=$!
                 unset SSHPASS SSH_PASSWORD
-                log "Starting SSH handshake and authentication..."
+                SSH_CLIENT_VERSION=$(ssh -V 2>&1 |
+                    sed -n 's/^\(OpenSSH_[^, ]*\).*/\1/p')
+                [ -n "$SSH_CLIENT_VERSION" ] && log "SSH Client : $SSH_CLIENT_VERSION"
 
                 count=0
                 AUTH_OK=0
                 SOCKS_OK=0
                 SSH_WAIT_TIMEOUT=0
                 while [ "$count" -lt "$SSH_AUTH_TIMEOUT" ] && [ "$STOPPING" = "0" ]; do
+                    log_ssh_tunnel_progress
                     if grep -q "Authenticated to" "$SSH_LOG"; then
                         AUTH_OK=1
                         break
@@ -1387,6 +1437,7 @@ else
                     sleep 1
                     count=$((count + 1))
                 done
+                log_ssh_tunnel_progress
 
                 if [ "$AUTH_OK" != "1" ] &&
                    [ "$count" -ge "$SSH_AUTH_TIMEOUT" ] &&
@@ -1408,6 +1459,7 @@ else
                           kill -0 "$SSH_PID" 2>/dev/null; do
                         if port_listening "$SOCKS_PORT"; then
                             SOCKS_OK=1
+                            log "SOCKS5 Listening : $SOCKS_ADDR"
                             break
                         fi
                         sleep 1
@@ -1424,7 +1476,7 @@ else
                    kill -0 "$SSH_PID" 2>/dev/null &&
                    kill -0 "$DNSTT_PID" 2>/dev/null &&
                    [ "$STOPPING" = "0" ]; then
-                    log "SSH authentication succeeded. Preparing VPN routes..."
+                    log "Preparing VPN routes"
                     if start_routing; then
                         log_success "Service Started"
                         write_status "CONNECTED"
@@ -1453,10 +1505,10 @@ else
                         if [ "$AUTH_OK" != "1" ]; then
                             if [ "$SSH_WAIT_TIMEOUT" = "1" ] || ssh_connection_timed_out; then
                                 SSH_TIMEOUT_COUNT=$((SSH_TIMEOUT_COUNT + 1))
+                                log_ssh_tunnel_progress
                                 wait_ssh_banner_output
-                                log_ssh_debug_summary
-                                log_error "SSH connection/login timed out ($SSH_TIMEOUT_COUNT/$SSH_TIMEOUT_LIMIT)."
                                 log_server_banner
+                                log_error "SSH connection/login timed out ($SSH_TIMEOUT_COUNT/$SSH_TIMEOUT_LIMIT)."
 
                                 if [ "$SSH_TIMEOUT_COUNT" -ge "$SSH_TIMEOUT_LIMIT" ]; then
                                     log_warning "SSH login timed out $SSH_TIMEOUT_LIMIT consecutive times. Please check your network or SSH credentials. SlowDNS service stopped."
