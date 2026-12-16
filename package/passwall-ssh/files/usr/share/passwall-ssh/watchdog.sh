@@ -18,8 +18,8 @@ write_state() {
 }
 
 get_upstream_default() {
-    _route=$(ip -4 route show default 2>/dev/null | awk 'NR == 1 { print; exit }')
-    [ -n "$_route" ] || _route=$(ip -6 route show default 2>/dev/null | awk 'NR == 1 { print; exit }')
+    _route=$(ip -4 route show default 2>/dev/null | awk '$0 !~ /dev tun0/ { print; exit }')
+    [ -n "$_route" ] || _route=$(ip -6 route show default 2>/dev/null | awk '$0 !~ /dev tun0/ { print; exit }')
     printf '%s\n' "$_route"
 }
 
