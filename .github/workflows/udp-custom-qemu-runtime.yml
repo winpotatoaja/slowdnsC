@@ -458,6 +458,7 @@ jobs:
           FAILED=0
           UDPC_PID=""
           HEARTBEAT_PID=""
+          RXQ_PID=""
           WAN_DEVICE=""
           NETEM_READY=0
           RESULT_EMITTED=0
@@ -480,6 +481,8 @@ jobs:
               cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || echo unavailable
               echo "=== UDP counters ==="
               grep '^Udp:' /proc/net/snmp || true
+              echo "=== QUIC RXQ sampler (up to 2000 samples) ==="
+              tail -n 2000 /tmp/udp-custom-rxq.log 2>/dev/null || true
               echo "=== qdisc ==="
               if [ -n "$WAN_DEVICE" ]; then
                   tc -s qdisc show dev "$WAN_DEVICE" 2>/dev/null || true
@@ -512,6 +515,10 @@ jobs:
               if [ -n "$HEARTBEAT_PID" ]; then
                   kill "$HEARTBEAT_PID" 2>/dev/null || true
                   wait "$HEARTBEAT_PID" 2>/dev/null || true
+              fi
+              if [ -n "$RXQ_PID" ]; then
+                  kill "$RXQ_PID" 2>/dev/null || true
+                  wait "$RXQ_PID" 2>/dev/null || true
               fi
               if [ -n "$UDPC_PID" ] && kill -0 "$UDPC_PID" 2>/dev/null; then
                   kill -TERM "$UDPC_PID" 2>/dev/null || true
@@ -656,7 +663,55 @@ jobs:
               ''|*[!0-9]*) fail "cannot parse actual SO_RCVBUF size" ;;
               *) [ "$RCVBUF_BYTES" -ge 2097152 ] || fail "actual SO_RCVBUF is below 2 MiB ($RCVBUF_BYTES bytes)" ;;
           esac
+          SOCKET_INODE="$(printf '%s' "$SOCKET_DIAG" | sed -n 's/.*socket_inode=\([0-9][0-9]*\).*/\1/p')"
+          case "$SOCKET_INODE" in
+              ''|*[!0-9]*) fail "cannot parse QUIC UDP socket inode" ;;
+              *) echo "QUIC UDP socket inode: $SOCKET_INODE" ;;
+          esac
           if [ "$FAILED" -ne 0 ]; then emit_result "FAIL"; exit 1; fi
+
+          RXQ_LOG=/tmp/udp-custom-rxq.log
+          : > "$RXQ_LOG"
+          (
+              while kill -0 "$UDPC_PID" 2>/dev/null; do
+                  t_ms="$(awk '{printf "%.0f", $1 * 1000}' /proc/uptime 2>/dev/null)"
+                  rx_queue_bytes="$(awk -v inode="$SOCKET_INODE" '
+                      function hexdec(value, i, digit, result) {
+                          result = 0
+                          for (i = 1; i <= length(value); i++) {
+                              digit = index("0123456789abcdef", tolower(substr(value, i, 1))) - 1
+                              if (digit < 0) return -1
+                              result = result * 16 + digit
+                          }
+                          return result
+                      }
+                      NR > 1 && $10 == inode {
+                          split($5, queues, ":")
+                          print hexdec(queues[2])
+                          found = 1
+                          exit
+                      }
+                      END { if (!found) print "missing" }
+                  ' /proc/net/udp 2>/dev/null)"
+                  rcvbuf_errors="$(awk '
+                      $1 == "Udp:" && !header {
+                          for (i = 2; i <= NF; i++) column[$i] = i
+                          header = 1
+                          next
+                      }
+                      $1 == "Udp:" && header {
+                          if (column["RcvbufErrors"] > 0) print $(column["RcvbufErrors"])
+                          else print "na"
+                          exit
+                      }
+                  ' /proc/net/snmp 2>/dev/null)"
+                  softnet_raw="$(awk '{ printf "%s%s:%s:%s", (NR > 1 ? ";" : ""), $1, $2, $3 }' /proc/net/softnet_stat 2>/dev/null)"
+                  printf '[QUIC-RXQ] t_ms=%s rx_queue_bytes=%s udp_rcvbuf_errors=%s softnet_cpu=%s\n' "${t_ms:-na}" "${rx_queue_bytes:-na}" "${rcvbuf_errors:-na}" "${softnet_raw:-na}"
+                  sleep 0.1
+              done
+          ) >> "$RXQ_LOG" 2>&1 &
+          RXQ_PID=$!
+          echo "PASS: 100ms QUIC socket queue / kernel drop sampler started (PID=$RXQ_PID)"
 
           (
               while kill -0 "$UDPC_PID" 2>/dev/null; do
@@ -833,6 +888,12 @@ jobs:
           kill -TERM "$UDPC_PID" 2>/dev/null || true
           wait "$UDPC_PID" 2>/dev/null || true
           UDPC_PID=""
+          if [ -n "$RXQ_PID" ]; then
+              wait "$RXQ_PID" 2>/dev/null || true
+              RXQ_PID=""
+          fi
+          echo "=== QUIC RXQ sampler final capture ==="
+          tail -n 2000 /tmp/udp-custom-rxq.log 2>/dev/null || true
           echo "=== Final r10 per-socket telemetry ==="
           grep -E '\\[QUIC-UDP\\]|udp_socket_rcvbuf_bytes=|udp_socket_rxq_drops=' /tmp/udp-custom.log | tail -n 20 || true
 
