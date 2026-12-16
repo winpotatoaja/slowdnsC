@@ -309,7 +309,7 @@ diagnose_core_failure() {
 
     if grep -Eiq 'reason=auth error|auth error|authentication failed|auth failed|unauthorized|invalid username|wrong password|invalid password' "$CORE_LOG" 2>/dev/null; then
         AUTH_FATAL=1
-        log_hint "The remote server rejected Hysteria authentication. The account may be expired/disabled, or the Username/Password may be incorrect. Automatic reconnect will be stopped."
+        log_hint "The remote server rejected Hysteria authentication. The account may be expired/disabled, or the Username/Password may be incorrect."
         return 0
     fi
 
