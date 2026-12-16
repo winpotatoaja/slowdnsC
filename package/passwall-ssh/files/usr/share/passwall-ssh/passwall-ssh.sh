@@ -17,7 +17,11 @@ IPV6_FORWARD_BACKUP="/var/run/passwall-ssh-ipv6-forward.bak"
 IPV6_RA_BACKUP="/var/run/passwall-ssh-ipv6-ra.bak"
 IPV6_BYPASS_STATE="/var/run/passwall-ssh-ipv6-bypass.list"
 IPV6_ENABLED=0
-[ -r /proc/net/if_inet6 ] && IPV6_ENABLED=1
+if [ -r /proc/sys/net/ipv6/conf/all/disable_ipv6 ]; then
+    [ "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)" = "0" ] && IPV6_ENABLED=1
+elif [ -s /proc/net/if_inet6 ]; then
+    IPV6_ENABLED=1
+fi
 # Kept at the historical path so init cleanup remains backward-compatible.
 TUN_ENGINE_PID="/var/run/passwall-ssh-tun2socks.pid"
 # Historical PID path is retained for passwall-ssh init cleanup.
