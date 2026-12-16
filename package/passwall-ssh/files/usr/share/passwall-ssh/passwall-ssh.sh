@@ -853,8 +853,7 @@ start() {
     fi
 
     resolve_server || return 1
-    # UDP Custom logs this stage in its supervisor; avoid a duplicate entry.
-    if [ "$MODE" != "udpcustom" ]; then
+    if [ "${PASSWALL_SILENT_ROUTE_LOG:-0}" != "1" ]; then
         log "Preparing VPN routes"
     fi
     start_tun_engine || return 1
