@@ -2268,6 +2268,7 @@ int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
 
     if (client_out != NULL) *client_out = NULL;
     if (result != NULL) memset(result, 0, sizeof(*result));
+    if (error != NULL && error_cap > 0) error[0] = '\0';
     if (config == NULL || client_out == NULL ||
         config->transport.server_host == NULL ||
         config->transport.port_spec == NULL ||
@@ -2369,19 +2370,12 @@ int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
     rt->control_rx_len = 0;
     deadline_ns = monotonic_ns() + (uint64_t)timeout_ms * NGTCP2_MILLISECONDS;
     if (write_stream_request(rt, stream_id, rt->control_tx, rt->control_tx_len,
-                             deadline_ns, error, error_cap) != 0) {
-        udpc_stage_log("ERROR", "Failed to send Hysteria authentication request");
+                             deadline_ns, error, error_cap) != 0)
         goto fail;
-    }
     if (wait_for_response(rt, rt->control_rx, &rt->control_rx_len,
                           19, 17, deadline_ns, &response_len,
-                          error, error_cap) != 0) {
-        if (error != NULL && strstr(error, "auth error") != NULL)
-            udpc_stage_log("ERROR", "Hysteria authentication rejected by remote server (auth error)");
-        else
-            udpc_stage_log("ERROR", "No valid Hysteria authentication response was received");
+                          error, error_cap) != 0)
         goto fail;
-    }
 
     if (udpc_decode_server_hello(rt->control_rx, response_len, &server_hello) != 0) {
         set_error(error, error_cap, "decode Hysteria ServerHello");
@@ -2394,10 +2388,6 @@ int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
             (void)snprintf(error, error_cap, "UDP Custom rejected ClientHello: %.*s",
                            (int)server_hello.message_len,
                            server_hello.message_len ? (const char *)server_hello.message : "");
-        if (error != NULL && strstr(error, "auth error") != NULL)
-            udpc_stage_log("ERROR", "Hysteria authentication rejected by remote server (auth error)");
-        else
-            udpc_stage_log("ERROR", "Hysteria server rejected the authentication request");
         goto fail;
     }
     udpc_stage_log("SUCCESS", "Hysteria authentication accepted");
@@ -2405,10 +2395,8 @@ int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
     rt->phase = "Hysteria UDP association";
     udpc_stage_log("INFO", "Opening default UDP association");
     if (udpc_hysteria_udp_session_open(client,
-            &client->default_udp_session, error, error_cap) != 0) {
-        udpc_stage_log("ERROR", "Failed to establish the default UDP association");
+            &client->default_udp_session, error, error_cap) != 0)
         goto fail;
-    }
     udpc_stage_log("SUCCESS", "Default UDP association established");
     client->session_id = client->default_udp_session->session_id;
     rt->session_id = client->session_id;
@@ -2427,7 +2415,7 @@ int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
     return 0;
 
 fail:
-    if (error != NULL && error[0] != '\0') {
+    if (error != NULL && error_cap > 0 && error[0] != '\0') {
         if (strstr(error, "auth error") != NULL) {
             udpc_stage_log("ERROR", "Hysteria authentication rejected by remote server (auth error)");
         } else if (rt->phase != NULL &&
@@ -2439,6 +2427,8 @@ fail:
         } else {
             udpc_stage_log("ERROR", "QUIC/TLS connection setup failed");
         }
+    } else {
+        udpc_stage_log("ERROR", "UDP Custom connection setup failed");
     }
     cleanup_runtime(rt);
     free(client);
