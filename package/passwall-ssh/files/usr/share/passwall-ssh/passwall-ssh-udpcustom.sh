@@ -48,6 +48,10 @@ log() {
         "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE"
 }
 
+log_plain() {
+    printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE"
+}
+
 log_success() {
     printf '<font color="#00FF00">[%s] %s</font>\n' \
         "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE"
@@ -581,7 +585,7 @@ start_core_and_routing() {
     fi
 
     read_core_stage_events
-    log_success "SOCKS5 is listening on $SOCKS_ADDR."
+    log_plain "SOCKS5 is listening on $SOCKS_ADDR."
     log "Preparing VPN routes..."
     rm -f "$NEED_RESTART_FILE"
     if ! sh "$ROUTING_SCRIPT" start; then
@@ -699,10 +703,13 @@ supervise_loop() {
         fi
 
         if [ "$AUTH_FATAL" = "1" ]; then
-            log_error "Authentication failure is permanent for this profile. Stopping UDP Custom without retry."
-            stop_all
             write_status "ERROR"
+            # This supervisor is the process managed by init.d. Remove its
+            # PID marker first so init.d stop does not signal its caller.
             rm -f "$SUPERVISOR_PID_FILE"
+            /etc/init.d/passwall-ssh stop
+            # init.d cleanup writes STOPPED; retain ERROR for the UI status.
+            write_status "ERROR"
             return 0
         fi
 
