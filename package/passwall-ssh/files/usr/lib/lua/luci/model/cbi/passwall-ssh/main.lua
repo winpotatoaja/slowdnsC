@@ -370,6 +370,16 @@ header_ui.cfgvalue = function()
         font-size: 12px;
     }
 
+    #cbi-passwall-ssh-profile .pw-profile-add-top {
+        display: flex !important;
+        justify-content: flex-start !important;
+        margin: 0 0 12px 0 !important;
+        text-align: left !important;
+    }
+    #cbi-passwall-ssh-profile .pw-profile-add-top .cbi-button-add {
+        margin: 0 !important;
+    }
+
     .pw-save-apply {
         min-width: 0; min-height: 0; padding: 6px 14px !important;
         font-size: 13px; line-height: 1.35; font-weight: 600;
@@ -1173,7 +1183,52 @@ header_ui.cfgvalue = function()
             }
         };
 
+        function arrangeProfileList() {
+            var section = document.getElementById('cbi-passwall-ssh-profile') || findSection('marker-config');
+            if (!section) return;
+
+            var table = section.querySelector('table.cbi-section-table');
+            if (!table) return;
+
+            // LuCI places the Add control after the table by default.
+            // Move the existing control above the same table; do not recreate it.
+            var addControl = section.querySelector('.cbi-section-create');
+            if (addControl && table.parentNode) {
+                table.parentNode.insertBefore(addControl, table);
+                addControl.classList.add('pw-profile-add-top');
+            }
+
+            var body = table.tBodies && table.tBodies.length ? table.tBodies[0] : null;
+            if (!body) return;
+
+            var rows = Array.prototype.slice.call(body.rows);
+            rows.sort(function(a, b) {
+                var typeA = (a.cells[0] ? a.cells[0].textContent : '').trim().toLowerCase();
+                var typeB = (b.cells[0] ? b.cells[0].textContent : '').trim().toLowerCase();
+                var nameA = (a.cells[1] ? a.cells[1].textContent : '').trim().toLowerCase();
+                var nameB = (b.cells[1] ? b.cells[1].textContent : '').trim().toLowerCase();
+
+                function typeRank(type) {
+                    if (type.indexOf('slowdns') !== -1) return 2;
+                    if (type.indexOf('udp custom') !== -1) return 3;
+                    return 1;
+                }
+
+                var rankA = typeRank(typeA);
+                var rankB = typeRank(typeB);
+                if (rankA !== rankB) return rankA - rankB;
+                if (nameA < nameB) return -1;
+                if (nameA > nameB) return 1;
+                return 0;
+            });
+
+            rows.forEach(function(row) {
+                body.appendChild(row);
+            });
+        }
+
         function initPasswallUI() {
+            arrangeProfileList();
             var requestedTab = 'main';
             var tabHashMatch = (window.location.hash || '').match(/^#tab=(main|dns|config|update|log)$/);
             if (tabHashMatch) {
@@ -1308,6 +1363,48 @@ conf = m:section(TypedSection, "profile", "<span id='marker-config'></span>")
 conf.template = "cbi/tblsection"
 conf.addremove = true
 conf.anonymous = true
+
+-- Keep the profile table grouped by transport type:
+-- SSH first, then SlowDNS, then UDP Custom.
+-- Profiles inside each group are sorted by alias for easier lookup.
+function conf.cfgsections(self)
+    local profiles = {}
+
+    m.uci:foreach("passwall-ssh", "profile", function(p)
+        local id = p[".name"]
+        if id then
+            local rank = 1
+            if p.type == "slowdns" then
+                rank = 2
+            elseif p.type == "udpcustom" then
+                rank = 3
+            end
+
+            local alias = (p.alias and p.alias ~= "") and p.alias or id
+            table.insert(profiles, {
+                id = id,
+                rank = rank,
+                name = string.lower(alias)
+            })
+        end
+    end)
+
+    table.sort(profiles, function(a, b)
+        if a.rank ~= b.rank then
+            return a.rank < b.rank
+        end
+        if a.name ~= b.name then
+            return a.name < b.name
+        end
+        return a.id < b.id
+    end)
+
+    local sections = {}
+    for _, profile in ipairs(profiles) do
+        table.insert(sections, profile.id)
+    end
+    return sections
+end
 
 function conf.remove(self, section)
     local active_prof = m.uci:get("passwall-ssh", "main", "selected_profile")
