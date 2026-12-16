@@ -1168,7 +1168,7 @@ log_server_banner() {
     [ -s "$_banner_clean" ] || return 0
 
     # Keep the server banner visually separated from timestamped service logs.
-    printf '\\n\\n' >> "$LOG"
+    printf '\n\n' >> "$LOG"
 
     while IFS= read -r _line || [ -n "$_line" ]; do
         [ -n "$_line" ] || continue
@@ -1177,10 +1177,10 @@ log_server_banner() {
             -e 's/&/\&amp;/g' \
             -e 's/</\&lt;/g' \
             -e 's/>/\&gt;/g')
-        printf '%s\\n\\n' "$_safe_line" >> "$LOG"
+        printf '%s\n\n' "$_safe_line" >> "$LOG"
     done < "$_banner_clean"
 
-    printf '\\n' >> "$LOG"
+    printf '\n' >> "$LOG"
     return 0
 }
 
