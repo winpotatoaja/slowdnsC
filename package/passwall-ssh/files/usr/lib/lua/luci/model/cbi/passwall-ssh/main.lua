@@ -324,6 +324,7 @@ header_ui.cfgvalue = function()
 	.hide-main-fields #cbi-passwall-ssh-main-allow_insecure,
 	.hide-main-fields #cbi-passwall-ssh-main-udp_allow_insecure,
     .hide-main-fields #cbi-passwall-ssh-main-debug_log,
+    .hide-main-fields #cbi-passwall-ssh-main-_tunnel_filter,
 
 	.hide-dns-fields #cbi-passwall-ssh-main-dns_proto,
 	.hide-dns-fields #cbi-passwall-ssh-main-dns_ip,
