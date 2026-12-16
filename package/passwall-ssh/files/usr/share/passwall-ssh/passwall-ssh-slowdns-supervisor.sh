@@ -893,7 +893,7 @@ start_routing() {
         log_warning "Firewall flow offloading is enabled and may bypass nftables marking. Consider disabling flow offloading."
     fi
 
-: > "$ROUTE_STATE" || {
+    : > "$ROUTE_STATE" || {
         log_error "Failed to create routing ownership state."
         return 1
     }
