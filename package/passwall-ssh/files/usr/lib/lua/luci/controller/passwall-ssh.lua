@@ -232,6 +232,7 @@ function action_do_app_update()
 
     local sh_header = string.format("#!/bin/sh\nURL='%s'\nEXT='%s'\n", dl_url, ext)
     local sh_body = [===[
+exec </dev/null
 PKG_FILE="/tmp/passwall_update_pkg.${EXT}"
 LOG_FILE="/tmp/etc/passwall-ssh.log"
 META_DIR="/tmp/pw_pkg_meta"
@@ -249,9 +250,21 @@ cleanup_temp() {
 
 abort_before_stop() {
     echo "<font color=\"#FFA500\">$*</font>" >> "$LOG_FILE"
-    rm -f /tmp/passwall-ssh.bak /tmp/passwall-ssh-slowdns.bak
+    rm -f /tmp/passwall-ssh.bak
     cleanup_temp
     exit 1
+}
+
+opkg_has_real_error() {
+    awk '
+        /^Collected errors:/ { in_err=1; next }
+        in_err && /^[[:space:]]*\*/ {
+            if ($0 !~ /resolve_conffiles:/) { found=1; exit }
+            next
+        }
+        in_err && /^[^[:space:]]/ { in_err=0 }
+        END { exit !found }
+    ' "$1" 2>/dev/null
 }
 
 # 1. Download / Copy Package (while current network/VPN is still active)
@@ -270,6 +283,10 @@ fi
 # 2. Check & Install Missing Dependencies BEFORE stopping running VPN/network
 echo "Checking required dependencies..." >> "$LOG_FILE"
 MISSING_DEPS=""
+APK_HOOK_OPT=""
+if command -v apk >/dev/null 2>&1 && apk add --help 2>&1 | grep -q -- "--no-commit-hooks"; then
+    APK_HOOK_OPT="--no-commit-hooks"
+fi
 
 if [ "$EXT" = "apk" ] || command -v apk >/dev/null 2>&1; then
     DEPS=$(apk adbdump --format json "$PKG_FILE" 2>/dev/null | /usr/bin/lua -e '
@@ -311,7 +328,7 @@ if [ "$EXT" = "apk" ] || command -v apk >/dev/null 2>&1; then
             abort_before_stop "ERROR: apk update failed. Please check your internet connection or repositories. Update aborted."
         fi
         echo "Installing missing dependencies ($MISSING_DEPS)..." >> "$LOG_FILE"
-        if ! apk add $MISSING_DEPS >> "$LOG_FILE" 2>&1; then
+        if ! apk add $APK_HOOK_OPT $MISSING_DEPS >> "$LOG_FILE" 2>&1; then
             abort_before_stop "ERROR: Failed to install required dependencies ($MISSING_DEPS). Update aborted."
         fi
         echo "Dependencies installed successfully." >> "$LOG_FILE"
@@ -395,7 +412,7 @@ else
         opkg install $MISSING_DEPS > "$OPKG_INST_LOG" 2>&1
         DEP_RC=$?
         cat "$OPKG_INST_LOG" >> "$LOG_FILE"
-        if [ $DEP_RC -ne 0 ] || grep -q "Collected errors:" "$OPKG_INST_LOG"; then
+        if [ $DEP_RC -ne 0 ] || opkg_has_real_error "$OPKG_INST_LOG"; then
             rm -f "$OPKG_INST_LOG"
             if [ $UPD_FAILED -eq 1 ]; then
                 abort_before_stop "ERROR: opkg update and dependency installation ($MISSING_DEPS) failed. Check your internet connection or opkg feeds. Update aborted."
@@ -413,9 +430,7 @@ fi
 # 3. Backup Existing Configuration & Check Active Status
 echo "Backing up configuration..." >> "$LOG_FILE"
 cp -f /etc/config/passwall-ssh /tmp/passwall-ssh.bak 2>/dev/null
-[ -f /etc/config/passwall-ssh-slowdns ] && cp -f /etc/config/passwall-ssh-slowdns /tmp/passwall-ssh-slowdns.bak 2>/dev/null
 ENABLED=$(uci -q get passwall-ssh.main.enabled || echo "0")
-SD_ENABLED=$(uci -q get passwall-ssh-slowdns.SlowDNS.enabled 2>/dev/null || echo "0")
 
 # 4. Stop Running Service
 echo "Stopping running service..." >> "$LOG_FILE"
@@ -430,7 +445,7 @@ sleep 3
 if [ "$EXT" = "apk" ] || command -v apk >/dev/null 2>&1; then
     if apk info -e udp-custom >/dev/null 2>&1; then
         echo "Removing standalone udp-custom package (now integrated)..." >> "$LOG_FILE"
-        apk del udp-custom >> "$LOG_FILE" 2>&1 || true
+        apk del $APK_HOOK_OPT udp-custom >> "$LOG_FILE" 2>&1 || true
     fi
 else
     if opkg status udp-custom 2>/dev/null | grep -q "Status:.*installed"; then
@@ -443,7 +458,7 @@ fi
 echo "Extracting and installing package offline..." >> "$LOG_FILE"
 INSTALL_STATUS=0
 if [ "$EXT" = "apk" ] || command -v apk >/dev/null 2>&1; then
-    APK_OPTS="--repositories-file /dev/null --no-network --allow-untrusted --force-overwrite"
+    APK_OPTS="--repositories-file /dev/null --no-network --allow-untrusted --force-overwrite $APK_HOOK_OPT"
     if apk add --help 2>&1 | grep -q -- "--force-no-chroot"; then
         APK_OPTS="$APK_OPTS --force-no-chroot"
     fi
@@ -457,7 +472,7 @@ else
     opkg install --force-overwrite "$PKG_FILE" > "$OPKG_INST_LOG" 2>&1
     INSTALL_STATUS=$?
     cat "$OPKG_INST_LOG" >> "$LOG_FILE"
-    if grep -q "Collected errors:" "$OPKG_INST_LOG"; then
+    if [ $INSTALL_STATUS -eq 0 ] && opkg_has_real_error "$OPKG_INST_LOG"; then
         INSTALL_STATUS=1
     fi
     rm -f "$OPKG_INST_LOG"
@@ -466,10 +481,9 @@ fi
 if [ $INSTALL_STATUS -ne 0 ]; then
     echo "<font color=\"#FFA500\">ERROR: Offline package installation failed (exit code $INSTALL_STATUS).</font>" >> "$LOG_FILE"
     [ -f /tmp/passwall-ssh.bak ] && cp -f /tmp/passwall-ssh.bak /etc/config/passwall-ssh
-    [ -f /tmp/passwall-ssh-slowdns.bak ] && cp -f /tmp/passwall-ssh-slowdns.bak /etc/config/passwall-ssh-slowdns
-    rm -f /tmp/passwall-ssh.bak /tmp/passwall-ssh-slowdns.bak
+    rm -f /tmp/passwall-ssh.bak
     cleanup_temp
-    if { [ "$ENABLED" = "1" ] || [ "$SD_ENABLED" = "1" ]; } && [ -x "/etc/init.d/passwall-ssh" ]; then
+    if [ "$ENABLED" = "1" ] && [ -x "/etc/init.d/passwall-ssh" ]; then
         echo "Update failed. Restarting previous service..." >> "$LOG_FILE"
         /etc/init.d/passwall-ssh restart >/dev/null 2>&1 &
     fi
@@ -486,32 +500,23 @@ if [ -f /etc/init.d/passwall-ssh-opkg ]; then
     chmod +x /etc/init.d/passwall-ssh
 fi
 
-# 8. Restore Configuration & Migrate to Unified Profile Format
-echo "Restoring and migrating configuration..." >> "$LOG_FILE"
+# 8. Restore Configuration
+echo "Restoring configuration..." >> "$LOG_FILE"
 if [ -f /tmp/passwall-ssh.bak ]; then
     cp -f /tmp/passwall-ssh.bak /etc/config/passwall-ssh
     rm -f /tmp/passwall-ssh.bak
-fi
-if [ -f /tmp/passwall-ssh-slowdns.bak ]; then
-    cp -f /tmp/passwall-ssh-slowdns.bak /etc/config/passwall-ssh-slowdns
-    rm -f /tmp/passwall-ssh-slowdns.bak
-fi
-
-if [ -x /usr/share/passwall-ssh/migrate-config.sh ]; then
-    sh /usr/share/passwall-ssh/migrate-config.sh >> "$LOG_FILE" 2>&1 || true
 fi
 
 ENABLED=$(uci -q get passwall-ssh.main.enabled || echo "0")
 rm -f /etc/passwall-ssh_update.json
 
 # 9. Clean up caches & leftover package config files
-rm -f /etc/config/passwall-ssh-opkg /etc/config/passwall-ssh.apk-new \
-    /etc/config/passwall-ssh-slowdns-opkg /etc/config/passwall-ssh-slowdns.apk-new
+rm -f /etc/config/passwall-ssh-opkg /etc/config/passwall-ssh.apk-new
 cleanup_temp
 rm -rf /tmp/luci-indexcache /tmp/luci-modulecache /tmp/luci-indexcache.*
 
 # 10. Restart service if it was previously enabled
-if { [ "$ENABLED" = "1" ] || [ "$SD_ENABLED" = "1" ]; } && [ -x "/etc/init.d/passwall-ssh" ]; then
+if [ "$ENABLED" = "1" ] && [ -x "/etc/init.d/passwall-ssh" ]; then
     echo "Restarting service..." >> "$LOG_FILE"
     /etc/init.d/passwall-ssh enable >/dev/null 2>&1
     /etc/init.d/passwall-ssh restart >/dev/null 2>&1 &
@@ -531,7 +536,7 @@ exit 0
         return
     end
 
-    local ret = sys.call("sh /tmp/do_pw_update.sh")
+    local ret = sys.call("sh /tmp/do_pw_update.sh </dev/null >/dev/null 2>&1")
 
     luci.http.prepare_content("application/json")
     if ret == 0 then
@@ -711,6 +716,30 @@ function action_get_log()
     local uci = require("luci.model.uci").cursor()
     local active_id = uci:get("passwall-ssh", "main", "selected_profile") or ""
     local active_mode = (active_id ~= "") and (uci:get("passwall-ssh", active_id, "type") or "ssh") or "ssh"
+    local debug_log = uci:get("passwall-ssh", "main", "debug_log") or "0"
+    if debug_log == "1" and active_mode == "udpcustom" then
+        local corelog = io.open("/var/run/passwall-ssh-udpcustom/udp-custom.log", "r")
+        if corelog then
+            local lines = {}
+            for line in corelog:lines() do
+                lines[#lines + 1] = line
+                if #lines > 100 then
+                    table.remove(lines, 1)
+                end
+            end
+            corelog:close()
+
+            if #lines > 0 then
+                local escaped_lines = {}
+                for i = 1, #lines do
+                    escaped_lines[i] = escape_log_line(lines[i])
+                end
+                data = data .. "\nUDP Custom core output (last 100 lines):\n"
+                    .. table.concat(escaped_lines, "\n")
+            end
+        end
+    end
+
     luci.http.prepare_content("text/plain")
     luci.http.write(data ~= "" and data or "Loading...")
 end
