@@ -680,7 +680,7 @@ function action_check_conn()
         return
     end
 
-    local cmd = "curl --connect-timeout 3 -o /dev/null -I -sk -w '%{http_code}:%{time_appconnect}' '" .. host .. "'"
+    local cmd = "curl -4 --connect-timeout 3 -o /dev/null -I -sk -w '%{http_code}:%{time_appconnect}' '" .. host .. "'"
     local res = luci.sys.exec(cmd)
 
     if res and res ~= "" then
