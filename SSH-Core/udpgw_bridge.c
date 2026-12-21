@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <time.h>
@@ -25,6 +26,7 @@
 #define GW_MAX_FLOWS 4096U
 #define GW_MAX_ASSOC 1024U
 #define GW_CONNECT_TIMEOUT_MS 10000
+#define GW_SOCKS_REPLY_TIMEOUT_MS 35000U
 #define GW_CONTROL_TIMEOUT_MS 3000
 #define GW_KEEPALIVE_MS 10000U
 #define GW_MAX_PENDING_WRITES 256U
@@ -100,6 +102,7 @@ static pthread_t g_writer_thread;
 static int g_writer_started;
 static int g_writer_stopping;
 static uint64_t g_gateway_retry_after_ms;
+static int g_stop_eventfd = -1;
 
 static int start_gateway(void);
 static void *gateway_writer_main(void *opaque);
@@ -155,19 +158,6 @@ static int read_full(int fd, void *buffer, size_t length)
         return -1;
     }
     return 1;
-}
-
-static int write_full(int fd, const void *buffer, size_t length)
-{
-    const unsigned char *p = (const unsigned char *)buffer;
-    size_t done = 0;
-    while (done < length) {
-        ssize_t n = send(fd, p + done, length - done, MSG_NOSIGNAL);
-        if (n > 0) { done += (size_t)n; continue; }
-        if (n < 0 && errno == EINTR) continue;
-        return -1;
-    }
-    return 0;
 }
 
 /* Nonblocking gateway writes share one deadline for the complete TCP frame. */
@@ -243,11 +233,145 @@ static void set_tcp_nodelay(int fd)
     (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 }
 
-static int connect_tcp(const char *host, uint16_t port)
+static void signal_stop_eventfd(int fd)
+{
+    uint64_t one = 1U;
+    ssize_t n;
+    if (fd < 0) return;
+    do {
+        n = write(fd, &one, sizeof(one));
+    } while (n < 0 && errno == EINTR);
+}
+
+static int bridge_stopping(void)
+{
+    int stopping;
+    pthread_mutex_lock(&g_lock);
+    stopping = g_stopping;
+    pthread_mutex_unlock(&g_lock);
+    return stopping;
+}
+
+static int wait_socket_or_stop(int fd, short events, int stop_fd,
+                               uint64_t deadline_ms)
+{
+    for (;;) {
+        struct pollfd pfds[2];
+        nfds_t nfds = 1U;
+        uint64_t now;
+        int remain;
+        int rc;
+
+        if (bridge_stopping()) {
+            errno = ECANCELED;
+            return -1;
+        }
+        now = now_ms();
+        if (now >= deadline_ms) {
+            errno = ETIMEDOUT;
+            return 0;
+        }
+        remain = (deadline_ms - now > (uint64_t)INT_MAX)
+            ? INT_MAX : (int)(deadline_ms - now);
+
+        pfds[0].fd = fd;
+        pfds[0].events = events;
+        pfds[0].revents = 0;
+        if (stop_fd >= 0) {
+            pfds[1].fd = stop_fd;
+            pfds[1].events = POLLIN;
+            pfds[1].revents = 0;
+            nfds = 2U;
+        }
+
+        rc = poll(pfds, nfds, remain);
+        if (rc < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (rc == 0) {
+            errno = ETIMEDOUT;
+            return 0;
+        }
+        if (nfds == 2U && (pfds[1].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
+            errno = ECANCELED;
+            return -1;
+        }
+        if (pfds[0].revents & POLLNVAL) {
+            errno = EBADF;
+            return -1;
+        }
+        if (pfds[0].revents & events) return 1;
+        if ((pfds[0].revents & POLLHUP) && (events & POLLIN)) return 1;
+        if (pfds[0].revents & (POLLERR | POLLHUP)) {
+            int err = 0;
+            socklen_t err_len = sizeof(err);
+            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &err_len) == 0 && err != 0)
+                errno = err;
+            else
+                errno = ECONNRESET;
+            return -1;
+        }
+    }
+}
+
+static int write_full_cancellable(int fd, const void *buffer, size_t length,
+                                  int stop_fd, uint64_t deadline_ms)
+{
+    const unsigned char *p = (const unsigned char *)buffer;
+    size_t done = 0U;
+    while (done < length) {
+        ssize_t n = send(fd, p + done, length - done,
+                         MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (n > 0) {
+            done += (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            int waited = wait_socket_or_stop(fd, POLLOUT, stop_fd, deadline_ms);
+            if (waited <= 0) return -1;
+            continue;
+        }
+        return -1;
+    }
+    return 0;
+}
+
+static int read_full_cancellable(int fd, void *buffer, size_t length,
+                                 int stop_fd, uint64_t deadline_ms)
+{
+    unsigned char *p = (unsigned char *)buffer;
+    size_t done = 0U;
+    while (done < length) {
+        ssize_t n = recv(fd, p + done, length - done, MSG_DONTWAIT);
+        if (n > 0) {
+            done += (size_t)n;
+            continue;
+        }
+        if (n == 0) return 0;
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            int waited = wait_socket_or_stop(fd, POLLIN, stop_fd, deadline_ms);
+            if (waited <= 0) return -1;
+            continue;
+        }
+        return -1;
+    }
+    return 1;
+}
+
+static int connect_tcp(const char *host, uint16_t port, int stop_fd,
+                       int *saved_flags_out)
 {
     struct addrinfo hints, *list = NULL, *ai;
     char service[8];
     int fd = -1;
+    if (saved_flags_out) *saved_flags_out = 0;
+    if (bridge_stopping()) {
+        errno = ECANCELED;
+        return -1;
+    }
     snprintf(service, sizeof(service), "%u", (unsigned int)port);
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
@@ -257,7 +381,10 @@ static int connect_tcp(const char *host, uint16_t port)
     for (ai = list; ai; ai = ai->ai_next) {
         int flags, rc, err = 0;
         socklen_t err_len = sizeof(err);
-        struct pollfd pfd;
+        if (bridge_stopping()) {
+            errno = ECANCELED;
+            break;
+        }
         fd = socket(ai->ai_family, SOCK_STREAM, 0);
         if (fd < 0) continue;
         flags = fcntl(fd, F_GETFL, 0);
@@ -269,44 +396,42 @@ static int connect_tcp(const char *host, uint16_t port)
             close(fd); fd = -1; continue;
         }
         if (rc < 0) {
-            pfd.fd = fd; pfd.events = POLLOUT; pfd.revents = 0;
-            rc = poll(&pfd, 1, GW_CONNECT_TIMEOUT_MS);
-            if (rc <= 0 ||
+            uint64_t deadline_ms = now_ms() + (uint64_t)GW_CONNECT_TIMEOUT_MS;
+            int waited = wait_socket_or_stop(fd, POLLOUT, stop_fd, deadline_ms);
+            if (waited <= 0 ||
                 getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &err_len) < 0 ||
                 err != 0) {
-                close(fd); fd = -1; continue;
+                close(fd); fd = -1;
+                if (bridge_stopping()) break;
+                continue;
             }
         }
-        if (fcntl(fd, F_SETFL, flags) < 0) {
-            close(fd); fd = -1; continue;
-        }
+        if (saved_flags_out) *saved_flags_out = flags;
         break;
     }
     freeaddrinfo(list);
-    if (fd >= 0) {
-        struct timeval rcv = {10, 0}, snd = {10, 0};
+    if (fd >= 0)
         set_tcp_nodelay(fd);
-        (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rcv, sizeof(rcv));
-        (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &snd, sizeof(snd));
-    }
     return fd;
 }
 
-static int read_socks_reply(int fd)
+static int read_socks_reply(int fd, int stop_fd, uint64_t deadline_ms)
 {
     unsigned char reply[4], tail[258];
     size_t n;
-    if (read_full(fd, reply, 4) != 1 ||
+    if (read_full_cancellable(fd, reply, 4, stop_fd, deadline_ms) != 1 ||
         reply[0] != 5 || reply[1] != 0 || reply[2] != 0)
         return -1;
     if (reply[3] == 1) n = 6;
     else if (reply[3] == 4) n = 18;
     else if (reply[3] == 3) {
         unsigned char len;
-        if (read_full(fd, &len, 1) != 1 || len == 0) return -1;
+        if (read_full_cancellable(fd, &len, 1, stop_fd, deadline_ms) != 1 ||
+            len == 0)
+            return -1;
         n = (size_t)len + 2U;
     } else return -1;
-    return read_full(fd, tail, n) == 1 ? 0 : -1;
+    return read_full_cancellable(fd, tail, n, stop_fd, deadline_ms) == 1 ? 0 : -1;
 }
 
 static int open_gateway_socket(void)
@@ -314,18 +439,35 @@ static int open_gateway_socket(void)
     static const unsigned char hello[3] = {5, 1, 0};
     unsigned char hello_reply[2];
     unsigned char request[10] = {5, 1, 0, 1, 127, 0, 0, 1, 0, 0};
+    int stop_fd;
+    int saved_flags = 0;
+    uint64_t handshake_deadline_ms;
     int fd;
 
-    fd = connect_tcp(g_socks_host, g_socks_port);
+    pthread_mutex_lock(&g_lock);
+    if (g_stopping) {
+        pthread_mutex_unlock(&g_lock);
+        errno = ECANCELED;
+        return -1;
+    }
+    stop_fd = g_stop_eventfd;
+    pthread_mutex_unlock(&g_lock);
+
+    fd = connect_tcp(g_socks_host, g_socks_port, stop_fd, &saved_flags);
     if (fd < 0) return -1;
     request[8] = (unsigned char)(g_udpgw_port >> 8);
     request[9] = (unsigned char)g_udpgw_port;
+    handshake_deadline_ms = now_ms() + (uint64_t)GW_SOCKS_REPLY_TIMEOUT_MS;
 
-    if (write_full(fd, hello, sizeof(hello)) < 0 ||
-        read_full(fd, hello_reply, sizeof(hello_reply)) != 1 ||
+    if (write_full_cancellable(fd, hello, sizeof(hello), stop_fd,
+                               handshake_deadline_ms) < 0 ||
+        read_full_cancellable(fd, hello_reply, sizeof(hello_reply), stop_fd,
+                              handshake_deadline_ms) != 1 ||
         hello_reply[0] != 5 || hello_reply[1] != 0 ||
-        write_full(fd, request, sizeof(request)) < 0 ||
-        read_socks_reply(fd) < 0) {
+        write_full_cancellable(fd, request, sizeof(request), stop_fd,
+                               handshake_deadline_ms) < 0 ||
+        read_socks_reply(fd, stop_fd, handshake_deadline_ms) < 0 ||
+        fcntl(fd, F_SETFL, saved_flags & ~O_NONBLOCK) < 0) {
         close(fd);
         return -1;
     }
@@ -1223,6 +1365,20 @@ int udpgw_bridge_init(const char *listen_host, unsigned int listen_port,
     g_write_queue_count = 0U;
     g_writer_stopping = 0;
     g_writer_started = 1;
+    if (g_stop_eventfd >= 0) {
+        close(g_stop_eventfd);
+        g_stop_eventfd = -1;
+    }
+    g_stop_eventfd = eventfd(0U, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (g_stop_eventfd < 0) {
+        int err = errno;
+        g_writer_started = 0;
+        g_writer_stopping = 1;
+        g_initialized = 0;
+        pthread_mutex_unlock(&g_lock);
+        errno = err;
+        return -1;
+    }
     pthread_mutex_unlock(&g_lock);
     {
         int rc = start_joinable_worker(&g_writer_thread, gateway_writer_main, NULL);
@@ -1231,6 +1387,10 @@ int udpgw_bridge_init(const char *listen_host, unsigned int listen_port,
             g_writer_started = 0;
             g_writer_stopping = 1;
             g_initialized = 0;
+            if (g_stop_eventfd >= 0) {
+                close(g_stop_eventfd);
+                g_stop_eventfd = -1;
+            }
             pthread_mutex_unlock(&g_lock);
             errno = rc;
             return -1;
@@ -1342,6 +1502,7 @@ void udpgw_bridge_stop(void)
         return;
     }
     g_stopping = 1;
+    signal_stop_eventfd(g_stop_eventfd);
     for (assoc = g_associations; assoc; assoc = assoc->next)
         (void)shutdown(assoc->control_fd, SHUT_RDWR);
     gateway_fd = g_gateway_fd;
@@ -1365,6 +1526,10 @@ void udpgw_bridge_stop(void)
     pthread_mutex_lock(&g_lock);
     while (g_assoc_count > 0 || g_reader_count > 0)
         pthread_cond_wait(&g_cond, &g_lock);
+    if (g_stop_eventfd >= 0) {
+        close(g_stop_eventfd);
+        g_stop_eventfd = -1;
+    }
     memset(g_flows, 0, sizeof(g_flows));
     g_associations = NULL;
     g_write_queue_head = NULL;

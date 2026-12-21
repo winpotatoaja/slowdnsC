@@ -40,6 +40,7 @@ struct tls_engine {
     pthread_cond_t cond;
     int mutex_ready;
     int cond_ready;
+    int cond_monotonic;
     int thread_created;
     int thread_joined;
     int startup_done;
@@ -58,6 +59,7 @@ struct tls_engine {
     int rx_terminal_error;
     int tx_terminal_error;
     int stop_requested;
+    int (*should_stop)(void);
     int diagnostics_enabled;
     /* Set by TLS owner while RX ring is full; cleared by SSH owner on drain. */
     int rx_space_waiting;
@@ -207,13 +209,22 @@ static long long monotonic_ms(void)
     return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
 }
 
+static int tls_startup_stop_requested(const tls_engine_t *engine)
+{
+    if (!engine) return 1;
+    if (__atomic_load_n(&engine->stop_requested, __ATOMIC_ACQUIRE) != 0)
+        return 1;
+    int (*checker)(void) = __atomic_load_n(&engine->should_stop, __ATOMIC_ACQUIRE);
+    return checker ? (checker() != 0) : 0;
+}
+
 static int wait_socket_until(int fd, short events, long long deadline_ms)
 {
     for (;;) {
         long long remaining = deadline_ms - monotonic_ms();
         if (remaining <= 0) return 0;
         int timeout = remaining > 1000 ? 1000 : (int)remaining;
-        struct pollfd pfd = { .fd = fd, .events = events };
+        struct pollfd pfd = { .fd = fd, .events = events, .revents = 0 };
         int rc = poll(&pfd, 1, timeout);
         if (rc < 0) {
             if (errno == EINTR) continue;
@@ -235,6 +246,65 @@ static int wait_socket_until(int fd, short events, long long deadline_ms)
         if (pfd.revents & events) return 1;
         if ((pfd.revents & POLLHUP) && (events & POLLIN)) return 1;
         if (pfd.revents & (POLLHUP | POLLERR)) {
+            errno = EPIPE;
+            return -1;
+        }
+    }
+}
+
+static int wait_startup_socket_until(tls_engine_t *engine, short events,
+                                     long long deadline_ms)
+{
+    int fd = engine->socket_fd;
+    int wake_fd = engine->worker_event_fd;
+    for (;;) {
+        if (tls_startup_stop_requested(engine)) {
+            errno = ECANCELED;
+            return -1;
+        }
+        long long remaining = deadline_ms - monotonic_ms();
+        if (remaining <= 0) return 0;
+        int max_slice = engine->should_stop ? 100 : 1000;
+        int timeout = remaining > max_slice ? max_slice : (int)remaining;
+        struct pollfd pfds[2];
+        nfds_t nfds = 1U;
+        pfds[0].fd = fd;
+        pfds[0].events = events;
+        pfds[0].revents = 0;
+        if (wake_fd >= 0) {
+            pfds[1].fd = wake_fd;
+            pfds[1].events = POLLIN;
+            pfds[1].revents = 0;
+            nfds = 2U;
+        }
+        int rc = poll(pfds, nfds, timeout);
+        if (rc < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (rc == 0) continue;
+        if (nfds == 2U && (pfds[1].revents & POLLIN)) {
+            drain_eventfd(wake_fd);
+            if (tls_startup_stop_requested(engine)) {
+                errno = ECANCELED;
+                return -1;
+            }
+        }
+        if (pfds[0].revents & POLLNVAL) {
+            errno = EBADF;
+            return -1;
+        }
+        if (pfds[0].revents & POLLERR) {
+            int error = 0;
+            socklen_t length = sizeof(error);
+            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) < 0)
+                return -1;
+            errno = error ? error : EIO;
+            return -1;
+        }
+        if (pfds[0].revents & events) return 1;
+        if ((pfds[0].revents & POLLHUP) && (events & POLLIN)) return 1;
+        if (pfds[0].revents & (POLLHUP | POLLERR)) {
             errno = EPIPE;
             return -1;
         }
@@ -346,11 +416,12 @@ static int tls_handshake(tls_engine_t *engine, SSL **ssl_out,
             return mapped ? mapped : ECONNRESET;
         }
 
-        int waited = wait_socket_until(engine->socket_fd, events, deadline);
+        int waited = wait_startup_socket_until(engine, events, deadline);
         if (waited <= 0) {
             int saved = waited < 0 ? errno : ETIMEDOUT;
-            if (waited == 0 ||
-                (saved != EBADF && saved != EINVAL))
+            if ((waited == 0 ||
+                 (saved != EBADF && saved != EINVAL && saved != ECANCELED)) &&
+                !tls_startup_stop_requested(engine))
                 *retryable_out = 1;
             SSL_free(ssl);
             return saved;
@@ -1166,13 +1237,24 @@ tls_engine_t *tls_engine_create(uint32_t queue_capacity)
         return NULL;
     }
     engine->mutex_ready = 1;
-    rc = pthread_cond_init(&engine->cond, NULL);
-    if (rc != 0) {
-        errno = rc;
-        tls_engine_destroy(engine);
-        return NULL;
+    pthread_condattr_t cond_attr;
+    if (pthread_condattr_init(&cond_attr) == 0) {
+        if (pthread_condattr_setclock(&cond_attr, CLOCK_MONOTONIC) == 0 &&
+            pthread_cond_init(&engine->cond, &cond_attr) == 0) {
+            engine->cond_ready = 1;
+            engine->cond_monotonic = 1;
+        }
+        (void)pthread_condattr_destroy(&cond_attr);
     }
-    engine->cond_ready = 1;
+    if (!engine->cond_ready) {
+        rc = pthread_cond_init(&engine->cond, NULL);
+        if (rc != 0) {
+            errno = rc;
+            tls_engine_destroy(engine);
+            return NULL;
+        }
+        engine->cond_ready = 1;
+    }
     return engine;
 }
 
@@ -1225,6 +1307,13 @@ int tls_engine_start(tls_engine_t *engine, SSL_CTX *ctx, int fd,
     return 0;
 }
 
+void tls_engine_set_stop_checker(tls_engine_t *engine,
+                                 int (*should_stop)(void))
+{
+    if (!engine) return;
+    __atomic_store_n(&engine->should_stop, should_stop, __ATOMIC_RELEASE);
+}
+
 int tls_engine_wait_ready(tls_engine_t *engine)
 {
     if (!engine || !engine->thread_created) {
@@ -1232,8 +1321,31 @@ int tls_engine_wait_ready(tls_engine_t *engine)
         return -1;
     }
     pthread_mutex_lock(&engine->mutex);
-    while (!engine->startup_done)
+    while (!engine->startup_done) {
+        int (*checker)(void) =
+            __atomic_load_n(&engine->should_stop, __ATOMIC_ACQUIRE);
+        if (checker && checker()) {
+            pthread_mutex_unlock(&engine->mutex);
+            tls_engine_stop(engine, 0, 1);
+            errno = ECANCELED;
+            return -1;
+        }
+        if (checker) {
+            struct timespec ts;
+            clockid_t clock_id =
+                engine->cond_monotonic ? CLOCK_MONOTONIC : CLOCK_REALTIME;
+            if (clock_gettime(clock_id, &ts) == 0) {
+                ts.tv_nsec += 50000000L;
+                if (ts.tv_nsec >= 1000000000L) {
+                    ts.tv_sec += 1;
+                    ts.tv_nsec -= 1000000000L;
+                }
+                (void)pthread_cond_timedwait(&engine->cond, &engine->mutex, &ts);
+                continue;
+            }
+        }
         pthread_cond_wait(&engine->cond, &engine->mutex);
+    }
     int ok = engine->startup_ok;
     int error = __atomic_load_n(&engine->startup_error, __ATOMIC_ACQUIRE);
     pthread_mutex_unlock(&engine->mutex);

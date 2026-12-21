@@ -122,6 +122,9 @@ static inline int stop_requested(void) {
 static inline void request_stop(void) {
     __atomic_store_n(&g_stop, 1, __ATOMIC_RELAXED);
 }
+static int tls_should_stop_cb(void) {
+    return stop_requested();
+}
 #define MAX_WORKERS 4
 
 /*
@@ -340,6 +343,8 @@ typedef struct {
     size_t   skip_ssh_banner_bytes;
     int      expect_connect_resp;
     int      expect_head_response;
+    int      head_followed_by_http;
+    int      split_decoy_done;
     int      tunnel_established;
     int      last_http_code;
     char     last_status[128];
@@ -2043,12 +2048,12 @@ static int starts_with_http_request(const char *s) {
 }
 
 static int starts_with_connect_request(const char *s) {
-    while (*s == '\r' || *s == '\n' || *s == ' ') s++;
+    while (*s == '\r' || *s == '\n' || *s == ' ' || *s == '\t') s++;
     return strncasecmp(s, "CONNECT ", 8) == 0;
 }
 
 static int starts_with_head_request(const char *s) {
-    while (*s == '\r' || *s == '\n' || *s == ' ') s++;
+    while (*s == '\r' || *s == '\n' || *s == ' ' || *s == '\t') s++;
     return strncasecmp(s, "HEAD ", 5) == 0;
 }
 
@@ -3149,8 +3154,8 @@ static int consume_one_http_response(upstream_ctx_t *u,int allow_non_tunnel) {
         while(1){
             size_t a=u->pre_len-u->pre_off;const uint8_t *cur=u->pre_buf+u->pre_off;
             if(a){size_t n=a<5?a:5;if(memcmp(cur,"HTTP/",n)!=0){
-                if(!allow_non_tunnel && u->last_http_code >= 100 && u->last_http_code < 300) return -1;
-                if(!allow_non_tunnel&&u->last_http_code>=300){size_t sn=a<4?a:4;if(memcmp(cur,"SSH-",sn)!=0)return -1;if(a>=4){u->tunnel_established=1;return 0;}}
+                if(!allow_non_tunnel && !u->split_decoy_done && u->last_http_code >= 100 && u->last_http_code < 300) return -1;
+                if(!allow_non_tunnel&&(u->last_http_code>=300||u->split_decoy_done)){size_t sn=a<4?a:4;if(memcmp(cur,"SSH-",sn)!=0)return -1;if(a>=4){u->tunnel_established=1;return 0;}}
                 else{u->tunnel_established=1;return 0;}
             }else if(a>=5)break;}
             ssize_t r=pre_read_more(u);if(r==-2)return -2;if(r==0){if(u->pre_len>u->pre_off&&(allow_non_tunnel||u->last_http_code==0)){u->tunnel_established=1;return 0;}return -1;}if(r<0)return -1;
@@ -3192,6 +3197,9 @@ static int consume_one_http_response(upstream_ctx_t *u,int allow_non_tunnel) {
          */
         if (u->expect_head_response && code >= 200) {
             u->expect_head_response = 0;
+            if (code == 200 && u->allow_http_200_tunnel &&
+                !u->head_followed_by_http)
+                u->tunnel_established = 1;
             return 0;
         }
         if((code>=100&&code<200)||code==204||code==304)return 0;
@@ -3199,7 +3207,7 @@ static int consume_one_http_response(upstream_ctx_t *u,int allow_non_tunnel) {
         /* Legacy payloads may use a non-CONNECT 200 as the tunnel marker.
          * When explicitly enabled, consume framed HTTP bodies first so they
          * never leak into the SSH stream. */
-        int legacy_200_tunnel=(code==200&&u->allow_http_200_tunnel);
+        int legacy_200_tunnel=(code==200&&u->allow_http_200_tunnel&&!u->head_followed_by_http);
         if(chunked){
             u->http_chunk_total=0;
             u->http_in_chunked=1;
@@ -3615,12 +3623,16 @@ static int tcp_connect_addrinfo_list(const struct addrinfo *res, int family,
 
     if (active > 0) {
         for (;;) {
+            if (stop_requested()) { last_error = EINTR; break; }
             long long remaining = deadline_ms - now_ms();
             if (remaining <= 0) { last_error = ETIMEDOUT; break; }
             int timeout_ms = remaining > INT_MAX ? INT_MAX : (int)remaining;
             int rc = poll(pfds, (nfds_t)count, timeout_ms);
             if (rc < 0) {
-                if (errno == EINTR) continue;
+                if (errno == EINTR) {
+                    if (stop_requested()) { last_error = EINTR; break; }
+                    continue;
+                }
                 last_error = errno;
                 break;
             }
@@ -3756,12 +3768,14 @@ static int tcp_connect_host_excluding(const char *host, const char *port,
     }
 
     errno = last_error;
-    char failure_detail[512];
-    snprintf(failure_detail, sizeof(failure_detail),
-             "Upstream TCP connection failed to %s:%s after %lld ms; final error: %s (%d)",
-             host, port, now_ms() - total_started,
-             strerror(last_error), last_error);
-    write_marker(NEED_RESTART_FILE, failure_detail);
+    if (!stop_requested()) {
+        char failure_detail[512];
+        snprintf(failure_detail, sizeof(failure_detail),
+                 "Upstream TCP connection failed to %s:%s after %lld ms; final error: %s (%d)",
+                 host, port, now_ms() - total_started,
+                 strerror(last_error), last_error);
+        write_marker(NEED_RESTART_FILE, failure_detail);
+    }
     return -1;
 }
 
@@ -4122,9 +4136,19 @@ static void reject_nonrelay_clients_on_upstream_hup(int epfd) {
 
         if (c->state == ST_SSH_OPENING) {
             if (c->open_request) {
+                if (libssh2_channel_direct_tcpip_open_is_waiting_send_turn(
+                        c->open_request) &&
+                    libssh2_channel_direct_tcpip_open_cancel_queued(
+                        &c->open_request) == 0) {
+                    if (g_opening_client == c) g_opening_client = NULL;
+                    c->abort_on_open = 1;
+                    send_socks_err_and_close(epfd, c, 0x05);
+                    continue;
+                }
                 /* The library must consume its matching late reply. */
                 c->abort_on_open = 1;
                 detach_client_fd(epfd, c);
+                release_client_admission_slot(c);
             } else {
                 dequeue_open_client(c);
                 c->abort_on_open = 1;
@@ -4345,7 +4369,6 @@ static int submit_c2s_worker_read(io_worker_pool_t *pool,
  * ring capacity before returning on EAGAIN.
  */
 static int flush_s2c_to_client(int epfd, client_conn_t *c) {
-    (void)epfd;
     if (!c || c->fd < 0 || c->ctrl_len > 0U || c->s2c.used == 0U)
         return 0;
 
@@ -4368,6 +4391,10 @@ static int flush_s2c_to_client(int epfd, client_conn_t *c) {
         c->last_activity_ms = now_ms();
     if (c->s2c.used == 0U && c->ssh_eof)
         (void)shutdown(c->fd, SHUT_WR);
+    if (c->s2c.used > 0U && epfd >= 0 && !c->hup_pending && !c->client_dead &&
+        !(c->epoll_events & EPOLLOUT)) {
+        update_client_epoll(epfd, c, c->epoll_events | EPOLLOUT);
+    }
     return 0;
 }
 
@@ -4537,6 +4564,10 @@ static void handle_client_io(int epfd, client_conn_t *c, uint32_t events,
         if (command == 0x03) {
             if (c->req_len != need) {
                 send_socks_err_and_close(epfd, c, 0x01);
+                return;
+            }
+            if (c->ctrl_len > 0) {
+                update_client_epoll(epfd, c, c->epoll_events | EPOLLOUT);
                 return;
             }
             if (udpgw_bridge_start_association(c->fd, client_slot_limit) < 0) {
@@ -6727,6 +6758,7 @@ static int core_worker_run(int argc, char **argv) {
                 goto fail_cleanup;
             }
             tls_engine_diag_enable(engine, g_log_perf);
+            tls_engine_set_stop_checker(engine, tls_should_stop_cb);
             int tls_socket_fd = upstream_fd;
             if (tls_engine_start(engine, ssl_ctx, tls_socket_fd, sni,
                                  cfg.verify_tls, tls_attempt_timeout_ms) != 0) {
@@ -6751,6 +6783,7 @@ static int core_worker_run(int argc, char **argv) {
             tls_engine_destroy(engine);
             uctx.tls = NULL;
             upstream_watch_fd = -1;
+            if (stop_requested()) goto fail_cleanup;
             if (!retryable ||
                 tls_attempt + 1 >= TLS_CONNECT_MAX_ADDR_ATTEMPTS ||
                 now_ms() >= tls_connect_deadline_ms) {
@@ -6791,6 +6824,7 @@ static int core_worker_run(int argc, char **argv) {
                 dial_host, dial_port, excluded_tls_addresses, excluded_tls_count,
                 tls_connect_deadline_ms, upstream_address, sizeof(upstream_address));
             if (upstream_fd < 0) {
+                if (stop_requested()) goto fail_cleanup;
                 log_red("[TLS] no alternate upstream address available after TLS failure");
                 write_marker(NEED_RESTART_FILE, "TLS handshake failed; no alternate address");
                 goto fail_cleanup;
@@ -6843,19 +6877,35 @@ static int core_worker_run(int argc, char **argv) {
     }
 
     uctx.expect_head_response = starts_with_head_request(translated);
+    int wait_http_response = payload_starts_http_request;
+    int pending_second_http_response = 0;
+    char *second_http_part = NULL;
 
     char *split_ds = strstr(translated, "[delay_split]");
     char *split_s = strstr(translated, "[split]");
     if (split_ds) {
         log_blue("Sending HTTP Payload (delay_split)...");
-        const char *p2 = split_ds + strlen("[delay_split]");
+        char *p2 = split_ds + strlen("[delay_split]");
         if (split_ds > translated) {
             uctx.expect_connect_resp = starts_with_connect_request(translated);
+            if (starts_with_http_request(p2)) {
+                if (starts_with_http_request(translated)) {
+                    uctx.head_followed_by_http = 1;
+                    pending_second_http_response = 1;
+                    second_http_part = p2;
+                } else {
+                    wait_http_response = 1;
+                    uctx.expect_connect_resp = starts_with_connect_request(p2);
+                    uctx.expect_head_response = starts_with_head_request(p2);
+                }
+            }
             if (raw_write_all_nb(&uctx, translated, (size_t)(split_ds - translated), 10000) < 0) {
                 log_red("Failed to send payload part 1"); write_marker(NEED_RESTART_FILE, "payload write"); free(translated); goto fail_cleanup;
             }
         } else {
             uctx.expect_connect_resp = starts_with_connect_request(p2);
+            uctx.expect_head_response = starts_with_head_request(p2);
+            if (starts_with_http_request(p2)) wait_http_response = 1;
         }
         delay_wait_and_drain(&uctx, cfg.delay_ms);
         if (*p2 && raw_write_all_nb(&uctx, p2, strlen(p2), 10000) < 0) {
@@ -6864,8 +6914,10 @@ static int core_worker_run(int argc, char **argv) {
     } else if (split_s) {
         log_blue("Sending HTTP Payload (split)...");
         const char *p2 = split_s + strlen("[split]");
+        int p2_is_http = (*p2 != '\0') && starts_with_http_request(p2);
         if (split_s > translated) {
             uctx.expect_connect_resp = starts_with_connect_request(translated);
+            uctx.head_followed_by_http = p2_is_http;
             if (raw_write_all_nb(&uctx, translated, (size_t)(split_s - translated), 10000) < 0) {
                 log_red("Failed to send payload part 1"); write_marker(NEED_RESTART_FILE, "payload write"); free(translated); goto fail_cleanup;
             }
@@ -6887,10 +6939,16 @@ static int core_worker_run(int argc, char **argv) {
             }
         }
         if (*p2) {
-            if (split_s == translated || starts_with_http_request(p2)) {
+            if (split_s == translated || p2_is_http) {
                 uctx.tunnel_established = 0;
                 uctx.last_http_code = 0;
+                uctx.head_followed_by_http = 0;
+                uctx.split_decoy_done = 0;
                 uctx.expect_connect_resp = starts_with_connect_request(p2);
+                uctx.expect_head_response = starts_with_head_request(p2);
+                if (p2_is_http) wait_http_response = 1;
+            } else if (split_s > translated && !uctx.tunnel_established) {
+                uctx.split_decoy_done = 1;
             }
             if (raw_write_all_nb(&uctx, p2, strlen(p2), 10000) < 0) {
                 log_red("Failed to send payload part 2"); write_marker(NEED_RESTART_FILE, "payload write"); free(translated); goto fail_cleanup;
@@ -6903,7 +6961,6 @@ static int core_worker_run(int argc, char **argv) {
             log_red("Failed to send payload"); write_marker(NEED_RESTART_FILE, "payload write"); free(translated); goto fail_cleanup;
         }
     }
-    free(translated);
 
     /*
      * HTTP payload transports (notably WebSocket Upgrade) must complete the
@@ -6912,7 +6969,7 @@ static int core_worker_run(int argc, char **argv) {
      * 101 response only from ssh_recv_cb() is therefore too late for servers
      * which wait for the Upgrade response before accepting SSH stream bytes.
      */
-    if (payload_starts_http_request && !uctx.tunnel_established) {
+    if (wait_http_response && !uctx.tunnel_established) {
         long long response_deadline = now_ms() + HANDSHAKE_TIMEOUT_MS;
         while (!uctx.tunnel_established) {
             int response_rc = consume_one_http_response(&uctx, 0);
@@ -6933,7 +6990,19 @@ static int core_worker_run(int argc, char **argv) {
                     write_marker(NEED_RESTART_FILE,
                                  "HTTP response wait failed before SSH handshake");
                 }
+                free(translated);
                 goto fail_cleanup;
+            }
+            if (response_rc == 0 && !uctx.tunnel_established &&
+                pending_second_http_response > 0 && second_http_part) {
+                pending_second_http_response = 0;
+                uctx.last_http_code = 0;
+                uctx.head_followed_by_http = 0;
+                uctx.expect_connect_resp =
+                    starts_with_connect_request(second_http_part);
+                uctx.expect_head_response =
+                    starts_with_head_request(second_http_part);
+                continue;
             }
             if (response_rc < 0 || upstream_http_response_rejected(&uctx)) {
                 if (upstream_http_response_rejected(&uctx)) {
@@ -6945,6 +7014,7 @@ static int core_worker_run(int argc, char **argv) {
                     write_marker(NEED_RESTART_FILE,
                                  "HTTP payload response parse failed");
                 }
+                free(translated);
                 goto fail_cleanup;
             }
             if (!uctx.tunnel_established &&
@@ -6953,10 +7023,12 @@ static int core_worker_run(int argc, char **argv) {
                         HANDSHAKE_TIMEOUT_MS);
                 write_marker(NEED_RESTART_FILE,
                              "HTTP response timeout before SSH handshake");
+                free(translated);
                 goto fail_cleanup;
             }
         }
     }
+    free(translated);
 
     session = libssh2_session_init_ex(NULL, NULL, NULL, &uctx);
     if (!session) {
@@ -7766,7 +7838,13 @@ static int core_worker_run(int argc, char **argv) {
         perf_log_interval(now_ms(), session, &uctx);
     }
 
-    udpgw_bridge_stop();
+    /* Close the SOCKS listener and local clients before stopping UDPGW so any
+     * in-flight gateway SOCKS dial fails or receives EOF immediately. */
+    if (listen_fd >= 0) {
+        if (epfd >= 0) (void)epoll_ctl(epfd, EPOLL_CTL_DEL, listen_fd, NULL);
+        close(listen_fd);
+        listen_fd = -1;
+    }
 
     if (!g_skip_libssh2_cleanup && shutdown_io_pending(&uctx)) {
         g_skip_libssh2_cleanup = 1;
@@ -7786,6 +7864,7 @@ static int core_worker_run(int argc, char **argv) {
     /* No worker pool is submitted to yet; any nonzero ref here is a hard
      * shutdown invariant violation and must not be freed unsafely. */
     reap_retired_clients(epfd);
+    udpgw_bridge_stop();
     clear_pending_operation();
     g_opening_client = NULL;
     g_io_pool = NULL;
@@ -7803,7 +7882,6 @@ static int core_worker_run(int argc, char **argv) {
         io_pool = NULL;
     }
     if (epfd >= 0) close(epfd);
-    if (listen_fd >= 0) close(listen_fd);
     long long shutdown_deadline_ms = 0;
     int tls_engine_joined = (uctx.tls == NULL);
 
@@ -7879,6 +7957,11 @@ static int core_worker_run(int argc, char **argv) {
     return exit_code;
 
 fail_cleanup:
+    if (listen_fd >= 0) {
+        if (epfd >= 0) (void)epoll_ctl(epfd, EPOLL_CTL_DEL, listen_fd, NULL);
+        close(listen_fd);
+        listen_fd = -1;
+    }
     udpgw_bridge_stop();
     if (raw_payload) free(raw_payload);
     if (io_pool) {
@@ -7897,7 +7980,6 @@ fail_cleanup:
     g_io_pool = NULL;
     g_io_tracker = NULL;
     if (epfd >= 0) close(epfd);
-    if (listen_fd >= 0) close(listen_fd);
     if (session) {
         g_skip_libssh2_cleanup = 1;
     }

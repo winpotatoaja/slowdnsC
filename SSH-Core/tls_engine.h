@@ -24,6 +24,8 @@ tls_engine_t *tls_engine_create(uint32_t queue_capacity);
 int tls_engine_start(tls_engine_t *engine, SSL_CTX *ctx, int fd,
                      const char *server_name, int verify_peer,
                      int handshake_timeout_ms);
+void tls_engine_set_stop_checker(tls_engine_t *engine,
+                                 int (*should_stop)(void));
 
 /* Waits for the bounded TLS handshake to complete. */
 int tls_engine_wait_ready(tls_engine_t *engine);
