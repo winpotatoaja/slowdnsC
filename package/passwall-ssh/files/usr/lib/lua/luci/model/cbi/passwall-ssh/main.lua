@@ -377,6 +377,39 @@ header_ui.cfgvalue = function()
         font-size: 12px;
     }
 
+    #cbi-passwall-ssh-main-selected_profile .cbi-value-field {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+    }
+    #cbi-passwall-ssh-main-selected_profile .cbi-value-field select {
+        flex: 1 1 auto;
+        min-width: 0;
+        max-width: 100%;
+    }
+    .pw-profile-edit-button {
+        display: none;
+        flex: 0 0 auto;
+        align-items: center;
+        justify-content: center;
+        min-height: 30px;
+        padding: 0 14px !important;
+        border: 1px solid #1689d7 !important;
+        border-radius: 4px !important;
+        background: #1689d7 !important;
+        color: #fff !important;
+        font-size: 12px;
+        font-weight: 600;
+        line-height: 1.3;
+        white-space: nowrap;
+        cursor: pointer;
+    }
+    .pw-profile-edit-button:hover {
+        border-color: #0875bd !important;
+        background: #0875bd !important;
+    }
+
     #cbi-passwall-ssh-profile .pw-profile-add-top {
         display: block !important;
         width: auto !important;
@@ -621,6 +654,7 @@ header_ui.cfgvalue = function()
         const GET_UPDATE_STATUS_URL = ']=] .. luci.dispatcher.build_url("admin", "services", "passwall-ssh", "get_update_status") .. [=[';
         const DO_APP_UPDATE_URL = ']=] .. luci.dispatcher.build_url("admin", "services", "passwall-ssh", "do_app_update") .. [=[';
         const PROFILE_TYPES = ]=] .. profile_types_json .. [=[;
+        const EDIT_PROFILE_URL = ']=] .. luci.dispatcher.build_url("admin", "services", "passwall-ssh", "edit") .. [=[';
 		const INITIAL_MODE = ']=] .. active_mode .. [=[';
 
      (function applyInitialModeClass() {
@@ -767,6 +801,41 @@ header_ui.cfgvalue = function()
             return 'ssh';
         }
 
+        function syncProfileEditButton() {
+            var profileSel = document.querySelector('#cbi-passwall-ssh-main-selected_profile select');
+            if (!profileSel || !profileSel.parentNode) return;
+
+            var field = profileSel.parentNode;
+            var editButton = field.querySelector('.pw-profile-edit-button');
+
+            if (!editButton) {
+                editButton = document.createElement('button');
+                editButton.type = 'button';
+                editButton.className = 'cbi-button pw-profile-edit-button';
+                editButton.textContent = 'Edit';
+                editButton.setAttribute('aria-label', 'Edit selected profile');
+                editButton.addEventListener('click', function() {
+                    var selectedId = profileSel.value;
+                    if (!selectedId || !Object.prototype.hasOwnProperty.call(PROFILE_TYPES, selectedId)) return;
+                    window.location.href = EDIT_PROFILE_URL + '/' + encodeURIComponent(selectedId);
+                });
+                field.appendChild(editButton);
+            }
+
+            if (field.dataset.pwProfileEditLayout !== '1') {
+                field.dataset.pwProfileEditLayout = '1';
+                field.style.display = 'flex';
+                field.style.alignItems = 'center';
+                field.style.gap = '8px';
+                profileSel.style.flex = '1 1 auto';
+                profileSel.style.minWidth = '0';
+            }
+
+            var hasSelection = profileSel.value !== '' &&
+                Object.prototype.hasOwnProperty.call(PROFILE_TYPES, profileSel.value);
+            editButton.style.display = hasSelection ? 'inline-flex' : 'none';
+        }
+
         window.filterProfilesByTunnel = function(mode) {
             if (mode !== 'slowdns' && mode !== 'udpcustom') mode = 'ssh';
 
@@ -822,6 +891,7 @@ header_ui.cfgvalue = function()
          root.classList.toggle('pw-mode-not-udpcustom', mode !== 'udpcustom');
 
          updateTunnelModeBadge();
+         syncProfileEditButton();
 
          var tabDns = document.getElementById('tab_dns');
          if (tabDns) {
