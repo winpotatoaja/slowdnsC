@@ -1,9 +1,44 @@
 local dsp = require "luci.dispatcher"
 local http = require "luci.http"
+local sys = require "luci.sys"
 
 local config_name = arg[1] or ""
 
 local uci = require("luci.model.uci").cursor()
+local original_profile = uci:get_all("passwall-ssh", config_name) or {}
+
+local function values_equal(a, b)
+    if type(a) ~= type(b) then return false end
+    if type(a) ~= "table" then return a == b end
+
+    for key, value in pairs(a) do
+        if not values_equal(value, b[key]) then return false end
+    end
+    for key, value in pairs(b) do
+        if not values_equal(value, a[key]) then return false end
+    end
+    return true
+end
+
+local function profile_was_changed(cursor)
+    local current_profile = cursor:get_all("passwall-ssh", config_name) or {}
+
+    for key, value in pairs(original_profile) do
+        if key ~= ".name" and key ~= ".type" and
+           not values_equal(value, current_profile[key]) then
+            return true
+        end
+    end
+
+    for key, value in pairs(current_profile) do
+        if key ~= ".name" and key ~= ".type" and original_profile[key] == nil then
+            return true
+        end
+    end
+
+    return false
+end
+
 local raw_alias = uci:get("passwall-ssh", config_name, "alias")
 local current_alias = (raw_alias and raw_alias ~= "") and raw_alias or "New Profile"
 local current_type = uci:get("passwall-ssh", config_name, "type")
@@ -895,12 +930,41 @@ function m.on_before_save(self)
 end
 
 function m.on_after_commit(self)
+    local profile_changed = profile_was_changed(self.uci)
     local active_prof = self.uci:get("passwall-ssh", "main", "selected_profile")
-    if active_prof == config_name then
+    local is_selected_profile = (active_prof == config_name)
+
+    if is_selected_profile then
         local t = self.uci:get("passwall-ssh", config_name, "type") or "ssh"
         self.uci:set("passwall-ssh", "main", "transport_mode", t)
     end
+
     self.uci:commit("passwall-ssh")
+
+    -- Apply edits immediately only when this is the selected profile and
+    -- Passwall-SSH is enabled and currently starting/running/connected.
+    if profile_changed and is_selected_profile and
+       self.uci:get("passwall-ssh", "main", "enabled") == "1" then
+        local state_file = io.open("/tmp/etc/passwall-ssh.state", "r")
+        local service_state = ""
+        if state_file then
+            service_state = (state_file:read("*all") or ""):upper():gsub("%s+", "")
+            state_file:close()
+        end
+
+        local service_is_active = (
+            service_state == "STARTING" or
+            service_state == "RUNNING" or
+            service_state == "CONNECTED"
+        )
+
+        if service_is_active then
+            sys.call("mkdir -p /tmp/etc")
+            sys.call("echo STARTING > /tmp/etc/passwall-ssh.state")
+            sys.call("/etc/init.d/passwall-ssh restart >/dev/null 2>&1 &")
+        end
+    end
+
     http.redirect(dsp.build_url("admin", "services", "passwall-ssh") .. "#tab=config")
 end
 
