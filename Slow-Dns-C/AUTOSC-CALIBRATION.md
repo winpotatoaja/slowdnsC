@@ -128,4 +128,3 @@ Still pending:
 
 The code is a testable calibration core, not a production AUTO selector and not evidence that any public resolver supports these experimental QTYPEs.
 
-<!-- temporary CI trigger: remove after Actions run is queued -->
