@@ -1,0 +1,199 @@
+#define _POSIX_C_SOURCE 200809L
+#include "autosc_calibration.h"
+
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static void record_successes(autosc_candidate_stats *stats,
+                             const uint64_t *latencies, size_t count,
+                             uint64_t decoded_bytes, uint64_t duration_ms,
+                             uint32_t retransmissions, uint64_t now) {
+    size_t i;
+    for (i = 0; i < count; ++i) {
+        assert(autosc_candidate_record(stats, AUTOSC_PROBE_SUCCESS,
+            latencies[i], 400u, decoded_bytes / count, duration_ms / count,
+            retransmissions / (uint32_t)count, 10u, now + i) == 0);
+    }
+}
+
+static void test_probe_plan(void) {
+    const uint16_t qtypes[] = {1, 28, 37, 44, 52, 61, 64, 65};
+    const uint16_t edns[] = {512, 1232};
+    const uint16_t qname[] = {64, 128, 192, 255};
+    autosc_probe_plan plan;
+    autosc_probe_spec spec;
+    size_t seen = 0;
+    assert(autosc_probe_plan_init(&plan, qtypes, 8, edns, 2, qname, 4, 64) == 0);
+    while (autosc_probe_plan_next(&plan, &spec) == 1) {
+        assert(autosc_calibration_qtype_supported(spec.qtype));
+        assert(spec.edns_udp_size == 512 || spec.edns_udp_size == 1232);
+        assert(spec.qname_wire_len == 64 || spec.qname_wire_len == 128 ||
+               spec.qname_wire_len == 192 || spec.qname_wire_len == 255);
+        seen++;
+    }
+    assert(seen == 64);
+    assert(autosc_probe_plan_next(&plan, &spec) == 0);
+    assert(autosc_probe_plan_init(&plan, qtypes, 8, edns, 2, qname, 4, 63) != 0);
+    {
+        const uint16_t invalid_qname[] = {64, 256};
+        assert(autosc_probe_plan_init(&plan, qtypes, 1, edns, 1,
+                                      invalid_qname, 2, 8) != 0);
+    }
+}
+
+static void test_scoring_and_allowlist(autosc_ranked_candidate ranked[4],
+                                       size_t *ranked_count) {
+    autosc_candidate_stats candidates[4];
+    autosc_score_policy policy;
+    const uint16_t allowed[] = {1, 28, 37, 44};
+    const uint64_t fast_latency[] = {40, 60, 70, 80};
+    const uint64_t slow_latency[] = {1, 1, 2, 2, 3};
+    const uint64_t flaky_latency[] = {30, 40, 50};
+    size_t count = 0;
+
+    assert(autosc_candidate_init(&candidates[0], 1, 1232, 190) == 0);
+    record_successes(&candidates[0], fast_latency, 4, 4000, 100, 1, 1000);
+    assert(autosc_candidate_record(&candidates[0], AUTOSC_PROBE_TIMEOUT,
+                                   0, 0, 0, 0, 0, 0, 1005) == 0);
+
+    assert(autosc_candidate_init(&candidates[1], 37, 512, 128) == 0);
+    record_successes(&candidates[1], slow_latency, 5, 500, 5000, 0, 2000);
+
+    assert(autosc_candidate_init(&candidates[2], 28, 1232, 250) == 0);
+    record_successes(&candidates[2], flaky_latency, 3, 3000, 100, 1, 3000);
+    assert(autosc_candidate_record(&candidates[2], AUTOSC_PROBE_TRUNCATED,
+                                   0, 0, 0, 0, 0, 0, 3004) == 0);
+    assert(autosc_candidate_record(&candidates[2], AUTOSC_PROBE_TIMEOUT,
+                                   0, 0, 0, 0, 0, 0, 3005) == 0);
+
+    /* A very fast but underperforming QTYPE is not in the allowlist. */
+    assert(autosc_candidate_init(&candidates[3], 65, 1232, 160) == 0);
+    record_successes(&candidates[3], slow_latency, 5, 5000, 5000, 0, 4000);
+
+    autosc_score_policy_default(&policy);
+    assert(autosc_calibration_rank(candidates, 4, allowed, 4, &policy,
+                                   ranked, 4, &count) == 0);
+    assert(count == 2);
+    assert(ranked[0].qtype == 1);
+    assert(ranked[0].goodput_bytes_per_sec > ranked[1].goodput_bytes_per_sec);
+    assert(ranked[0].p50_latency_ms == 60);
+    assert(ranked[0].p95_latency_ms == 80);
+    assert(ranked[0].score_basis_points > ranked[1].score_basis_points);
+
+    /* A candidate outside the explicitly advertised list never enters rank. */
+    assert(autosc_calibration_rank(candidates, 4, allowed, 1, &policy,
+                                   ranked, 4, &count) == 0);
+    assert(count == 1 && ranked[0].qtype == 1);
+    *ranked_count = 2;
+}
+
+static void test_selector(const autosc_ranked_candidate *ranked,
+                          size_t ranked_count) {
+    autosc_selector selector;
+    uint16_t next = 0;
+
+    assert(autosc_selector_init(&selector, ranked, ranked_count,
+                                0x12345678u) == 0);
+    assert(autosc_selector_next_probe(&selector, &next) == 1 && next == 1);
+    assert(autosc_selector_lock_on_matching_push(&selector, next,
+             0x12345678u, 0) != 0);
+    assert(autosc_selector_lock_on_matching_push(&selector, next,
+             0x87654321u, 1) != 0);
+    assert(autosc_selector_lock_on_matching_push(&selector, next,
+             0x12345678u, 1) == 0);
+    assert(autosc_selector_active_qtype(&selector) == 1);
+    assert(autosc_selector_next_probe(&selector, &next) == 0);
+    assert(autosc_selector_lock_on_matching_push(&selector, 37,
+             0x12345678u, 1) != 0);
+    assert(autosc_selector_session_failed(&selector) == 0);
+    assert(autosc_selector_active_qtype(&selector) == 0);
+    assert(selector.generation == 2);
+    assert(autosc_selector_next_probe(&selector, &next) == 1 && next == 37);
+    assert(autosc_selector_lock_on_matching_push(&selector, next,
+             0x12345678u, 1) == 0);
+    assert(autosc_selector_session_failed(&selector) == 0);
+    assert(autosc_selector_next_probe(&selector, &next) == 0);
+    assert(autosc_selector_session_failed(&selector) != 0);
+}
+
+static void test_profile_cache(const autosc_ranked_candidate *ranked,
+                               size_t ranked_count) {
+    autosc_profile_key key = {
+        "profile-1", "1.1.1.1:53", "t.example.com", "autosc"
+    };
+    autosc_profile_key wrong_key = {
+        "profile-2", "1.1.1.1:53", "t.example.com", "autosc"
+    };
+    autosc_ranked_candidate loaded[8];
+    size_t loaded_count = 0;
+    uint64_t expires = 0;
+    char directory[] = "/tmp/autosc-cache-test-XXXXXX";
+    char path[256];
+    struct stat st;
+    FILE *file;
+    int fd;
+
+    assert(mkdtemp(directory) != NULL);
+    assert(snprintf(path, sizeof(path), "%s/profile.cache", directory) > 0);
+    assert(autosc_profile_cache_save(path, &key, ranked, ranked_count,
+                                     1000, 60) == 0);
+    assert(stat(path, &st) == 0);
+    assert((st.st_mode & 0777) == 0600);
+
+    assert(autosc_profile_cache_load(path, &key, 1059, loaded, 8,
+                                     &loaded_count, &expires) == 0);
+    assert(loaded_count == ranked_count && expires == 1060);
+    assert(loaded[0].qtype == ranked[0].qtype);
+    assert(loaded[0].score_basis_points == ranked[0].score_basis_points);
+
+    assert(autosc_profile_cache_load(path, &wrong_key, 1059, loaded, 8,
+                                     &loaded_count, &expires) == 1);
+    assert(loaded_count == 0);
+    assert(autosc_profile_cache_load(path, &key, 1060, loaded, 8,
+                                     &loaded_count, &expires) == 1);
+
+    /* Restore a live file, then ensure checksum corruption is rejected. */
+    assert(autosc_profile_cache_save(path, &key, ranked, ranked_count,
+                                     2000, 60) == 0);
+    file = fopen(path, "r+b");
+    assert(file != NULL);
+    assert(fseek(file, 12, SEEK_SET) == 0);
+    {
+        int ch = fgetc(file);
+        assert(ch != EOF);
+        assert(fseek(file, 12, SEEK_SET) == 0);
+        assert(fputc(ch == 'P' ? 'Q' : 'P', file) != EOF);
+    }
+    assert(fclose(file) == 0);
+    assert(autosc_profile_cache_load(path, &key, 2020, loaded, 8,
+                                     &loaded_count, &expires) != 0);
+
+    fd = open(path, O_RDONLY);
+    assert(fd >= 0);
+    close(fd);
+    unlink(path);
+    rmdir(directory);
+}
+
+int main(void) {
+    autosc_ranked_candidate ranked[4];
+    size_t ranked_count = 0;
+
+    assert(autosc_candidate_init(&(autosc_candidate_stats){0}, 2, 1232, 120) != 0);
+    assert(autosc_candidate_init(&(autosc_candidate_stats){0}, 1, 511, 120) != 0);
+    assert(autosc_candidate_init(&(autosc_candidate_stats){0}, 1, 1232, 256) != 0);
+
+    test_probe_plan();
+    test_scoring_and_allowlist(ranked, &ranked_count);
+    test_selector(ranked, ranked_count);
+    test_profile_cache(ranked, ranked_count);
+
+    puts("AutoSC bounded probe planning, scoring, session lock and profile cache tests: PASS");
+    return 0;
+}

@@ -229,13 +229,23 @@ Local validation for the new adapter:
 
 **Gate still pending:** the loopback fixture is now an independent, project-defined reference server and no longer shares the production response-RDATA encoder. It validates the documented candidate wire format end to end over UDP, but it is not the actual AutoSC server and cannot establish compatibility with an external AutoSC implementation. Interoperability against an authorized AutoSC server (or independently published server vectors), plus resolver-specific filtering/truncation/size measurements, remain necessary before production integration.
 
-### Phase 4 — Adaptive calibration and session selection
+### Phase 4 — Adaptive calibration and session selection — experimental core implemented
 
-- Add resolver/EDNS/QNAME probes and bounded candidate scoring.
-- Add persistent per-profile capability cache with expiry.
-- Add limited/bonded sessions only after single-session carrier correctness and accounting are stable.
+A host-only calibration engine has been added as an isolated module:
 
-**Gate:** repeatable tests show improved reliability or goodput without increasing corruption, memory growth, or uncontrolled query volume.
+- `include/autosc_calibration.h` and `src/autosc_calibration.c` define bounded probe planning across an explicit QTYPE allowlist, EDNS payload sizes and full QNAME wire-length budgets. The plan is capped at 64 probe points; QTYPEs are restricted to the eight experimental AutoSC types.
+- Candidate samples record attempts, successes, timeouts, truncations, malformed replies, response size, decoded bytes, transfer duration, latency samples and retransmissions. Per-candidate samples are capped at 64.
+- The scorer reports p50/p95 latency and measured goodput. It applies minimum sample/reliability gates and rejects QNAME values above 255, response sizes above the advertised EDNS size, excessive truncation or malformed responses, and candidates that decode no usable payload.
+- Candidate scoring is weighted: reliability 35%, measured goodput 40%, p95 latency 15%, retransmission efficiency 5% and response integrity 5%. Throughput is normalized against the fastest eligible candidate in the same calibration batch; latency alone cannot select a carrier.
+- The bounded selector consumes ranked/allowed candidates, validates a caller-confirmed matching KCP PUSH and exact conversation ID before locking, and does not rotate while locked. It advances to the next ranked candidate only after an explicit session-failed transition. It does not create multiple sessions.
+- The profile cache stores ranked measurements under an exact profile ID + resolver + domain + protocol key. It has a versioned/checksummed format, an explicit expiry, a 16 KiB file-size bound, atomic temporary-file rename and mode 0600. Expired, mismatched or missing profiles are cache misses.
+- `tests/test_autosc_calibration.c` covers probe-plan bounds, allowlist enforcement, throughput-vs-latency scoring, reliability/truncation gates, p50/p95, KCP-conversation lock checks, no timer-based rotation, session-failure re-probing, cache key isolation, expiry, permissions and checksum corruption.
+
+The module and test target are included only in the host `make test` suite. They are explicitly excluded from `build/slowdns` and the OpenWrt package. No production configuration, LuCI control, legacy AUTO behavior or service startup path is changed.
+
+**Phase 4 status:** the bounded calibration/scoring/cache core is implemented. Actual live DNS resolver probes, resolver-specific calibration on an authorized AutoSC endpoint, persistence-path policy on OpenWrt, and end-to-end goodput/retransmission measurements remain pending. Limited/bonded sessions remain deferred until single-session AutoSC correctness and accounting are independently validated.
+
+**Acceptance gate still pending:** repeatable tests must show improved reliability or goodput without increasing corruption, memory growth, or uncontrolled query volume.
 
 ### Phase 5 — Expose tested choices
 

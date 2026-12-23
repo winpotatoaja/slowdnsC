@@ -25,6 +25,11 @@ test -s 'Slow-Dns-C/tests/test_autosc_udp_interop.c'
 test -s 'Slow-Dns-C/tests/test_autosc_go_udp_client.c'
 test -s 'Slow-Dns-C/tests/autosc_reference_server.go'
 test -s 'Slow-Dns-C/tests/run_autosc_go_udp_interop.sh'
+test -s 'Slow-Dns-C/include/autosc_calibration.h'
+test -s 'Slow-Dns-C/src/autosc_calibration.c'
+test -s 'Slow-Dns-C/tests/test_autosc_calibration.c'
+grep -Fq 'build/test_autosc_calibration' 'Slow-Dns-C/Makefile'
+grep -Fq 'autosc_calibration' 'Slow-Dns-C/Makefile'
 grep -Fq 'build/test_autosc_go_udp_client' 'Slow-Dns-C/Makefile'
 grep -Fq 'build/autosc_reference_server' 'Slow-Dns-C/Makefile'
 grep -Fq 'run_autosc_go_udp_interop.sh' 'Slow-Dns-C/Makefile'
@@ -38,6 +43,9 @@ grep -Fq 'build/test_autosc_udp_interop' 'Slow-Dns-C/Makefile'
 ! sed -n '/^build\/slowdns:/,/^$/p' 'Slow-Dns-C/Makefile' | grep -Fq 'autosc_reference_server'
 ! grep -Fq 'autosc_reference_server.go' "$OPENWRT_PACKAGE"
 ! grep -Fq 'test_autosc_go_udp_client.c' "$OPENWRT_PACKAGE"
+! grep -Fq 'autosc_calibration.c' "$OPENWRT_PACKAGE"
+! grep -Fq 'autosc_calibration.h' "$OPENWRT_PACKAGE"
+! sed -n '/^build\/slowdns:/,/^$/p' 'Slow-Dns-C/Makefile' | grep -Fq 'autosc_calibration.c'
 grep -Fq 'src/carrier_registry.c' "$OPENWRT_PACKAGE"
 grep -Fq 'carrier_registry.h' 'Slow-Dns-C/Makefile'
 grep -Fq 'hc_next_auto_qtype' 'Slow-Dns-C/src/httpcustom.c'

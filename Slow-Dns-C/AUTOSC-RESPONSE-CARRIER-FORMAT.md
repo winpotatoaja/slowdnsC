@@ -99,9 +99,10 @@ The C loopback fixture and the cross-language Go reference server are clean-room
 2. Interoperability against the actual AutoSC target server (or independently captured authoritative server fixtures). The new local reference server validates the candidate layout but is not the vendor's server.
 3. Resolver handling, filtering, record rewriting, response-size limits and truncation for each RR.
 4. KCP/Noise end-to-end interoperability with a server the user owns or is authorized to test.
+5. Live resolver/EDNS/QNAME calibration and measured goodput/retransmission comparison using the Phase 4 host-only scoring engine.
 
 The proprietary application-lock/host-authentication mechanism is outside this carrier-format task and is not bypassed.
 
 ## Status
 
-The uplink QNAME frame, complete DNS message adapter, response-RDATA codecs, an independent C UDP reference-server fixture, and a cross-language C-client/Go-server UDP fixture are implemented as an isolated experiment. **Phase 3 remains partial** pending validation against the actual/authorized target server and resolver-specific filtering, rewriting, truncation and response-size behavior. No new RR is enabled in the production legacy DNSTT path.
+The uplink QNAME frame, complete DNS message adapter, response-RDATA codecs, an independent C UDP reference-server fixture, and a cross-language C-client/Go-server UDP fixture are implemented as an isolated experiment. A host-only bounded calibration planner, scorer, session-lock state machine and expiring profile cache are also present; live resolver calibration and production integration remain unverified. **Phase 3 remains partial** pending validation against the actual/authorized target server and resolver-specific filtering, rewriting, truncation and response-size behavior. No new RR is enabled in the production legacy DNSTT path.
