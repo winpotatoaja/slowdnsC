@@ -343,6 +343,6 @@ int main(void) {
     test_all_qtypes_build_same_uplink_codec();
     test_complete_dns_response_round_trips();
     test_rejects_invalid_dns_envelopes();
-    puts("AutoSC DNS adapter tests: PASS");
+    puts("AutoSC DNS adapter Phase 3 tests: PASS");
     return 0;
 }
