@@ -9,12 +9,12 @@ include $(INCLUDE_DIR)/package.mk
 define Package/slowdns
   SECTION:=net
   CATEGORY:=Network
-  TITLE:=SlowDNS C client (HTTP Custom AUTO/QTYPE)
+  TITLE:=SlowDNS C client (DNSTT AUTO/QTYPE)
   DEPENDS:=+libopenssl
 endef
 
 define Package/slowdns/description
-  Experimental C implementation of the SlowDNS client using HTTP Custom AUTO/QTYPE,
+  Experimental C implementation of the SlowDNS client using DNSTT AUTO/QTYPE,
   KCP, Noise NK and smux v2. It is selected explicitly by Passwall-SSH UCI.
 endef
 
@@ -31,6 +31,7 @@ define Build/Compile
 		-I$(PKG_BUILD_DIR)/include -I$(PKG_BUILD_DIR)/vendor/kcp \
 		$(PKG_BUILD_DIR)/src/main.c \
 		$(PKG_BUILD_DIR)/src/httpcustom.c \
+		$(PKG_BUILD_DIR)/src/carrier_registry.c \
 		$(PKG_BUILD_DIR)/src/httpcustom_udp.c \
 		$(PKG_BUILD_DIR)/src/kcp_tunnel.c \
 		$(PKG_BUILD_DIR)/src/blake2s.c \
