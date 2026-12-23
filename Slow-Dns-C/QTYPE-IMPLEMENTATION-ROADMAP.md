@@ -12,7 +12,7 @@ The implementation should separate:
 
 This allows both research directions to be adapted without breaking current legacy DNSTT carrier servers.
 
-## Audit of the current repository
+## Stage 1 implementation status\n\n- Added `include/carrier_registry.h` and `src/carrier_registry.c` as the single metadata registry for the six existing RR carriers.\n- Routed QTYPE parsing, names, support checks, AUTO order, MTU encoding selection, and response decoder selection through the registry.\n- Preserved the existing RR numbers, AUTO order, query encoding formats, TXT chunk decoding, NULL opaque RDATA, and MX/SRV prefixes.\n- Added registry consistency and codec-metadata assertions, plus standalone/OpenWrt build integration checks.\n- User-facing CLI, diagnostics, package metadata, tests, and README now use the DNSTT carrier label. Historical internal source identifiers remain unchanged to avoid a broad compatibility-sensitive rename.\n- The registry itself passed a standalone `-Wall -Wextra -Wpedantic -Werror` compile and focused test. The full repository suite and sanitizer workflow are still pending a manual Actions run.\n\n## Audit of the current repository
 
 The audited branch contains an established legacy DNSTT carrier client path:
 
@@ -166,14 +166,14 @@ Update LuCI, web profile types, API normalization, apply script, supervisor, CLI
 
 **Gate:** all existing tests pass with no change in wire bytes for the six legacy carriers.
 
-### Phase 1 — Registry refactor (no new carrier)
+### Phase 1 — Registry refactor (no new carrier) — implementation committed
 
 - Introduce the protocol-scoped carrier registry.
 - Move QTYPE name/code/eligibility metadata to one place.
 - Keep current legacy DNSTT carrier encoder/decoder behavior intact.
 - Add registry consistency tests across supported types and AUTO order.
 
-**Gate:** existing six carrier golden fixtures remain byte-for-byte identical.
+**Gate:** existing six carrier golden fixtures remain byte-for-byte identical. The registry-focused standalone compile/test passed; full C/Go interoperability and sanitizer validation remain pending.
 
 ### Phase 2 — New RR wire-format investigation and server fixtures
 
