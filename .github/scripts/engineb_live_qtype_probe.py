@@ -15,7 +15,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from engineb_carrier_vector_test import decode_response, unpack_dns
+from engineb_carrier_vector_test import decode_response, unpack_dns, read_name
 
 QTYPE_LIST = [
     ("A", 1), ("AAAA", 28), ("CERT", 37), ("CNAME", 5),
@@ -211,22 +211,55 @@ def probe_one(resolver: str, port: int, zone_labels: list[str],
             parsed = unpack_dns(response)
             flags, qd, ns, questions, answers, _ = parsed
             item["dns_id_matches"] = item.get("dns_id") == struct.unpack_from("!H", response, 0)[0]
+            item["answer_records"] = [
+                {
+                    "owner": ".".join(x.decode("ascii", errors="replace") for x in rr.owner),
+                    "type": rr.rrtype,
+                    "class": rr.rrclass,
+                    "rdata_hex": rr.rdata.hex(),
+                }
+                for rr in answers
+            ]
             if not (flags & 0x8000):
                 item["status"] = "DNS_NOT_RESPONSE"
+            elif item["dns_id_matches"] is not True:
+                item["status"] = "DNS_ID_MISMATCH"
             elif flags & 0x000f:
                 rcode = flags & 0x000f
                 item["status"] = "DNS_NXDOMAIN" if rcode == 3 else f"DNS_RCODE_{rcode}"
+            elif not answers:
+                item["status"] = "DNS_NO_ANSWER"
             else:
                 try:
-                    decoded = decode_response(response, ".".join(zone_labels), qtype)
-                    xq = parse_xq_packet(decoded)
-                    item["carrier_status"] = "CARRIER_DECODE_OK"
-                    item["carrier_payload_len"] = len(decoded)
-                    item["xq"] = xq
-                    if xq["status"] == "XQ_PACKET_VALID":
-                        item["status"] = "XQ_PACKET_VALID"
+                    # Name-based RR types can return the literal DNSTT fallback
+                    # target. Its letters happen to be valid Base32 symbols,
+                    # so decoding it blindly creates a false 7-byte XQ packet.
+                    name_prefix = {2: 0, 5: 0, 15: 2, 33: 6}.get(qtype)
+                    targets = []
+                    if name_prefix is not None:
+                        for rr in answers:
+                            if rr.rrtype == qtype and rr.rrclass == 1:
+                                labels, end = read_name(rr.rdata, name_prefix)
+                                if end == len(rr.rdata):
+                                    targets.append(".".join(x.decode("ascii", errors="replace") for x in labels))
+                    if any(x.lower() == "dnstt.invalid" for x in targets):
+                        item["carrier_status"] = "SERVER_SENTINEL_DNSTT_INVALID"
+                        item["carrier_target_names"] = targets
+                        item["carrier_payload_len"] = 0
+                        item["status"] = "SERVER_SENTINEL_DNSTT_INVALID"
                     else:
-                        item["status"] = xq["status"]
+                        decoded = decode_response(response, ".".join(zone_labels), qtype)
+                        item["carrier_payload_len"] = len(decoded)
+                        if not decoded:
+                            item["carrier_status"] = "CARRIER_EMPTY"
+                            item["xq"] = {"status": "EMPTY_XQ_PAYLOAD", "packet_len": 0}
+                            item["status"] = "EMPTY_XQ_PAYLOAD"
+                        else:
+                            item["carrier_status"] = "CARRIER_DECODE_OK"
+                            item["carrier_payload_hex"] = decoded.hex()
+                            xq = parse_xq_packet(decoded)
+                            item["xq"] = xq
+                            item["status"] = "XQ_PACKET_VALID" if xq["status"] == "XQ_PACKET_VALID" else xq["status"]
                 except Exception as exc:
                     item["carrier_status"] = "CARRIER_DECODE_FAILED"
                     item["decode_error"] = str(exc)[:240]
@@ -294,12 +327,13 @@ def main() -> int:
     capture_dir.mkdir(parents=True, exist_ok=True)
     all_results = []
     for resolver in resolvers:
-        client_id = secrets.token_bytes(8)
-        base_id = secrets.randbelow(65536)
-        for index, (qtype_name, qtype) in enumerate(QTYPE_LIST, start=1):
-            dns_id = (base_id + index) & 0xffff
+        for qtype_name, qtype in QTYPE_LIST:
+            # Each QTYPE is an independent tunnel/client endpoint. Reuse its
+            # ClientID only within its own probe; first Endpoint.Build counter=1.
+            client_id = secrets.token_bytes(8)
+            dns_id = secrets.randbelow(65536)
             item = probe_one(
-                resolver, args.port, zone_labels, client_id, dns_id, index,
+                resolver, args.port, zone_labels, client_id, dns_id, 1,
                 qtype_name, qtype, args.timeout, capture_dir
             )
             all_results.append(item)
@@ -323,7 +357,9 @@ def main() -> int:
             "base32": "RFC 4648 standard uppercase, no padding; labels max 63 bytes",
             "dns_edns_udp_size": DNS_EDNS_SIZE,
             "qtypes": [{"name": n, "code": q} for n, q in QTYPE_LIST],
-            "note": "A valid carrier decode is not yet proof that a full XQ/Noise/smux session works."
+            "client_id_scope": "A distinct random ClientID is used for each independent QTYPE probe; initial XQ counter is 1.",
+            "sentinel_handling": "Name-carrier target dnstt.invalid is classified as a server placeholder, not Base32/XQ payload.",
+            "note": "A non-empty valid XQ packet is still not proof that a full XQ/Noise/smux session works."
         },
         "domain": ".".join(zone_labels),
         "resolvers": resolvers,
