@@ -33,6 +33,7 @@ build/slowdns: src/main.c src/httpcustom.c src/carrier_registry.c src/httpcustom
 build/test_httpcustom: src/httpcustom.c src/carrier_registry.c tests/test_httpcustom.c include/httpcustom.h include/carrier_registry.h | build
 	$(CC) -Iinclude $(CFLAGS) -Werror src/httpcustom.c src/carrier_registry.c tests/test_httpcustom.c -o $@
 
+# Experimental response-RDATA test only; never link this into build/slowdns or OpenWrt.
 build/test_autosc_carriers: src/autosc_carriers.c tests/test_autosc_carriers.c include/autosc_carriers.h | build
 	$(CC) -Iinclude $(CFLAGS) -Werror src/autosc_carriers.c tests/test_autosc_carriers.c -o $@
 
