@@ -215,6 +215,7 @@ static void test_profile_cache(const autosc_ranked_candidate *ranked,
         "profile-2", "1.1.1.1:53", "t.example.com", "autosc"
     };
     autosc_ranked_candidate loaded[8];
+    autosc_ranked_candidate before_loaded[8];
     size_t loaded_count = 0;
     uint64_t expires = 0;
     char directory[] = "/tmp/autosc-cache-test-XXXXXX";
@@ -229,6 +230,16 @@ static void test_profile_cache(const autosc_ranked_candidate *ranked,
                                      1000, 60) == 0);
     assert(stat(path, &st) == 0);
     assert((st.st_mode & 0777) == 0600);
+
+    /* A too-small caller buffer must not receive a partial cache result. */
+    memset(loaded, 0xA5, sizeof(loaded));
+    memcpy(before_loaded, loaded, sizeof(loaded));
+    loaded_count = 99;
+    expires = 99;
+    assert(autosc_profile_cache_load(path, &key, 1059, loaded, 1,
+                                     &loaded_count, &expires) != 0);
+    assert(loaded_count == 0 && expires == 0);
+    assert(memcmp(loaded, before_loaded, sizeof(loaded)) == 0);
 
     assert(autosc_profile_cache_load(path, &key, 1059, loaded, 8,
                                      &loaded_count, &expires) == 0);

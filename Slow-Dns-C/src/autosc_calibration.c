@@ -734,6 +734,7 @@ int autosc_profile_cache_load(const char *path,
                               size_t *ranked_count,
                               uint64_t *expires_at_unix) {
     char buffer[AUTOSC_CACHE_FILE_MAX];
+    autosc_ranked_candidate loaded[AUTOSC_CACHE_MAX_RESULTS];
     char *checksum_line, *saveptr = NULL, *line, *fields[8];
     size_t bytes, line_count = 0, count = 0, i;
     uint64_t stored_checksum, created_at, expires_at;
@@ -807,12 +808,13 @@ int autosc_profile_cache_load(const char *path,
             parse_ranked_line(line, &item) != 0)
             return -1;
         for (i = 0; i < count; ++i)
-            if (ranked[i].qtype == item.qtype) return -1;
+            if (loaded[i].qtype == item.qtype) return -1;
         if (count >= ranked_capacity) return -1;
-        ranked[count++] = item;
+        loaded[count++] = item;
         line_count++;
     }
     if (line_count < 3u || count == 0) return -1;
+    memcpy(ranked, loaded, count * sizeof(loaded[0]));
     *ranked_count = count;
     *expires_at_unix = expires_at;
     return 0;
