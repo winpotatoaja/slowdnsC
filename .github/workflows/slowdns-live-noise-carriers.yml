@@ -1,0 +1,75 @@
+name: SlowDNS live Noise NK carrier check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  handshake:
+    name: Noise NK handshake over KCP-confirmed legacy carriers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      DNS_DOMAIN: ns-sgt.vipreem.my.id
+      DNS_RESOLVER: 1.1.1.1
+      DNS_PORT: "53"
+      HANDSHAKE_TIMEOUT_MS: "12000"
+      SERVER_PUBKEY: "0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12"
+    steps:
+      - name: Checkout research branch
+        uses: actions/checkout@v4
+
+      - name: Build focused Noise NK probe
+        working-directory: Slow-Dns-C
+        run: |
+          cc -Iinclude -Ivendor/kcp -O2 -std=c11 -Wall -Wextra -Wpedantic \
+            -Wno-unused-parameter -Werror \
+            ../.github/scripts/slowdns_live_noise_carrier_probe.c \
+            src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c \
+            src/kcp_tunnel.c src/blake2s.c src/noise.c src/noise_kcp.c \
+            vendor/kcp/ikcp.c -lcrypto -lpthread \
+            -o build/slowdns-live-noise-carrier-probe
+
+      - name: Run Noise NK handshake trials
+        working-directory: Slow-Dns-C
+        run: |
+          ./build/slowdns-live-noise-carrier-probe \
+            "$DNS_RESOLVER:$DNS_PORT" "$DNS_DOMAIN" \
+            "$SERVER_PUBKEY" "$HANDSHAKE_TIMEOUT_MS" \
+            live-noise-carrier-report.json
+
+      - name: Add results to job summary
+        if: always()
+        working-directory: Slow-Dns-C
+        run: |
+          if [ -f live-noise-carrier-report.json ]; then
+            python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          r=json.loads(Path("live-noise-carrier-report.json").read_text())
+          print("## Live Noise NK handshake results")
+          print()
+          print(f"- Resolver: {r['resolver']}")
+          print(f"- Zone suffix: {r['zone_suffix']}")
+          print(f"- Timeout per QTYPE: {r['timeout_ms_per_qtype']} ms")
+          print(f"- Handshakes: {r['noise_nk_handshake_success_count']}/{r['qtype_count']}")
+          print()
+          print("| QTYPE | Result | Elapsed | errno |")
+          print("|---|---|---:|---:|")
+          for x in r["trials"]:
+              print(f"| {x['qtype']} ({x['qtype_code']}) | {x['status']} | {x['elapsed_ms']} ms | {x['errno']} |")
+          print()
+          print("> KCP acknowledgements and Noise NK completion are separate gates. This workflow sends no application payload.")
+          PY
+          fi
+
+      - name: Upload Noise NK report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: slowdns-live-noise-carrier-report
+          path: Slow-Dns-C/live-noise-carrier-report.json
+          if-no-files-found: warn
+          retention-days: 14
