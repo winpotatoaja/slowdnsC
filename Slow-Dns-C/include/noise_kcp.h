@@ -7,7 +7,7 @@
 typedef struct sd_noise_kcp sd_noise_kcp;
 
 /*
- * Opens HTTP Custom QTYPE + native KCP, then performs the Noise NK client
+ * Opens DNSTT QTYPE + native KCP, then performs the Noise NK client
  * handshake. The handshake timeout is configurable in milliseconds (0 means
  * no deadline); established transport reads remain blocking.
  */
