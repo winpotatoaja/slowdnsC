@@ -38,6 +38,14 @@ static void test_candidate_record_transactionality(void) {
                                    10, 100, 50, 10, 2, 0, 1001) != 0);
     assert(memcmp(&stats, &before, sizeof(stats)) == 0);
 
+    /* Retransmissions are a subset of sent packets, even for failed probes. */
+    assert(autosc_candidate_record(&stats, AUTOSC_PROBE_TIMEOUT,
+                                   0, 0, 0, 0, 5, 4, 1002) != 0);
+    assert(memcmp(&stats, &before, sizeof(stats)) == 0);
+    assert(autosc_candidate_record(&stats, AUTOSC_PROBE_SUCCESS,
+                                   10, 100, 50, 10, 5, 4, 1003) != 0);
+    assert(memcmp(&stats, &before, sizeof(stats)) == 0);
+
     /* Start with a consistent aggregate so the next duration update overflows. */
     stats.attempts = 1;
     stats.successes = 1;
@@ -84,6 +92,28 @@ static void test_rank_rejects_inconsistent_aggregate(void) {
     assert(autosc_candidate_record(&forged, AUTOSC_PROBE_TIMEOUT,
                                    0, 0, 0, 0, 0, 0, 2000) != 0);
     assert(memcmp(&forged, &before, sizeof(forged)) == 0);
+}
+
+static void test_rank_latency_overflow_is_bounded(void) {
+    autosc_candidate_stats candidate;
+    autosc_score_policy policy;
+    autosc_ranked_candidate ranked[1];
+    const uint16_t allowed[] = {1};
+    size_t count = 0;
+    size_t i;
+
+    assert(autosc_candidate_init(&candidate, 1, 1232, 128) == 0);
+    for (i = 0; i < 3; ++i) {
+        assert(autosc_candidate_record(&candidate, AUTOSC_PROBE_SUCCESS,
+            UINT64_MAX, 100, 100, 100, 0, 1, 2000 + i) == 0);
+    }
+
+    autosc_score_policy_default(&policy);
+    assert(autosc_calibration_rank(&candidate, 1, allowed, 1, &policy,
+                                   ranked, 1, &count) == 0);
+    assert(count == 1);
+    assert(ranked[0].p95_latency_ms == UINT64_MAX);
+    assert(ranked[0].score_basis_points <= 10000u);
 }
 
 static void test_probe_plan(void) {
@@ -297,6 +327,7 @@ int main(void) {
 
     test_candidate_record_transactionality();
     test_rank_rejects_inconsistent_aggregate();
+    test_rank_latency_overflow_is_bounded();
     test_probe_plan();
     test_scoring_and_allowlist(ranked, &ranked_count);
     test_selector(ranked, ranked_count);
