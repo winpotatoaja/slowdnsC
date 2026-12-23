@@ -6,7 +6,7 @@
 
 typedef struct sd_hc_dns sd_hc_dns;
 
-/* Open UDP HTTP Custom transport. qtype=0 enables AUTO selection. */
+/* Open UDP DNSTT transport. qtype=0 enables AUTO selection. */
 sd_hc_dns *sd_hc_dns_open_qtype(const char *resolver, const char *domain,
                                 uint16_t qtype, uint32_t kcp_conv);
 /* Compatibility wrapper: opens a fixed NS transport. */
