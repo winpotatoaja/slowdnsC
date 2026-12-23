@@ -224,7 +224,11 @@ sd_hc_dns *sd_hc_dns_open_qtype(const char *resolver, const char *domain,
     dns->fd = fd;
     dns->domain = strdup(domain);
     dns->requested_qtype = qtype;
+#ifdef SD_AUTOSC_PROBE
+    dns->auto_mode = 0; /* QTYPE 0 is tested literally, not as AUTO. */
+#else
     dns->auto_mode = qtype == HC_QTYPE_AUTO;
+#endif
     dns->current_qtype = dns->auto_mode ? HC_QTYPE_TXT : qtype;
     dns->kcp_conv = kcp_conv;
     atomic_init(&dns->stopping, 0);
@@ -484,7 +488,7 @@ int sd_hc_dns_recv(sd_hc_dns *dns, uint8_t *packet, size_t packet_cap,
             pthread_mutex_unlock(&dns->send_lock);
             response_qtype = hc_response_qtype(
                 wire, (size_t)wire_len, fallback_qtype);
-            if (!response_qtype ||
+            if (!hc_is_supported_qtype(response_qtype) ||
                 (!dns->auto_mode && response_qtype != dns->requested_qtype))
                 continue;
 
