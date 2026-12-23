@@ -7,6 +7,7 @@ printf '%s\n' "$help" | grep -q -- '-udp'
 printf '%s\n' "$help" | grep -q -- '-pubkey-file'
 printf '%s\n' "$help" | grep -q -- '-status-file'
 printf '%s\n' "$help" | grep -q 'auto|ns|cname|null|mx|txt|srv'
+printf '%s\n' "$help" | grep -q 'DNSTT AUTO probes'
 
 key="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 for type in auto ns cname null mx txt srv; do
