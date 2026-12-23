@@ -41,6 +41,10 @@ jobs:
       - name: Checkout research branch
         uses: actions/checkout@v4
 
+      - name: Prepare build directory
+        working-directory: Slow-Dns-C
+        run: mkdir -p build
+
       - name: Build focused Noise NK probe
         working-directory: Slow-Dns-C
         run: |
