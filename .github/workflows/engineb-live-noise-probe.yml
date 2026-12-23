@@ -1,0 +1,97 @@
+name: Engine B live XQ + Noise NK probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      domain:
+        description: SlowDNS zone suffix (not a host-only prefix)
+        required: true
+        default: ns-sgt.vipreem.my.id
+        type: string
+      server_pubkey:
+        description: Noise server public key (64 hexadecimal characters; public key only)
+        required: true
+        type: string
+      resolvers:
+        description: Comma-separated IPv4 DNS resolvers
+        required: true
+        default: 1.1.1.1,8.8.8.8
+        type: string
+      timeout:
+        description: Timeout per QTYPE in seconds
+        required: true
+        default: "3.0"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  live-noise:
+    name: Send Noise NK first flight over all 14 XQ QTYPE carriers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout research branch
+        uses: actions/checkout@v4
+        with:
+          ref: research/slowdns-carrier-analysis
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install crypto dependency
+        run: python -m pip install --disable-pip-version-check cryptography
+
+      - name: Run live XQ + Noise NK probe
+        env:
+          SERVER_PUBKEY: \${{ inputs.server_pubkey }}
+          DNS_DOMAIN: \${{ inputs.domain }}
+          DNS_RESOLVERS: \${{ inputs.resolvers }}
+          DNS_TIMEOUT: \${{ inputs.timeout }}
+        run: |
+          echo "::add-mask::$SERVER_PUBKEY"
+          python3 .github/scripts/engineb_live_noise_probe.py \
+            --domain "$DNS_DOMAIN" \
+            --resolvers "$DNS_RESOLVERS" \
+            --timeout "$DNS_TIMEOUT" \
+            --capture-dir engineb-live-noise-captures \
+            --report engineb-live-noise-report.json
+
+      - name: Add handshake results to summary
+        if: always()
+        run: |
+          if [ -f engineb-live-noise-report.json ]; then
+            python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          r=json.loads(Path("engineb-live-noise-report.json").read_text())
+          print("## Engine B live XQ + Noise NK probe")
+          print()
+          print(f"- Zone suffix: {r['domain']}")
+          print(f"- Resolvers: {', '.join(r['resolvers'])}")
+          print(f"- Queries: {r['query_count']}")
+          print(f"- Summary: {r['summary']}")
+          print()
+          print("| Resolver | QTYPE | Result | XQ sequence | Noise reply | RTT |")
+          print("|---|---|---|---:|---|---:|")
+          for x in r["results"]:
+              xr=x.get("xq_response", {})
+              print(f"| {x['resolver']} | {x['qtype']} ({x['qtype_code']}) | {x['status']} | {xr.get('data_sequence', '-')} | {x.get('noise_message2_declared_len', '-')} bytes | {x.get('elapsed_ms', '-')} ms |")
+          print()
+          print("> An authenticated Noise NK response validates the server public key. This probe does not establish smux or application traffic.")
+          PY
+          fi
+
+      - name: Upload DNS captures and report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: engineb-live-xq-noise-report
+          path: |
+            engineb-live-noise-report.json
+            engineb-live-noise-captures/
+          if-no-files-found: warn
+          retention-days: 7
