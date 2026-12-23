@@ -15,6 +15,11 @@ grep -Fq 'HC_QTYPE_AUTO' 'Slow-Dns-C/include/httpcustom.h'
 grep -Fq 'HC_QTYPE_TXT' 'Slow-Dns-C/include/httpcustom.h'
 test -s 'Slow-Dns-C/include/carrier_registry.h'
 test -s 'Slow-Dns-C/src/carrier_registry.c'
+test -s 'Slow-Dns-C/include/autosc_carriers.h'
+test -s 'Slow-Dns-C/src/autosc_carriers.c'
+test -s 'Slow-Dns-C/tests/test_autosc_carriers.c'
+grep -Fq 'build/test_autosc_carriers' 'Slow-Dns-C/Makefile'
+! grep -Fq 'autosc_carriers.c' "$OPENWRT_PACKAGE"
 grep -Fq 'src/carrier_registry.c' "$OPENWRT_PACKAGE"
 grep -Fq 'carrier_registry.h' 'Slow-Dns-C/Makefile'
 grep -Fq 'hc_next_auto_qtype' 'Slow-Dns-C/src/httpcustom.c'
