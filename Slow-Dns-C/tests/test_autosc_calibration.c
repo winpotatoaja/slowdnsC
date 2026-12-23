@@ -38,12 +38,52 @@ static void test_candidate_record_transactionality(void) {
                                    10, 100, 50, 10, 2, 0, 1001) != 0);
     assert(memcmp(&stats, &before, sizeof(stats)) == 0);
 
-    /* Overflow in a later aggregate must also roll back earlier field updates. */
+    /* Start with a consistent aggregate so the next duration update overflows. */
+    stats.attempts = 1;
+    stats.successes = 1;
+    stats.latency_count = 1;
+    stats.latency_ms[0] = 10;
+    stats.max_response_bytes = 100;
+    stats.decoded_payload_bytes_total = 50;
     stats.elapsed_ms_total = UINT64_MAX;
+    stats.packets_sent = 4;
     before = stats;
     assert(autosc_candidate_record(&stats, AUTOSC_PROBE_SUCCESS,
                                    10, 100, 50, 1, 2, 4, 1002) != 0);
     assert(memcmp(&stats, &before, sizeof(stats)) == 0);
+}
+
+static void test_rank_rejects_inconsistent_aggregate(void) {
+    autosc_candidate_stats forged;
+    autosc_candidate_stats before;
+    autosc_score_policy policy;
+    autosc_ranked_candidate ranked[8];
+    const uint16_t allowed[] = {1};
+    size_t count = 99;
+
+    assert(autosc_candidate_init(&forged, 1, 1232, 128) == 0);
+
+    /* This sum wraps to 3 in uint32_t, while latency_count exceeds its array. */
+    forged.attempts = 3;
+    forged.successes = UINT32_MAX;
+    forged.timeouts = 4;
+    forged.latency_count = (size_t)UINT32_MAX;
+    forged.max_response_bytes = 100;
+    forged.decoded_payload_bytes_total = 50;
+    forged.elapsed_ms_total = 10;
+    forged.packets_sent = 3;
+    forged.latency_ms[0] = 10;
+    before = forged;
+
+    autosc_score_policy_default(&policy);
+    assert(autosc_calibration_rank(&forged, 1, allowed, 1, &policy,
+                                   ranked, 8, &count) == 0);
+    assert(count == 0);
+
+    /* Recording on a caller-corrupted aggregate must fail without mutation. */
+    assert(autosc_candidate_record(&forged, AUTOSC_PROBE_TIMEOUT,
+                                   0, 0, 0, 0, 0, 0, 2000) != 0);
+    assert(memcmp(&forged, &before, sizeof(forged)) == 0);
 }
 
 static void test_probe_plan(void) {
@@ -245,6 +285,7 @@ int main(void) {
     assert(autosc_candidate_init(&(autosc_candidate_stats){0}, 1, 1232, 256) != 0);
 
     test_candidate_record_transactionality();
+    test_rank_rejects_inconsistent_aggregate();
     test_probe_plan();
     test_scoring_and_allowlist(ranked, &ranked_count);
     test_selector(ranked, ranked_count);
