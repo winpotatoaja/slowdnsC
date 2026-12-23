@@ -49,7 +49,7 @@ build/test_noise_kcp: src/blake2s.c src/httpcustom.c src/carrier_registry.c src/
 	$(CC) -Iinclude -Ivendor/kcp $(CFLAGS) -Wno-unused-parameter -Werror src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c src/kcp_tunnel.c src/blake2s.c src/noise.c src/noise_kcp.c vendor/kcp/ikcp.c tests/test_noise_kcp.c -lcrypto -lpthread -o $@
 
 build/test_noise: src/blake2s.c src/noise.c tests/test_noise.c include/blake2s.h include/noise.h | build
-	$(CC) -Iinclude $(CFLAGS) -Werror src/blake2s.c src/noise.c tests/test_noise.c -lcrypto -o $@ -lpthread
+	$(CC) -Iinclude $(CFLAGS) -Werror src/blake2s.c src/noise.c tests/test_noise.c -lcrypto -lpthread -o $@
 
 build/test_smux: src/smux_v2.c tests/test_smux_v2.c include/smux_v2.h | build
 	$(CC) -Iinclude $(CFLAGS) src/smux_v2.c tests/test_smux_v2.c -lpthread -o $@
