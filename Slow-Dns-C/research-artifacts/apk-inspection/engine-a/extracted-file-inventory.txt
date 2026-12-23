@@ -1,0 +1,33 @@
+# Engine A extraction summary
+# Source package: user-supplied APKM bundle with base APK and two ABI splits.
+# Detailed file listing was generated during inspection; original binary files are not committed.
+
+Extracted entries: 568
+Total uncompressed bytes: 224360418
+
+DEX files:
+- base/classes.dex — 4204988 bytes
+- base/classes2.dex — 3339048 bytes
+- base/classes3.dex — 3401516 bytes
+- base/classes4.dex — 637572 bytes
+- base/classes5.dex — 310168 bytes
+
+Relevant native library:
+- arm64-v8a/libaio.so — 42900424 bytes
+- armeabi-v7a/libaio.so — 40757044 bytes
+
+Other relevant native libraries (both ABIs where available):
+- libhev-socks5-tunnel.so
+- libtun2socks.so
+- libf2c.so
+- libruntime.so
+- liblitevpn.so
+- libsqlcipher.so
+- libpolicy.so
+- libcodec.so
+- libdatastore_shared_counter.so
+
+Notices:
+- base/assets/oss_notices.md — 324085 bytes
+
+The complete temporary extraction contained 568 entries. This repository preserves derived metadata and selected text evidence, not the unpacked APK/DEX/native binary payloads.
