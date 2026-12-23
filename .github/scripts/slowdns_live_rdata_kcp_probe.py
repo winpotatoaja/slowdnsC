@@ -133,7 +133,7 @@ def rr_payload(qtype, parsed, packet):
             suffix=ZONE.split(".")
             if len(lowered)>len(suffix) and lowered[-len(suffix):]==suffix:
                 suffix_count=len(suffix)
-            elif len(lowered)>=2 and lowered[-2:]==["dnstt","invalid"] and len(lowered)>2:
+            elif len(lowered)>=2 and lowered[-2:]==["dnstt","invalid"]:
                 # Legacy DNSTT name-carrier responses commonly use the
                 # protocol's dnstt.invalid placeholder target.
                 suffix_count=2
