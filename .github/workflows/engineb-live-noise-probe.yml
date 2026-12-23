@@ -1,6 +1,20 @@
 name: Engine B live XQ + Noise NK probe
 
 on:
+  workflow_call:
+    inputs:
+      domain:
+        required: true
+        type: string
+      server_pubkey:
+        required: true
+        type: string
+      resolvers:
+        required: true
+        type: string
+      timeout:
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       domain:
