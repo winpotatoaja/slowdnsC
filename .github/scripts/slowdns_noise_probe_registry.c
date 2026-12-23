@@ -101,7 +101,7 @@ const hc_carrier_definition *hc_carrier_at(size_t index) {
 
 const hc_carrier_definition *hc_carrier_find(uint16_t qtype) {
     (void)pthread_once(&probe_registry_once, initialize_probe_registry);
-    if (qtype < PROBE_QTYPE_MIN || qtype > PROBE_QTYPE_MAX) return NULL;
+    if (qtype > PROBE_QTYPE_MAX) return NULL;
     return &probe_carriers[qtype];
 }
 
