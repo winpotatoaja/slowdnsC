@@ -1,6 +1,13 @@
 name: SlowDNS live UDP resolver baseline
 
 on:
+  push:
+    branches:
+      - research/slowdns-carrier-analysis
+    paths:
+      - .github/scripts/slowdns_live_resolver_probe.py
+      - .github/scripts/autosc_live_decode.c
+      - .github/workflows/slowdns-live-resolver-probe.yml
   workflow_dispatch:
     inputs:
       domain:
@@ -24,13 +31,13 @@ permissions:
 
 jobs:
   probe:
-    name: DNSTT-shaped QTYPE and EDNS poll probe
+    name: DNSTT-shaped QTYPE, EDNS and AutoSC decode
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
-      DNS_DOMAIN: ${{ github.event.inputs.domain || 'ns-sgt.vipreem.my.id' }}
-      DNS_RESOLVER: ${{ github.event.inputs.resolver || '1.1.1.1' }}
-      DNS_PORT: ${{ github.event.inputs.port || '53' }}
+      DNS_DOMAIN: \${{ github.event.inputs.domain || 'ns-sgt.vipreem.my.id' }}
+      DNS_RESOLVER: \${{ github.event.inputs.resolver || '1.1.1.1' }}
+      DNS_PORT: \${{ github.event.inputs.port || '53' }}
     steps:
       - name: Checkout research branch
         uses: actions/checkout@v4
@@ -43,12 +50,37 @@ jobs:
             --port "$DNS_PORT" \
             --timeout 2.5 \
             --delay 0.15 \
+            --response-dir live-responses \
             --output live-resolver-probe.json
 
-      - name: Upload DNS probe report
+      - name: Decode experimental AutoSC answers with production research codec
+        run: |
+          set -eu
+          cc -std=c11 -Wall -Wextra -Wpedantic -Werror \
+            -ISlow-Dns-C/include \
+            Slow-Dns-C/src/autosc_carriers.c \
+            Slow-Dns-C/src/autosc_dns.c \
+            .github/scripts/autosc_live_decode.c \
+            -o /tmp/autosc-live-decode
+          for qtype in 1 28 37 65 61 44 64 52; do
+            found=0
+            for response in live-responses/qtype-$qtype-edns-*.bin; do
+              if [ -f "$response" ]; then
+                found=1
+                /tmp/autosc-live-decode "$DNS_DOMAIN" "$qtype" "$response"
+              fi
+            done
+            if [ "$found" -eq 0 ]; then
+              echo "NO_RESPONSE qtype=$qtype"
+            fi
+          done
+
+      - name: Upload DNS probe and decode report
         uses: actions/upload-artifact@v4
         with:
           name: slowdns-live-resolver-baseline
-          path: live-resolver-probe.json
+          path: |
+            live-resolver-probe.json
+            live-responses/
           if-no-files-found: error
           retention-days: 14

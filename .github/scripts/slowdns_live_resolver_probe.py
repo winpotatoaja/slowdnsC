@@ -161,7 +161,7 @@ def parse_response(packet, expected_id, expected_name, expected_qtype, edns_size
     }
 
 
-def run_probe(resolver, port, domain, client_id, qtype, edns_size, timeout):
+def run_probe(resolver, port, domain, client_id, qtype, edns_size, timeout, response_dir):
     ident, query, qname = build_query(domain, client_id, qtype, edns_size)
     started = time.monotonic()
     result = {
@@ -174,6 +174,11 @@ def run_probe(resolver, port, domain, client_id, qtype, edns_size, timeout):
     try:
         sock.sendto(query, (resolver, port))
         packet, _ = sock.recvfrom(65535)
+        response_file = f"qtype-{qtype}-edns-{edns_size}.bin"
+        response_path = os.path.join(response_dir, response_file)
+        with open(response_path, "wb") as response_stream:
+            response_stream.write(packet)
+        result["response_file"] = response_path
         result.update(parse_response(packet, ident, qname, qtype, edns_size))
     except socket.timeout:
         result["status"] = "timeout"
@@ -194,6 +199,7 @@ def main():
     parser.add_argument("--timeout", type=float, default=2.5)
     parser.add_argument("--delay", type=float, default=0.15)
     parser.add_argument("--output", default="live-resolver-probe.json")
+    parser.add_argument("--response-dir", default="live-responses")
     args = parser.parse_args()
 
     try:
@@ -210,10 +216,11 @@ def main():
     for qtype in (1, 28, 16, 65):
         matrix.extend((qtype, size) for size in (512, 4096))
 
+    os.makedirs(args.response_dir, exist_ok=True)
     results = []
     for index, (qtype, size) in enumerate(matrix):
         results.append(run_probe(resolver, args.port, args.domain, client_id,
-                                 qtype, size, args.timeout))
+                                 qtype, size, args.timeout, args.response_dir))
         if index + 1 < len(matrix):
             time.sleep(args.delay)
 
