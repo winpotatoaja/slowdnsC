@@ -17,11 +17,6 @@ on:
         description: Noise NK server public key (64 hex characters)
         required: true
         type: string
-  push:
-    branches:
-      - research/slowdns-carrier-analysis
-    paths:
-      - .github/scripts/slowdns_upstream_probe.trigger
 
 permissions:
   contents: read
