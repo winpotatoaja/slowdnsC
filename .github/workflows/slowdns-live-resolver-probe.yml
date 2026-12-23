@@ -35,9 +35,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
-      DNS_DOMAIN: \${{ github.event.inputs.domain || 'ns-sgt.vipreem.my.id' }}
-      DNS_RESOLVER: \${{ github.event.inputs.resolver || '1.1.1.1' }}
-      DNS_PORT: \${{ github.event.inputs.port || '53' }}
+      DNS_DOMAIN: ${{ github.event.inputs.domain || 'ns-sgt.vipreem.my.id' }}
+      DNS_RESOLVER: ${{ github.event.inputs.resolver || '1.1.1.1' }}
+      DNS_PORT: ${{ github.event.inputs.port || '53' }}
     steps:
       - name: Checkout research branch
         uses: actions/checkout@v4
