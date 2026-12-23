@@ -1,0 +1,65 @@
+name: SlowDNS live RDATA and KCP candidate probe
+
+on:
+  push:
+    branches:
+      - research/slowdns-carrier-analysis
+    paths:
+      - .github/scripts/slowdns_live_rdata_kcp_probe.py
+      - .github/workflows/slowdns-live-rdata-kcp-probe.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Inspect RDATA and validate KCP carrier responses
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      DNS_DOMAIN: ns-sgt.vipreem.my.id
+      DNS_RESOLVER: 1.1.1.1
+      DNS_PORT: "53"
+      QUERY_TIMEOUT: "2.0"
+      MAX_POLLS: "2"
+    steps:
+      - name: Checkout research branch
+        uses: actions/checkout@v4
+
+      - name: Run live RDATA and KCP probe
+        run: python3 .github/scripts/slowdns_live_rdata_kcp_probe.py
+
+      - name: Add results to job summary
+        if: always()
+        run: |
+          if [ -f live-rdata-kcp-report.json ]; then
+            python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          r=json.loads(Path("live-rdata-kcp-report.json").read_text())
+          print("## Live RDATA + KCP probe")
+          print()
+          print(f"- Zone suffix: {r['zone_suffix']}")
+          print(f"- Resolver: {r['resolver']}")
+          print(f"- QTYPEs: {len(r['qtypes'])}")
+          print(f"- Summary: {r['summary']}")
+          print()
+          print("| QTYPE | Profile | Result | DNS responses | KCP ACK | KCP PUSH |")
+          print("|---:|---|---|---:|---:|---:|")
+          for x in r["results"]:
+              t=x.get("totals",{})
+              print(f"| {x['qtype']} ({x['name']}) | {x.get('profile','-')} | {x['status']} | {t.get('responses',0)} | {t.get('acks',0)} | {t.get('pushes',0)} |")
+          print()
+          print("> DNS response or RDATA decode success alone is not a KCP carrier success. KCP acceptance requires a matching conversation ID.")
+          PY
+          fi
+
+      - name: Upload RDATA and KCP report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: slowdns-live-rdata-kcp-report
+          path: live-rdata-kcp-report.json
+          if-no-files-found: warn
+          retention-days: 14
