@@ -116,6 +116,8 @@ The caller controls the cache path and expiry duration. No persistent path is wi
 
 The host test target covers probe-matrix bounds, invalid QTYPE/EDNS/QNAME combinations, allowlist enforcement, reliability/truncation/malformed/response-size gates, throughput-vs-latency ranking, p50/p95 calculations, selector lock and session-failure behavior, per-profile cache isolation, expiry, file permissions and checksum corruption.
 
+GitHub Actions run [#215](https://github.com/winpotatoaja/superlite_core/actions/runs/51250738024) passed the full C protocol suite and ASan/UBSan. The same run also cross-compiled and inspected the OpenWrt 25.12.5 x86_64 SlowDNS package and uploaded the `slowdns-openwrt-25.12.5-x86_64` artifact.
+
 Still pending:
 
 1. Execute the plan as real DNS queries through an authorized AutoSC server and the resolver under test.

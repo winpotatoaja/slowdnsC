@@ -243,6 +243,8 @@ A host-only calibration engine has been added as an isolated module:
 
 The module and test target are included only in the host `make test` suite. They are explicitly excluded from `build/slowdns` and the OpenWrt package. No production configuration, LuCI control, legacy AUTO behavior or service startup path is changed.
 
+- GitHub Actions run [#215](https://github.com/winpotatoaja/superlite_core/actions/runs/51250738024) passed: complete C protocol suite (including the Phase 4 calibration tests), ASan/UBSan, OpenWrt 25.12.5 x86_64 cross-compile/package inspection, and artifact upload.
+
 **Phase 4 status:** the bounded calibration/scoring/cache core is implemented. Actual live DNS resolver probes, resolver-specific calibration on an authorized AutoSC endpoint, persistence-path policy on OpenWrt, and end-to-end goodput/retransmission measurements remain pending. Limited/bonded sessions remain deferred until single-session AutoSC correctness and accounting are independently validated.
 
 **Acceptance gate still pending:** repeatable tests must show improved reliability or goodput without increasing corruption, memory growth, or uncontrolled query volume.
