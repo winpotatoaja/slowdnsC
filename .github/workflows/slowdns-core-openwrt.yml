@@ -2,6 +2,11 @@ name: Build SlowDNS - OpenWrt 25 x86_64 only
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - research/slowdns-carrier-analysis
+    paths:
+      - 'Slow-Dns-C/**'
 
 concurrency:
   group: slowdns-openwrt25-x86_64-${{ github.ref }}
