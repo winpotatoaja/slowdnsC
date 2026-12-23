@@ -22,11 +22,6 @@ on:
         description: 64-character Noise NK server public key (hex)
         required: true
         type: string
-  push:
-    branches:
-      - research/slowdns-carrier-analysis
-    paths:
-      - .github/scripts/slowdns_noise_probe.trigger
 
 permissions:
   contents: read
@@ -41,7 +36,7 @@ jobs:
       DNS_RESOLVER: ${{ inputs.resolver || '1.1.1.1' }}
       DNS_PORT: ${{ inputs.port || '53' }}
       HANDSHAKE_TIMEOUT_MS: "1500"
-      SERVER_PUBKEY: ${{ inputs.server_pubkey || '0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12' }}
+      SERVER_PUBKEY: ${{ inputs.server_pubkey }}
     steps:
       - name: Checkout research branch
         uses: actions/checkout@v4
