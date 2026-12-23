@@ -16,12 +16,12 @@ This allows both research directions to be adapted without breaking current lega
 
 The audited branch contains an established legacy DNSTT carrier client path:
 
-- `Slow-Dns-C/include/legacy_carrier.h`
-- `Slow-Dns-C/src/legacy_carrier.c`
-- `Slow-Dns-C/src/legacy_carrier_udp.c`
+- `Slow-Dns-C/include/httpcustom.h`
+- `Slow-Dns-C/src/httpcustom.c`
+- `Slow-Dns-C/src/httpcustom_udp.c`
 - `Slow-Dns-C/src/main.c`
-- matching Go reference path in `Slow-Dns/slowdns/legacy_carrier.go`
-- regression tests in `Slow-Dns-C/tests/test_legacy_carrier.c`
+- matching Go reference path in `Slow-Dns/slowdns/httpcustom.go`
+- regression tests in `Slow-Dns-C/tests/test_httpcustom.c`
 
 The internal AUTO sentinel is `0`; it is not sent as a DNS QTYPE. The currently implemented RR types are:
 
@@ -38,10 +38,10 @@ The current legacy DNSTT carrier AUTO order is TXT, NS, CNAME, SRV, MX, NULL. It
 
 The qtype list is duplicated at several integration boundaries and must be kept synchronized when a carrier is eventually enabled:
 
-- `Slow-Dns-C/include/legacy_carrier.h` and `src/legacy_carrier.c`
+- `Slow-Dns-C/include/httpcustom.h` and `src/legacy_carrier.c`
 - `Slow-Dns-C/src/main.c`, CLI help and validation
-- `Slow-Dns-C/tests/test_legacy_carrier.c` and `tests/test_cli.sh`
-- Go reference: `Slow-Dns/slowdns/legacy_carrier.go` and `main.go`
+- `Slow-Dns-C/tests/test_httpcustom.c` and `tests/test_cli.sh`
+- Go reference: `Slow-Dns/slowdns/httpcustom.go` and `main.go`
 - LuCI CBI: `package/passwall-ssh/files/usr/lib/lua/luci/model/cbi/passwall-ssh/edit.lua`
 - Web profile type and controls: `src/types.ts`, `src/components/ProfileModal.tsx`
 - profile normalization/API: `server.ts`
