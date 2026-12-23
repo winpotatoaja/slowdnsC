@@ -29,7 +29,7 @@ jobs:
     env:
       DNS_DOMAIN: ${{ inputs.domain || 'ns-sgt.vipreem.my.id' }}
       DNS_RESOLVER: ${{ inputs.resolver || '1.1.1.1' }}
-      SERVER_PUBKEY: ${{ inputs.server_pubkey || '0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12' }}
+      SERVER_PUBKEY: ${{ inputs.server_pubkey }}
     steps:
       - name: Checkout research branch
         uses: actions/checkout@v4
