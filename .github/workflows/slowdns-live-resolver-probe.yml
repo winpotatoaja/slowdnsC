@@ -1,6 +1,11 @@
 name: SlowDNS live UDP resolver baseline
 
 on:
+  push:
+    branches:
+      - research/slowdns-carrier-analysis
+    paths:
+      - .github/scripts/slowdns_live_kcp_probe.c
   workflow_dispatch:
     inputs:
       domain:
@@ -24,18 +29,18 @@ permissions:
 
 jobs:
   probe:
-    name: DNSTT-shaped QTYPE, EDNS and AutoSC decode
+    name: DNSTT QTYPE, EDNS, KCP PUSH and AutoSC decode
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 8
     env:
-      DNS_DOMAIN: ${{ github.event.inputs.domain || 'ns-sgt.vipreem.my.id' }}
-      DNS_RESOLVER: ${{ github.event.inputs.resolver || '1.1.1.1' }}
-      DNS_PORT: ${{ github.event.inputs.port || '53' }}
+      DNS_DOMAIN: \${{ github.event.inputs.domain || 'ns-sgt.vipreem.my.id' }}
+      DNS_RESOLVER: \${{ github.event.inputs.resolver || '1.1.1.1' }}
+      DNS_PORT: \${{ github.event.inputs.port || '53' }}
     steps:
       - name: Checkout research branch
         uses: actions/checkout@v4
 
-      - name: Run low-rate DNSTT poll probe
+      - name: Run low-rate DNSTT poll baseline
         run: |
           python3 .github/scripts/slowdns_live_resolver_probe.py \
             --domain "$DNS_DOMAIN" \
@@ -46,7 +51,7 @@ jobs:
             --response-dir live-responses \
             --output live-resolver-probe.json
 
-      - name: Decode experimental AutoSC answers with production research codec
+      - name: Decode empty-poll answers using AutoSC research codec
         run: |
           set -eu
           cc -std=c11 -Wall -Wextra -Wpedantic -Werror \
@@ -68,12 +73,30 @@ jobs:
             fi
           done
 
-      - name: Upload DNS probe and decode report
+      - name: Compile live KCP carrier probe
+        run: |
+          cc -O2 -std=c11 -Wall -Wextra -Wpedantic -Werror \
+            -ISlow-Dns-C/include \
+            Slow-Dns-C/src/httpcustom.c \
+            Slow-Dns-C/src/carrier_registry.c \
+            Slow-Dns-C/src/autosc_carriers.c \
+            Slow-Dns-C/src/autosc_dns.c \
+            .github/scripts/slowdns_live_kcp_probe.c \
+            -o /tmp/slowdns-live-kcp-probe
+
+      - name: Send bounded KCP PUSH and retrieve ACKs
+        run: |
+          /tmp/slowdns-live-kcp-probe \
+            "$DNS_RESOLVER" "$DNS_PORT" "$DNS_DOMAIN" \
+            1400 2 live-kcp-report.json
+
+      - name: Upload DNS and KCP probe reports
         uses: actions/upload-artifact@v4
         with:
-          name: slowdns-live-resolver-baseline
+          name: slowdns-live-kcp-carrier-report
           path: |
             live-resolver-probe.json
+            live-kcp-report.json
             live-responses/
           if-no-files-found: error
           retention-days: 14
