@@ -140,15 +140,22 @@ def sentinel(qtype: int, answers: list) -> bool:
     return False
 
 
-def new_sc_client_id(device_tag: bytes) -> bytes:
-    """Reproduce Engine B scNewClientID/stampDeviceTag from the APK binary."""
+def stamp_sc_client_id(random_client_id: bytes, device_tag: bytes) -> bytes:
+    """Apply Engine B's stampDeviceTag() mutation to an 8-byte ClientID."""
+    if len(random_client_id) != 8:
+        raise ValueError("Engine B base ClientID must be exactly 8 bytes")
     if len(device_tag) != 3:
         raise ValueError("Engine B SC_DEVICE_TAG must decode to exactly 3 bytes")
-    client_id = bytearray(secrets.token_bytes(8))
+    client_id = bytearray(random_client_id)
     stamp = hashlib.sha256(b"sc-slowdns-device-v1" + device_tag).digest()
     client_id[:3] = device_tag
     client_id[3:5] = stamp[:2]
     return bytes(client_id)
+
+
+def new_sc_client_id(device_tag: bytes) -> bytes:
+    """Reproduce Engine B scNewClientID() using an 8-byte random seed."""
+    return stamp_sc_client_id(secrets.token_bytes(8), device_tag)
 
 
 def probe_one(resolver: str, port: int, zone_labels: list[str], domain: str,
@@ -253,11 +260,15 @@ def self_test() -> None:
         raise AssertionError("Noise stream length prefix mismatch")
     tag = bytes.fromhex("010203")
     base = bytes.fromhex("1122334455667788")
-    stamped = bytearray(base)
-    stamped[:3] = tag
-    stamped[3:5] = hashlib.sha256(b"sc-slowdns-device-v1" + tag).digest()[:2]
-    if new_sc_client_id.__name__ != "new_sc_client_id" or len(stamped) != 8:
-        raise AssertionError("Engine B SC_DEVICE_TAG client-ID stamp shape mismatch")
+    expected = tag + hashlib.sha256(b"sc-slowdns-device-v1" + tag).digest()[:2] + base[5:]
+    if stamp_sc_client_id(base, tag) != expected:
+        raise AssertionError("Engine B SC_DEVICE_TAG ClientID stamp vector mismatch")
+    try:
+        stamp_sc_client_id(base, b"\x01\x02")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Engine B SC_DEVICE_TAG must reject non-3-byte tags")
 
 
 def main() -> int:
