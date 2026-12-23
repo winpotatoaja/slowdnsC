@@ -84,11 +84,13 @@ The tests include the exact upstream QNAME golden vector, query construction for
 
 `tests/test_autosc_udp_interop.c` performs a real loopback UDP request/response with a separate reference-server implementation. Its server-side parser independently decodes the QNAME and E3/E8 frame, while its response encoder independently constructs A/AAAA fragments, opaque RDATA for CERT/SSHFP/TLSA/OPENPGPKEY, and SVCB/HTTPS parameters. It deliberately does not call the production `autosc_carrier_encode_answers()`; the production DNS/RDATA decoder must consume the server-generated wire response.
 
+`tests/autosc_reference_server.go` is a second, cross-language server fixture implemented using only Go's standard library. `tests/test_autosc_go_udp_client.c` is a separate C process that constructs requests with the production query builder, sends them over UDP, receives independently serialized responses, and validates them with the production DNS/RDATA decoder. The Go server parses the QNAME/session frame independently and emits all eight RDATA layouts without importing C codec code. It intentionally rewrites the DNS transaction ID; the C client verifies that the tunnel payload still decodes. The shell runner starts the server on an ephemeral loopback port and checks that exactly nine requests (eight data QTYPEs plus one HTTPS poll) are served.
+
 Local validation:
 - strict C11 build with `-Wall -Wextra -Wpedantic -Werror`: PASS
 - AddressSanitizer + UndefinedBehaviorSanitizer with leak detection: PASS
 
-The loopback test is a clean-room, test-only reference server and client exchange over real UDP sockets. It is not a packet capture or a live exchange with the vendor's AutoSC server, and it does not exercise public recursive resolvers.
+The C loopback fixture and the cross-language Go reference server are clean-room, test-only server/client exchanges over real UDP sockets. They are not packet captures or live exchanges with the vendor's AutoSC server, and they do not exercise public recursive resolvers.
 
 ## Still unverified
 
@@ -101,4 +103,4 @@ The proprietary application-lock/host-authentication mechanism is outside this c
 
 ## Status
 
-The uplink QNAME frame, complete DNS message adapter, response-RDATA codecs, and an independent local UDP reference-server fixture are implemented as an isolated experiment. **Phase 3 remains partial** pending validation against the actual/authorized target server and resolver-specific filtering, rewriting, truncation and response-size behavior. No new RR is enabled in the production legacy DNSTT path.
+The uplink QNAME frame, complete DNS message adapter, response-RDATA codecs, an independent C UDP reference-server fixture, and a cross-language C-client/Go-server UDP fixture are implemented as an isolated experiment. **Phase 3 remains partial** pending validation against the actual/authorized target server and resolver-specific filtering, rewriting, truncation and response-size behavior. No new RR is enabled in the production legacy DNSTT path.
