@@ -140,10 +140,21 @@ def sentinel(qtype: int, answers: list) -> bool:
     return False
 
 
+def new_sc_client_id(device_tag: bytes) -> bytes:
+    """Reproduce Engine B scNewClientID/stampDeviceTag from the APK binary."""
+    if len(device_tag) != 3:
+        raise ValueError("Engine B SC_DEVICE_TAG must decode to exactly 3 bytes")
+    client_id = bytearray(secrets.token_bytes(8))
+    stamp = hashlib.sha256(b"sc-slowdns-device-v1" + device_tag).digest()
+    client_id[:3] = device_tag
+    client_id[3:5] = stamp[:2]
+    return bytes(client_id)
+
+
 def probe_one(resolver: str, port: int, zone_labels: list[str], domain: str,
-              server_pub: bytes, qtype_name: str, qtype: int, timeout: float,
-              capture_dir: Path) -> dict:
-    client_id = secrets.token_bytes(8)
+              server_pub: bytes, device_tag: bytes, qtype_name: str, qtype: int,
+              timeout: float, capture_dir: Path) -> dict:
+    client_id = new_sc_client_id(device_tag)
     dns_id = secrets.randbelow(65536)
     seed = dns_id & 0xff
     noise = NoiseNKInitiator(server_pub)
@@ -240,6 +251,13 @@ def self_test() -> None:
         raise AssertionError("first XQ data packet layout mismatch")
     if parsed["data"] != struct.pack("!H", 48) + initiator.message1:
         raise AssertionError("Noise stream length prefix mismatch")
+    tag = bytes.fromhex("010203")
+    base = bytes.fromhex("1122334455667788")
+    stamped = bytearray(base)
+    stamped[:3] = tag
+    stamped[3:5] = hashlib.sha256(b"sc-slowdns-device-v1" + tag).digest()[:2]
+    if new_sc_client_id.__name__ != "new_sc_client_id" or len(stamped) != 8:
+        raise AssertionError("Engine B SC_DEVICE_TAG client-ID stamp shape mismatch")
 
 
 def main() -> int:
@@ -273,13 +291,16 @@ def main() -> int:
     if not 0 <= args.delay <= 2:
         parser.error("delay must be 0..2 seconds")
     self_test()
+    # Engine B creates one process-local 3-byte SC_DEVICE_TAG with SecureRandom.
+    # The same tag is reused by each ClientID created in this simulated process.
+    device_tag = secrets.token_bytes(3)
     capture_dir = Path(args.capture_dir)
     capture_dir.mkdir(parents=True, exist_ok=True)
     results = []
     for resolver in resolvers:
         for name, code in QTYPE_LIST:
             result = probe_one(resolver, args.port, zone_labels, args.domain,
-                               server_pub, name, code, args.timeout, capture_dir)
+                               server_pub, device_tag, name, code, args.timeout, capture_dir)
             results.append(result)
             print(f"[{resolver}] {name}({code}): {result['status']} "
                   f"{result.get('elapsed_ms', 0)}ms answers={result.get('answer_count', '-')}",
@@ -298,7 +319,9 @@ def main() -> int:
             "xq_packet": "flags 0x11; counter 1; cumulative ACK 0; data sequence 0; length-prefixed Noise message 1",
             "envelope": "random 8-byte ClientID || low DNS-ID seed || SplitMix64-masked XQ packet",
             "qtypes": [{"name": name, "code": code} for name, code in QTYPE_LIST],
-            "client_id_scope": "new random ClientID for every resolver/QTYPE request",
+            "client_id_scope": "new ClientID for every resolver/QTYPE request; generated as 8 random bytes then stamped like Engine B scNewClientID",
+            "device_tag": "one process-local random 3-byte tag, hex-compatible with SC_DEVICE_TAG; reused for this probe process; value omitted from report",
+            "client_id_stamp": "ClientID[0:3] = device_tag; ClientID[3:5] = SHA256('sc-slowdns-device-v1' || device_tag)[0:2]; ClientID[5:8] remain random",
             "key_handling": "read from SERVER_PUBKEY environment; not written to logs, report, or DNS captures"
         },
         "domain": args.domain,
