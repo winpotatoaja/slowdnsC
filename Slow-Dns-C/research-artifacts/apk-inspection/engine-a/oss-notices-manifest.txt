@@ -1,0 +1,5 @@
+# Engine A bundled OSS notice file manifest
+Extracted relative path: base/assets/oss_notices.md
+Byte size: 324085
+SHA-256: df85b1bac9ff325cd4e5423d9e1abdf1e463c189ecdd04b1c5e54ac878e4cd4b
+The notice file was present in the supplied package. Its bundle-wide text is not duplicated in this research archive.
