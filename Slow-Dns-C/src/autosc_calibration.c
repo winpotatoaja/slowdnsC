@@ -74,6 +74,50 @@ static int add_u32(uint32_t *value, uint32_t add) {
     return 0;
 }
 
+static int candidate_stats_consistent(const autosc_candidate_stats *stats) {
+    uint64_t outcome_count;
+    size_t i;
+
+    if (!stats || !autosc_calibration_qtype_supported(stats->qtype) ||
+        stats->edns_udp_size < AUTOSC_CAL_EDNS_MIN ||
+        stats->edns_udp_size > AUTOSC_CAL_EDNS_MAX ||
+        stats->qname_wire_len == 0 ||
+        stats->qname_wire_len > AUTOSC_CAL_QNAME_MAX ||
+        stats->attempts > AUTOSC_CAL_MAX_SAMPLES ||
+        stats->successes > stats->attempts ||
+        stats->timeouts > stats->attempts ||
+        stats->truncations > stats->attempts ||
+        stats->malformed > stats->attempts ||
+        stats->latency_count > AUTOSC_CAL_MAX_SAMPLES ||
+        stats->latency_count != stats->successes ||
+        stats->retransmissions > stats->packets_sent ||
+        stats->max_response_bytes > stats->edns_udp_size)
+        return 0;
+
+    /* Widen before adding: externally supplied counters must not wrap at 32 bits. */
+    outcome_count = (uint64_t)stats->successes +
+                    (uint64_t)stats->timeouts +
+                    (uint64_t)stats->truncations +
+                    (uint64_t)stats->malformed;
+    if (outcome_count != stats->attempts) return 0;
+
+    if (stats->successes == 0) {
+        if (stats->max_response_bytes != 0 ||
+            stats->decoded_payload_bytes_total != 0 ||
+            stats->elapsed_ms_total != 0)
+            return 0;
+    } else if (stats->max_response_bytes == 0 ||
+               stats->decoded_payload_bytes_total == 0 ||
+               stats->elapsed_ms_total == 0) {
+        return 0;
+    }
+
+    for (i = 0; i < stats->latency_count; ++i)
+        if (stats->latency_ms[i] == 0) return 0;
+
+    return 1;
+}
+
 int autosc_candidate_record(autosc_candidate_stats *stats,
                             autosc_probe_outcome outcome,
                             uint64_t latency_ms,
@@ -85,7 +129,7 @@ int autosc_candidate_record(autosc_candidate_stats *stats,
                             uint64_t measured_at_unix) {
     autosc_candidate_stats updated;
 
-    if (!stats || !autosc_calibration_qtype_supported(stats->qtype) ||
+    if (!candidate_stats_consistent(stats) ||
         stats->attempts >= AUTOSC_CAL_MAX_SAMPLES)
         return -1;
 
@@ -187,20 +231,12 @@ static int candidate_eligible(const autosc_candidate_stats *s,
     uint64_t latency_copy[AUTOSC_CAL_MAX_SAMPLES];
     size_t i;
 
-    if (!s || !work || !autosc_calibration_qtype_supported(s->qtype) ||
+    if (!candidate_stats_consistent(s) || !work ||
         !qtype_allowed(s->qtype, allowed, allowed_count) ||
-        s->edns_udp_size < AUTOSC_CAL_EDNS_MIN ||
-        s->edns_udp_size > AUTOSC_CAL_EDNS_MAX ||
-        s->qname_wire_len == 0 || s->qname_wire_len > AUTOSC_CAL_QNAME_MAX ||
         s->attempts < policy->min_samples ||
-        s->attempts > AUTOSC_CAL_MAX_SAMPLES ||
         s->successes < policy->min_samples ||
-        s->latency_count != s->successes ||
-        s->successes + s->timeouts + s->truncations + s->malformed != s->attempts ||
         s->successes == 0 || s->elapsed_ms_total == 0 ||
-        s->decoded_payload_bytes_total == 0 || s->packets_sent == 0 ||
-        s->max_response_bytes == 0 ||
-        s->max_response_bytes > s->edns_udp_size)
+        s->decoded_payload_bytes_total == 0 || s->packets_sent == 0)
         return 0;
 
     success_pm = (uint64_t)s->successes * 1000u / s->attempts;
