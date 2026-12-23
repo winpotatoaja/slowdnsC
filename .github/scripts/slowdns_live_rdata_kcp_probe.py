@@ -199,6 +199,7 @@ def check_kcp(payload, qtype, conv):
     return stats
 
 def send_one(sock,qtype,qname,packet,conv):
+    global packet_current
     ident,wire=make_query(qtype,qname)
     sock.send(wire)
     deadline=time.monotonic()+TIMEOUT
@@ -208,6 +209,7 @@ def send_one(sock,qtype,qname,packet,conv):
         sock.settimeout(left)
         try: response=sock.recv(65535)
         except socket.timeout: return {"status":"TIMEOUT","qname":qname}
+        packet_current=response
         try: parsed=parse_response(response)
         except Exception as exc: return {"status":"INVALID_RESPONSE","error":str(exc)}
         if not parsed["questions"] or parsed["questions"][0]!=(qname.lower(),qtype,1):
