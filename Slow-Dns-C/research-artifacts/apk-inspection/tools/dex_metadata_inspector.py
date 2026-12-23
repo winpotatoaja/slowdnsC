@@ -20,7 +20,7 @@ ENGINE_TARGETS = {
 WORDS = {
     "AUTO", "TXT", "NULL", "ST", "FT", "RX", "VX", "TU", "HC", "BX",
     "LC", "BO", "KO", "TA", "RU", "CNAME", "SRV", "DNSKEY", "HTTPS",
-    "SVCB", "SHORT_TXT", "DNSTT", "record-type", "recordType",
+    "SVCB", "SHORT_TXT", "DNSTT", "record-type", "recordType", "A", "AAAA", "CERT", "MX", "NS", "SSHFP", "TLSA", "OPENPGPKEY",
 }
 KEYWORDS = ("record-type", "recordType", "qname", "edns", "calibr", "slowdns", "slowDns")
 
