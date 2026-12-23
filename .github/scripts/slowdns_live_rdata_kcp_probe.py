@@ -13,6 +13,7 @@ PORT=int(os.environ.get("DNS_PORT","53"))
 ZONE=os.environ.get("DNS_DOMAIN","ns-sgt.vipreem.my.id").strip(".").lower()
 TIMEOUT=float(os.environ.get("QUERY_TIMEOUT","2.0"))
 MAX_POLLS=int(os.environ.get("MAX_POLLS","2"))
+REPEATS=int(os.environ.get("REPEATS","3"))
 # Raw-sweep NOERROR candidates + CNAME (previously KCP-confirmed) + TLSA
 # (a candidate that had timed out during the preceding raw sweep).
 QTYPES=[1,2,5,10,15,16,28,33,37,44,52,61,64,65]
@@ -132,7 +133,7 @@ def rr_payload(qtype, parsed, packet):
             suffix=ZONE.split(".")
             if len(lowered)>len(suffix) and lowered[-len(suffix):]==suffix:
                 suffix_count=len(suffix)
-            elif len(lowered)>2 and lowered[-2:]==["dnstt","invalid"]:
+            elif len(lowered)>=2 and lowered[-2:]==["dnstt","invalid"] and len(lowered)>2:
                 # Legacy DNSTT name-carrier responses commonly use the
                 # protocol's dnstt.invalid placeholder target.
                 suffix_count=2
@@ -272,19 +273,29 @@ def run_trial(qtype):
         sock.close()
 
 results=[]
-for i,qt in enumerate(QTYPES,1):
-    try:
-        item=run_trial(qt)
-    except Exception as exc:
-        item={"qtype":qt,"name":NAMES[qt],"status":"PROBE_ERROR","error":str(exc)}
-    results.append(item)
-    print(f"[{i}/{len(QTYPES)}] {NAMES[qt]}({qt}): {item['status']}",flush=True)
+for repetition in range(1,REPEATS+1):
+    for i,qt in enumerate(QTYPES,1):
+        try:
+            item=run_trial(qt)
+        except Exception as exc:
+            item={"qtype":qt,"name":NAMES[qt],"status":"PROBE_ERROR","error":str(exc)}
+        item["repetition"]=repetition
+        results.append(item)
+        print(f"[repeat {repetition}/{REPEATS} qtype {i}/{len(QTYPES)}] {NAMES[qt]}({qt}): {item['status']}",flush=True)
 
 summary={}
+by_qtype={}
 for item in results:
     summary[item["status"]]=summary.get(item["status"],0)+1
-report={"scope":"Live DNSTT-shaped E3 KCP PUSH followed by same-session E8 polls; captures DNS RDATA and checks matching KCP conv; no Noise handshake or application payload",
+    key=str(item["qtype"])
+    slot=by_qtype.setdefault(key,{"name":item["name"],"attempts":0,"ack":0,"push":0,"statuses":{}})
+    slot["attempts"]+=1
+    slot["ack"]+=item.get("totals",{}).get("acks",0)>0
+    slot["push"]+=item.get("totals",{}).get("pushes",0)>0
+    slot["statuses"][item["status"]]=slot["statuses"].get(item["status"],0)+1
+report={"scope":"Repeated live DNSTT-shaped E3 KCP PUSH followed by same-session E8 polls; captures DNS RDATA and checks matching KCP conv; no Noise handshake or application payload",
         "resolver":f"{RESOLVER}:{PORT}","zone_suffix":ZONE,"timeout_seconds":TIMEOUT,
-        "max_polls":MAX_POLLS,"qtypes":QTYPES,"summary":summary,"results":results}
+        "max_polls":MAX_POLLS,"repetitions_per_qtype":REPEATS,"qtypes":QTYPES,
+        "summary":summary,"by_qtype":by_qtype,"results":results}
 with open("live-rdata-kcp-report.json","w") as f: json.dump(report,f,indent=2)
 print("SUMMARY",json.dumps(summary,sort_keys=True))
