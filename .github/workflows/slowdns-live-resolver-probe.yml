@@ -1,10 +1,15 @@
 name: SlowDNS live UDP resolver baseline
 
 on:
+  push:
+    branches:
+      - research/slowdns-carrier-analysis
+    paths:
+      - .github/scripts/slowdns_live_resolver_probe.py
   workflow_dispatch:
     inputs:
       domain:
-        description: DNS name to probe
+        description: SlowDNS tunnel zone suffix
         required: true
         default: ns-sgt.vipreem.my.id
         type: string
@@ -24,7 +29,7 @@ permissions:
 
 jobs:
   probe:
-    name: Bounded DNS QTYPE and EDNS probe
+    name: DNSTT-shaped QTYPE and EDNS poll probe
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -35,7 +40,7 @@ jobs:
       - name: Checkout research branch
         uses: actions/checkout@v4
 
-      - name: Run low-rate UDP DNS baseline
+      - name: Run low-rate DNSTT poll probe
         run: |
           python3 .github/scripts/slowdns_live_resolver_probe.py \
             --domain "$DNS_DOMAIN" \

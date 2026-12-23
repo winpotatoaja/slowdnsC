@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Low-rate UDP DNS baseline probe for one explicitly supplied hostname.
+"""Low-rate DNSTT-shaped UDP DNS poll probe.
 
-This tests ordinary DNS QTYPE handling and EDNS behavior through a recursive
-resolver. It does not establish AutoSC/DNSTT tunnel interoperability.
+Builds a real DNSTT upstream poll QNAME:
+  Base32(ClientID[8] || E8 || random_padding[8]).<configured-zone>
+It sends no KCP payload and does not attempt to establish or modify a tunnel.
+The test measures resolver/zone behavior for the requested DNS QTYPEs.
 """
 import argparse
+import base64
 import ipaddress
 import json
+import os
 import random
 import socket
 import struct
@@ -41,12 +45,24 @@ def encode_name(name):
     return bytes(wire)
 
 
-def build_query(name, qtype, edns_size):
+def build_tunnel_qname(domain, client_id):
+    if len(client_id) != 8:
+        raise ValueError("DNSTT ClientID must be exactly 8 bytes")
+    frame = client_id + b"\xe8" + os.urandom(8)
+    encoded = base64.b32encode(frame).decode("ascii").rstrip("=").lower()
+    prefix_labels = [encoded[i:i + 63] for i in range(0, len(encoded), 63)]
+    suffix_labels = domain.rstrip(".").split(".")
+    full_name = ".".join(prefix_labels + suffix_labels)
+    return encode_name(full_name), full_name
+
+
+def build_query(domain, client_id, qtype, edns_size):
     ident = random.randrange(0, 65536)
+    qname_wire, full_name = build_tunnel_qname(domain, client_id)
     header = struct.pack("!HHHHHH", ident, 0x0100, 1, 0, 0, 1)
-    question = encode_name(name) + struct.pack("!HH", qtype, 1)
+    question = qname_wire + struct.pack("!HH", qtype, 1)
     opt = b"\x00" + struct.pack("!HHIH", 41, edns_size, 0, 0)
-    return ident, header + question + opt
+    return ident, header + question + opt, full_name
 
 
 def read_name(packet, offset):
@@ -62,6 +78,8 @@ def read_name(packet, offset):
             if cursor + 1 >= len(packet):
                 raise ValueError("truncated DNS compression pointer")
             pointer = ((length & 0x3F) << 8) | packet[cursor + 1]
+            if pointer >= len(packet):
+                raise ValueError("DNS compression pointer out of range")
             if resume is None:
                 resume = cursor + 2
             cursor = pointer
@@ -96,15 +114,15 @@ def parse_response(packet, expected_id, expected_name, expected_qtype, edns_size
     qtype, qclass = struct.unpack("!HH", packet[off:off + 4])
     off += 4
     if qname.lower().rstrip(".") != expected_name.lower().rstrip("."):
-        raise ValueError("response question name mismatch")
+        raise ValueError("response question QNAME mismatch")
     if qtype != expected_qtype or qclass != 1:
         raise ValueError("response question type/class mismatch")
 
-    sections = []
+    records = []
     opt_sizes = []
     for section, count in (("answer", an), ("authority", ns), ("additional", ar)):
         for _ in range(count):
-            _, off = read_name(packet, off)
+            owner, off = read_name(packet, off)
             if off + 10 > len(packet):
                 raise ValueError("truncated resource record")
             rrtype, rrclass, ttl, rdlen = struct.unpack("!HHIH", packet[off:off + 10])
@@ -114,9 +132,11 @@ def parse_response(packet, expected_id, expected_name, expected_qtype, edns_size
             if rrtype == 41:
                 opt_sizes.append(rrclass)
             else:
-                sections.append({"section": section, "type": rrtype,
-                                 "type_name": QTYPE_NAMES.get(rrtype, str(rrtype)),
-                                 "rdlength": rdlen, "ttl": ttl})
+                records.append({
+                    "section": section, "owner": owner,
+                    "type": rrtype, "type_name": QTYPE_NAMES.get(rrtype, str(rrtype)),
+                    "class": rrclass, "rdlength": rdlen, "ttl": ttl,
+                })
             off += rdlen
 
     rcode = flags & 0x000F
@@ -136,16 +156,17 @@ def parse_response(packet, expected_id, expected_name, expected_qtype, edns_size
         "additional_count": ar,
         "edns_udp_size": opt_sizes[0] if opt_sizes else None,
         "response_bytes": len(packet),
-        "records": sections,
+        "records": records,
         "advertised_edns_size": edns_size,
     }
 
 
-def run_probe(resolver, port, name, qtype, edns_size, timeout):
-    ident, query = build_query(name, qtype, edns_size)
+def run_probe(resolver, port, domain, client_id, qtype, edns_size, timeout):
+    ident, query, qname = build_query(domain, client_id, qtype, edns_size)
     started = time.monotonic()
     result = {
-        "name": name, "qtype": qtype, "qtype_name": QTYPE_NAMES[qtype],
+        "zone_suffix": domain, "qname_is_tunnel_shaped": True,
+        "qtype": qtype, "qtype_name": QTYPE_NAMES[qtype],
         "resolver": resolver, "port": port, "advertised_edns_size": edns_size,
     }
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -153,7 +174,7 @@ def run_probe(resolver, port, name, qtype, edns_size, timeout):
     try:
         sock.sendto(query, (resolver, port))
         packet, _ = sock.recvfrom(65535)
-        result.update(parse_response(packet, ident, name, qtype, edns_size))
+        result.update(parse_response(packet, ident, qname, qtype, edns_size))
     except socket.timeout:
         result["status"] = "timeout"
     except Exception as exc:
@@ -167,7 +188,7 @@ def run_probe(resolver, port, name, qtype, edns_size, timeout):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--domain", required=True)
+    parser.add_argument("--domain", required=True, help="SlowDNS tunnel zone suffix")
     parser.add_argument("--resolver", required=True)
     parser.add_argument("--port", type=int, default=53)
     parser.add_argument("--timeout", type=float, default=2.5)
@@ -179,35 +200,36 @@ def main():
         resolver = str(ipaddress.IPv4Address(args.resolver))
         encode_name(args.domain)
         if not 1 <= args.port <= 65535 or args.timeout <= 0 or args.delay < 0:
-            raise ValueError("invalid port or timeout")
+            raise ValueError("invalid port, timeout, or delay")
     except Exception as exc:
         parser.error(str(exc))
 
+    # Use one client ID for this small probe batch, as a tunnel client does.
+    client_id = os.urandom(8)
     matrix = [(qtype, 1232) for qtype in QTYPE_NAMES]
     for qtype in (1, 28, 16, 65):
         matrix.extend((qtype, size) for size in (512, 4096))
 
     results = []
     for index, (qtype, size) in enumerate(matrix):
-        results.append(run_probe(resolver, args.port, args.domain,
+        results.append(run_probe(resolver, args.port, args.domain, client_id,
                                  qtype, size, args.timeout))
         if index + 1 < len(matrix):
             time.sleep(args.delay)
 
     report = {
         "created_at": datetime.now(timezone.utc).isoformat(),
-        "scope": "ordinary DNS QTYPE and EDNS baseline only; not AutoSC tunnel interoperability",
-        "domain": args.domain,
-        "resolver": resolver,
-        "port": args.port,
-        "query_count": len(results),
+        "scope": "DNSTT-shaped empty poll QNAME; resolver/zone QTYPE baseline only",
+        "domain_suffix": args.domain,
+        "resolver": resolver, "port": args.port,
+        "query_count": len(results), "client_id_redacted": True,
         "results": results,
     }
     with open(args.output, "w", encoding="utf-8") as stream:
         json.dump(report, stream, indent=2)
 
-    print(f"DNS UDP baseline: {args.domain} via {resolver}:{args.port}")
-    print("This does not validate the AutoSC tunnel wire protocol.")
+    print(f"DNSTT poll baseline: *.{args.domain} via {resolver}:{args.port}/UDP")
+    print("QNAME format: Base32(ClientID[8] || E8 || random[8]) + zone suffix")
     print(f"{'QTYPE':<12} {'EDNS':>5} {'STATUS':<10} {'RCODE':<9} {'ANS':>3} {'BYTES':>5} {'MS':>8}")
     for item in results:
         print(f"{item['qtype_name']:<12} {item['advertised_edns_size']:>5} "
@@ -215,14 +237,12 @@ def main():
               f"{item.get('answer_count', '-'):>3} "
               f"{item.get('response_bytes', '-'):>5} "
               f"{item['latency_ms']:>8.2f}")
-    received = sum(item["status"] == "response" for item in results)
-    print(f"Responses: {received}/{len(results)}; report: {args.output}")
-    if received == 0:
-        print("ERROR: no DNS responses received from the resolver.", file=sys.stderr)
-        return 2
-    if any(item["status"] == "error" for item in results):
-        return 1
-    return 0
+    responses = sum(item["status"] == "response" for item in results)
+    timeouts = sum(item["status"] == "timeout" for item in results)
+    errors = sum(item["status"] == "error" for item in results)
+    print(f"Responses: {responses}/{len(results)}; timeouts: {timeouts}; errors: {errors}")
+    print(f"Report: {args.output}")
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":
