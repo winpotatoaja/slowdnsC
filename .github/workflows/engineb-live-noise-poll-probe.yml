@@ -1,4 +1,4 @@
-name: Engine B live XQ + Noise NK repeated-poll probe
+name: Engine B all-QTYPE XQ + Noise NK repeated-poll probe
 
 on:
   workflow_call:
@@ -24,9 +24,9 @@ permissions:
 
 jobs:
   live-poll:
-    name: Repeat XQ DATA and poll Engine B AUTO carriers
+    name: Repeat XQ DATA and poll all 14 Engine B QTYPE carriers
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Checkout research branch
         uses: actions/checkout@v4
@@ -66,7 +66,7 @@ jobs:
           import json
           from pathlib import Path
           r = json.loads(Path("engineb-live-noise-poll-report.json").read_text())
-          print("## Engine B repeated-poll XQ + Noise NK probe")
+          print("## Engine B all-QTYPE repeated-poll XQ + Noise NK probe")
           print()
           print(f"- Zone suffix: {r['domain']}")
           print(f"- Resolvers: {', '.join(r['resolvers'])}")
@@ -77,7 +77,7 @@ jobs:
           for s in r["sessions"]:
               print(f"| {s['resolver']} | {s['qtype']} ({s['qtype_code']}) | {s['attempt_count']} | {s['noise_nk_authenticated']} | {s['summary']} |")
           print()
-          print("> This targeted probe retransmits sequence 0 and polls for a response; it is not a complete multi-socket Engine B runtime clone.")
+          print("> The sweep covers all 14 selectable Engine B QTYPEs, retransmits sequence 0 and polls for a response; it is not a complete multi-socket Engine B runtime clone.")
           PY
           fi
 
@@ -85,7 +85,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: engineb-live-xq-noise-poll-report
+          name: engineb-live-xq-noise-all-qtypes-poll-report
           path: |
             engineb-live-noise-poll-report.json
             engineb-live-noise-poll-captures/
