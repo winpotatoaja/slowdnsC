@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Wpedantic
 CPPFLAGS += -Ivendor/kcp
 .PHONY: test clean
-all: build/test_blake2s build/slowdns build/test_httpcustom build/test_autosc_carriers build/test_autosc_dns build/test_httpcustom_udp build/test_kcp build/test_kcp_interop build/test_kcp_tunnel build/test_noise_kcp build/test_noise build/test_smux build/test_smux_session
+all: build/test_blake2s build/slowdns build/test_httpcustom build/test_autosc_carriers build/test_autosc_dns build/test_autosc_udp_interop build/test_httpcustom_udp build/test_kcp build/test_kcp_interop build/test_kcp_tunnel build/test_noise_kcp build/test_noise build/test_smux build/test_smux_session
 
 test: all
 	./build/test_blake2s
@@ -10,6 +10,7 @@ test: all
 	./build/test_httpcustom
 	./build/test_autosc_carriers
 	./build/test_autosc_dns
+	./build/test_autosc_udp_interop
 	./tests/run_httpcustom_udp.sh
 	./build/test_kcp
 	./tests/run_kcp_interop.sh
@@ -41,6 +42,10 @@ build/test_autosc_carriers: src/autosc_carriers.c tests/test_autosc_carriers.c i
 # Experimental AutoSC response and DNS-envelope adapter; host tests only.
 build/test_autosc_dns: src/autosc_carriers.c src/autosc_dns.c tests/test_autosc_dns.c include/autosc_carriers.h include/autosc_dns.h | build
 	$(CC) -Iinclude $(CFLAGS) -Werror src/autosc_carriers.c src/autosc_dns.c tests/test_autosc_dns.c -o $@
+
+# Loopback mock server verifies real UDP QNAME/frame and answer exchange; host-only.
+build/test_autosc_udp_interop: src/autosc_carriers.c src/autosc_dns.c tests/test_autosc_udp_interop.c include/autosc_carriers.h include/autosc_dns.h | build
+	$(CC) -Iinclude $(CFLAGS) -Werror src/autosc_carriers.c src/autosc_dns.c tests/test_autosc_udp_interop.c -pthread -o $@
 
 build/test_kcp_interop: vendor/kcp/ikcp.c vendor/kcp/ikcp.h tests/test_kcp_interop.c | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) vendor/kcp/ikcp.c tests/test_kcp_interop.c -o $@
