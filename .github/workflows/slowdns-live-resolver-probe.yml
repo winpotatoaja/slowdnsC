@@ -1,0 +1,58 @@
+name: SlowDNS live UDP resolver baseline
+
+on:
+  push:
+    branches:
+      - research/slowdns-carrier-analysis
+    paths:
+      - .github/scripts/slowdns_live_resolver_probe.py
+  workflow_dispatch:
+    inputs:
+      domain:
+        description: DNS name to probe
+        required: true
+        default: ns-sgt.vipreem.my.id
+        type: string
+      resolver:
+        description: IPv4 UDP DNS resolver
+        required: true
+        default: 1.1.1.1
+        type: string
+      port:
+        description: Resolver UDP port
+        required: true
+        default: "53"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Bounded DNS QTYPE and EDNS probe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      DNS_DOMAIN: \${{ inputs.domain || 'ns-sgt.vipreem.my.id' }}
+      DNS_RESOLVER: \${{ inputs.resolver || '1.1.1.1' }}
+      DNS_PORT: \${{ inputs.port || '53' }}
+    steps:
+      - name: Checkout research branch
+        uses: actions/checkout@v4
+
+      - name: Run low-rate UDP DNS baseline
+        run: |
+          python3 .github/scripts/slowdns_live_resolver_probe.py \
+            --domain "$DNS_DOMAIN" \
+            --resolver "$DNS_RESOLVER" \
+            --port "$DNS_PORT" \
+            --timeout 2.5 \
+            --output live-resolver-probe.json
+
+      - name: Upload DNS probe report
+        uses: actions/upload-artifact@v4
+        with:
+          name: slowdns-live-resolver-baseline
+          path: live-resolver-probe.json
+          if-no-files-found: error
+          retention-days: 14
