@@ -1,6 +1,12 @@
 name: SlowDNS live RDATA and KCP candidate probe
 
 on:
+  push:
+    branches:
+      - research/slowdns-carrier-analysis
+    paths:
+      - .github/scripts/slowdns_live_rdata_kcp_probe.py
+      - .github/workflows/slowdns-live-rdata-kcp-probe.yml
   workflow_dispatch:
 
 permissions:
