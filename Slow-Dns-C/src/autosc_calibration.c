@@ -83,12 +83,17 @@ int autosc_candidate_record(autosc_candidate_stats *stats,
                             uint32_t retransmissions,
                             uint32_t packets_sent,
                             uint64_t measured_at_unix) {
+    autosc_candidate_stats updated;
+
     if (!stats || !autosc_calibration_qtype_supported(stats->qtype) ||
         stats->attempts >= AUTOSC_CAL_MAX_SAMPLES)
         return -1;
 
-    if (add_u32(&stats->retransmissions, retransmissions) != 0 ||
-        add_u32(&stats->packets_sent, packets_sent) != 0)
+    /* Apply an observation to a private copy so rejected input cannot leave
+     * counters, totals or latency samples partially updated. */
+    updated = *stats;
+    if (add_u32(&updated.retransmissions, retransmissions) != 0 ||
+        add_u32(&updated.packets_sent, packets_sent) != 0)
         return -1;
 
     switch (outcome) {
@@ -96,34 +101,35 @@ int autosc_candidate_record(autosc_candidate_stats *stats,
         if (latency_ms == 0 || response_bytes == 0 ||
             decoded_payload_bytes == 0 || elapsed_ms == 0 ||
             packets_sent == 0 ||
-            stats->latency_count >= AUTOSC_CAL_MAX_SAMPLES ||
-            add_u64(&stats->decoded_payload_bytes_total,
+            updated.latency_count >= AUTOSC_CAL_MAX_SAMPLES ||
+            add_u64(&updated.decoded_payload_bytes_total,
                     decoded_payload_bytes) != 0 ||
-            add_u64(&stats->elapsed_ms_total, elapsed_ms) != 0)
+            add_u64(&updated.elapsed_ms_total, elapsed_ms) != 0)
             return -1;
-        stats->latency_ms[stats->latency_count++] = latency_ms;
-        if (response_bytes > stats->max_response_bytes)
-            stats->max_response_bytes = response_bytes;
-        if (add_u32(&stats->successes, 1u) != 0) return -1;
+        updated.latency_ms[updated.latency_count++] = latency_ms;
+        if (response_bytes > updated.max_response_bytes)
+            updated.max_response_bytes = response_bytes;
+        if (add_u32(&updated.successes, 1u) != 0) return -1;
         break;
     case AUTOSC_PROBE_TIMEOUT:
-        if (add_u32(&stats->timeouts, 1u) != 0) return -1;
+        if (add_u32(&updated.timeouts, 1u) != 0) return -1;
         break;
     case AUTOSC_PROBE_TRUNCATED:
-        if (add_u32(&stats->truncations, 1u) != 0) return -1;
+        if (add_u32(&updated.truncations, 1u) != 0) return -1;
         break;
     case AUTOSC_PROBE_MALFORMED:
-        if (add_u32(&stats->malformed, 1u) != 0) return -1;
+        if (add_u32(&updated.malformed, 1u) != 0) return -1;
         break;
     default:
         return -1;
     }
-    if (add_u32(&stats->attempts, 1u) != 0) return -1;
-    if (measured_at_unix > stats->measured_at_unix)
-        stats->measured_at_unix = measured_at_unix;
+    if (add_u32(&updated.attempts, 1u) != 0) return -1;
+    if (measured_at_unix > updated.measured_at_unix)
+        updated.measured_at_unix = measured_at_unix;
+
+    *stats = updated;
     return 0;
 }
-
 static void sort_u64(uint64_t *values, size_t count) {
     size_t i;
     for (i = 1; i < count; ++i) {
@@ -712,6 +718,7 @@ int autosc_profile_cache_load(const char *path,
     if (fclose(file) != 0) return -1;
     if (bytes == 0) return -1;
     buffer[bytes] = '\0';
+    if (memchr(buffer, '\0', bytes) != NULL) return -1;
 
     checksum_line = strstr(buffer, "C\t");
     if (!checksum_line ||
