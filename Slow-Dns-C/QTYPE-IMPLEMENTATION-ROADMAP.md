@@ -217,13 +217,15 @@ The first complete DNS-message adapter is now present on the research branch:
 - The response parser validates QR/opcode/RCODE/TC, question count and class, selected QTYPE, tunnel-zone suffix, answer owner/type/class, compressed names, RDLENGTH bounds and OPT records before invoking the RDATA codec.
 - The DNS transaction ID is intentionally not used to correlate tunnel packets, matching the upstream DNSTT client behavior.
 - `tests/test_autosc_dns.c` checks the exact upstream QNAME golden vector, all eight query QTYPEs, complete DNS response round trips, fragmented A/AAAA answers, resolver ID rewriting, malformed records and invalid DNS envelopes.
+- `tests/test_autosc_udp_interop.c` adds a real UDP loopback exchange with a local mock server. It decodes the Base32 QNAME and E3/E8 frame on the server side, validates ClientID/data or polling bytes, returns the selected RR response, and verifies client-side response decoding for all eight QTYPEs.
 - The AutoSC source and test targets are included in the host `make test` suite only. They remain excluded from `build/slowdns`, the OpenWrt package, legacy registry, CLI and LuCI.
 
 Local validation for the new adapter:
 - strict C11 build with `-Wall -Wextra -Wpedantic -Werror`: PASS
 - AddressSanitizer + UndefinedBehaviorSanitizer with leak detection: PASS
+- UDP loopback data exchange for all eight QTYPEs and an empty HTTPS poll: PASS
 
-**Gate still pending:** test the adapter against a clean-room local server implementation of the same protocol and complete at least one live client/server request-response exchange for each enabled RR. Resolver-specific filtering, truncation, and size limits must be measured before production integration.
+**Gate still pending:** this mock server uses the same response-RDATA encoder library and is not the actual AutoSC server. Interoperability against an independent clean-room server implementation or an authorized AutoSC server, and resolver-specific filtering/truncation/size measurements, remain necessary before production integration.
 
 ### Phase 4 — Adaptive calibration and session selection
 
