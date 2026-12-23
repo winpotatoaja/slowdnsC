@@ -8,7 +8,7 @@
 #include <string.h>
 
 /* Keep the proven AUTO order. This is the single source of truth for all
- * currently implemented QTYPE names, encoders, response decoders and prefixes. */
+ * currently implemented QTYPE names, encoders, response decoders and prefixes. The DNSTT label does not alter their existing wire layout. */
 static const hc_carrier_definition carriers[] = {
     { HC_QTYPE_TXT,   "TXT",   HC_CARRIER_QUERY_BASE32, HC_CARRIER_RESPONSE_TXT,    0 },
     { HC_QTYPE_NS,    "NS",    HC_CARRIER_QUERY_BASE32, HC_CARRIER_RESPONSE_NAME,   0 },
