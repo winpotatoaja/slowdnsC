@@ -42,7 +42,7 @@ int main(int argc, char **argv) {
     assert(sd_hc_dns_send(dns, packet, sizeof(packet)) == 0);
     rc = sd_hc_dns_recv(dns, echoed, sizeof(echoed), &echoed_len, 12000);
     if (rc != 1) {
-        fprintf(stderr, "HTTP Custom AUTO UDP receive returned rc=%d len=%zu\n",
+        fprintf(stderr, "DNSTT AUTO UDP receive returned rc=%d len=%zu\n",
                 rc, echoed_len);
         sd_hc_dns_close(dns);
         return 1;
@@ -54,6 +54,6 @@ int main(int argc, char **argv) {
     /* A 131-byte packet cannot fit the test zone's 130-byte AUTO MTU. */
     assert(sd_hc_dns_send(dns, packet, 131) != 0);
     sd_hc_dns_close(dns);
-    puts("HTTP Custom AUTO QTYPE selection and C/Go NS interoperability: PASS");
+    puts("DNSTT AUTO QTYPE selection and C/Go NS interoperability: PASS");
     return 0;
 }
