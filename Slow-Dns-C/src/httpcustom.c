@@ -1,4 +1,5 @@
 #include "httpcustom.h"
+#include "carrier_registry.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -185,65 +186,20 @@ static int compact_base64_encode(const uint8_t *src, size_t src_len,
 }
 
 int hc_parse_qtype(const char *text, uint16_t *qtype) {
-    char normalized[32];
-    size_t i, len;
-
-    if (!text || !qtype) return -1;
-    len = strlen(text);
-    if (!len || len >= sizeof(normalized)) return -1;
-    for (i = 0; i < len; ++i)
-        normalized[i] = (char)tolower((unsigned char)text[i]);
-    normalized[len] = '\0';
-
-    if (!strcmp(normalized, "auto") || !strcmp(normalized, "0"))
-        *qtype = HC_QTYPE_AUTO;
-    else if (!strcmp(normalized, "ns") || !strcmp(normalized, "2"))
-        *qtype = HC_QTYPE_NS;
-    else if (!strcmp(normalized, "cname") || !strcmp(normalized, "5"))
-        *qtype = HC_QTYPE_CNAME;
-    else if (!strcmp(normalized, "null") || !strcmp(normalized, "10"))
-        *qtype = HC_QTYPE_NULL;
-    else if (!strcmp(normalized, "mx") || !strcmp(normalized, "15"))
-        *qtype = HC_QTYPE_MX;
-    else if (!strcmp(normalized, "txt") || !strcmp(normalized, "16"))
-        *qtype = HC_QTYPE_TXT;
-    else if (!strcmp(normalized, "srv") || !strcmp(normalized, "33"))
-        *qtype = HC_QTYPE_SRV;
-    else
-        return -1;
-    return 0;
+    return hc_carrier_parse(text, qtype);
 }
 
 const char *hc_qtype_name(uint16_t qtype) {
-    switch (qtype) {
-    case HC_QTYPE_AUTO: return "AUTO";
-    case HC_QTYPE_NS: return "NS";
-    case HC_QTYPE_CNAME: return "CNAME";
-    case HC_QTYPE_NULL: return "NULL";
-    case HC_QTYPE_MX: return "MX";
-    case HC_QTYPE_TXT: return "TXT";
-    case HC_QTYPE_SRV: return "SRV";
-    default: return "UNKNOWN";
-    }
+    if (qtype == HC_QTYPE_AUTO) return "AUTO";
+    return hc_carrier_name(qtype);
 }
 
 int hc_is_supported_qtype(uint16_t qtype) {
-    return qtype == HC_QTYPE_NS || qtype == HC_QTYPE_CNAME ||
-           qtype == HC_QTYPE_NULL || qtype == HC_QTYPE_MX ||
-           qtype == HC_QTYPE_TXT || qtype == HC_QTYPE_SRV;
+    return hc_carrier_is_supported(qtype);
 }
 
 uint16_t hc_next_auto_qtype(uint16_t current) {
-    static const uint16_t order[] = {
-        HC_QTYPE_TXT, HC_QTYPE_NS, HC_QTYPE_CNAME,
-        HC_QTYPE_SRV, HC_QTYPE_MX, HC_QTYPE_NULL
-    };
-    size_t i;
-    for (i = 0; i < sizeof(order) / sizeof(order[0]); ++i) {
-        if (order[i] == current)
-            return order[(i + 1u) % (sizeof(order) / sizeof(order[0]))];
-    }
-    return order[0];
+    return hc_carrier_next_auto(current);
 }
 
 int hc_encode_frame(const uint8_t client_id[HC_CLIENT_ID_LEN],
@@ -276,13 +232,15 @@ int hc_encode_frame(const uint8_t client_id[HC_CLIENT_ID_LEN],
 
 int hc_transport_mtu(const char *domain, uint16_t qtype) {
     char labels[128][64];
+    const hc_carrier_definition *carrier;
     size_t count = 0, i;
     int capacity = 254;
     int encoded_capacity, frame_capacity, mtu;
 
-    if ((qtype != HC_QTYPE_AUTO && !hc_is_supported_qtype(qtype)) ||
-        domain_split(domain, labels, &count))
+    if (domain_split(domain, labels, &count))
         return 0;
+    carrier = hc_carrier_find(qtype == HC_QTYPE_AUTO ? HC_QTYPE_TXT : qtype);
+    if (!carrier) return 0;
     for (i = 0; i < count; ++i) {
         int len = (int)strlen(labels[i]);
         if (capacity < len + 1) return 0;
@@ -291,7 +249,7 @@ int hc_transport_mtu(const char *domain, uint16_t qtype) {
     if (capacity <= 0) return 0;
 
     encoded_capacity = capacity * 63 / 64;
-    if (qtype == HC_QTYPE_NULL)
+    if (carrier->query_encoding == HC_CARRIER_QUERY_COMPACT_BASE64)
         frame_capacity = encoded_capacity * 3 / 4;
     else
         frame_capacity = encoded_capacity * 5 / 8;
@@ -313,6 +271,7 @@ int hc_build_query(const uint8_t client_id[HC_CLIENT_ID_LEN],
     uint8_t dns_id[2];
     size_t domain_count = 0, encoded_len = 0, frame_len = 0;
     size_t query_count, pos = 0, i, offset = DNS_HEADER_LEN;
+    const hc_carrier_definition *carrier;
 
     if (!client_id || !domain || !out || !out_len ||
         (!packet && packet_len) ||
@@ -321,13 +280,15 @@ int hc_build_query(const uint8_t client_id[HC_CLIENT_ID_LEN],
         packet_len > (size_t)hc_transport_mtu(domain, qtype))
         return -1;
     if (qtype == HC_QTYPE_AUTO) qtype = HC_QTYPE_TXT;
+    carrier = hc_carrier_find(qtype);
+    if (!carrier) return -1;
 
     if (random_bytes(padding, packet_len ? 3u : 8u) ||
         hc_encode_frame(client_id, packet, packet_len, padding,
                         packet_len ? 3u : 8u, frame, sizeof(frame), &frame_len))
         return -1;
 
-    if (qtype == HC_QTYPE_NULL) {
+    if (carrier->query_encoding == HC_CARRIER_QUERY_COMPACT_BASE64) {
         if (compact_base64_encode(frame, frame_len, encoded,
                                   sizeof(encoded), &encoded_len))
             return -1;
@@ -563,6 +524,7 @@ int hc_decode_response(const uint8_t *wire, size_t wire_len,
     uint16_t flags, qd, answer_count, authority_count, additional_count;
     uint8_t *all = NULL;
     uint16_t question_qtype = 0;
+    const hc_carrier_definition *carrier;
 
     if (!wire || !payload || !payload_len || wire_len < DNS_HEADER_LEN ||
         domain_split(domain, domain_labels, &domain_count))
@@ -571,7 +533,8 @@ int hc_decode_response(const uint8_t *wire, size_t wire_len,
     *payload_len = 0;
     if (qtype == HC_QTYPE_AUTO)
         qtype = hc_response_qtype(wire, wire_len, 0);
-    if (!hc_is_supported_qtype(qtype)) return -1;
+    carrier = hc_carrier_find(qtype);
+    if (!carrier) return -1;
 
     flags = read_be16(wire + 2);
     if (!(flags & 0x8000u) || (flags & 0x000Fu)) return 0;
@@ -614,8 +577,8 @@ int hc_decode_response(const uint8_t *wire, size_t wire_len,
             class_code == DNS_CLASS_IN &&
             name_has_suffix(&owner, domain_labels, domain_count, &prefix) &&
             prefix > 0) {
-            switch (qtype) {
-            case HC_QTYPE_NULL:
+            switch (carrier->response_encoding) {
+            case HC_CARRIER_RESPONSE_OPAQUE:
                 part = malloc(rdlen ? rdlen : 1u);
                 if (part) {
                     if (rdlen) memcpy(part, wire + rd, rdlen);
@@ -623,24 +586,14 @@ int hc_decode_response(const uint8_t *wire, size_t wire_len,
                     decode_rc = 0;
                 }
                 break;
-            case HC_QTYPE_TXT:
+            case HC_CARRIER_RESPONSE_TXT:
                 decode_rc = decode_txt_rdata(wire, rd, rdlen,
                                              &part, &part_len);
                 break;
-            case HC_QTYPE_NS:
-            case HC_QTYPE_CNAME:
+            case HC_CARRIER_RESPONSE_NAME:
                 decode_rc = decode_name_carrier(
-                    wire, wire_len, rd, rdlen, 0, domain_labels,
-                    domain_count, &part, &part_len);
-                break;
-            case HC_QTYPE_MX:
-                decode_rc = decode_name_carrier(
-                    wire, wire_len, rd, rdlen, 2, domain_labels,
-                    domain_count, &part, &part_len);
-                break;
-            case HC_QTYPE_SRV:
-                decode_rc = decode_name_carrier(
-                    wire, wire_len, rd, rdlen, 6, domain_labels,
+                    wire, wire_len, rd, rdlen,
+                    carrier->response_prefix_len, domain_labels,
                     domain_count, &part, &part_len);
                 break;
             default:
