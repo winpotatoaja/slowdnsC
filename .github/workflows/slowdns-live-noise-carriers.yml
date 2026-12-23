@@ -2,6 +2,26 @@ name: SlowDNS live Noise NK carrier check
 
 on:
   workflow_dispatch:
+    inputs:
+      domain:
+        description: SlowDNS tunnel zone suffix
+        required: true
+        default: ns-sgt.vipreem.my.id
+        type: string
+      resolver:
+        description: IPv4 UDP DNS resolver
+        required: true
+        default: 1.1.1.1
+        type: string
+      port:
+        description: Resolver UDP port
+        required: true
+        default: "53"
+        type: string
+      server_pubkey:
+        description: 64-character Noise NK server public key (hex)
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -12,10 +32,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      DNS_DOMAIN: ns-sgt.vipreem.my.id
-      DNS_RESOLVER: 1.1.1.1
-      DNS_PORT: "53"
+      DNS_DOMAIN: ${{ inputs.domain || 'ns-sgt.vipreem.my.id' }}
+      DNS_RESOLVER: ${{ inputs.resolver || '1.1.1.1' }}
+      DNS_PORT: ${{ inputs.port || '53' }}
       HANDSHAKE_TIMEOUT_MS: "12000"
+      SERVER_PUBKEY: ${{ inputs.server_pubkey }}
     steps:
       - name: Checkout research branch
         uses: actions/checkout@v4
@@ -36,7 +57,7 @@ jobs:
         run: |
           ./build/slowdns-live-noise-carrier-probe \
             "$DNS_RESOLVER:$DNS_PORT" "$DNS_DOMAIN" \
-            "${SERVER_PUBKEY:?Set SERVER_PUBKEY in workflow input or secret}" "$HANDSHAKE_TIMEOUT_MS" \
+            "$SERVER_PUBKEY" "$HANDSHAKE_TIMEOUT_MS" \
             live-noise-carrier-report.json
 
       - name: Add results to job summary
