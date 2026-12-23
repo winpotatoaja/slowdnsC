@@ -82,16 +82,18 @@ The experimental C adapter supports exactly these eight types and deliberately d
 
 The tests include the exact upstream QNAME golden vector, query construction for all eight QTYPEs, empty polling frames, complete DNS response round trips, A/AAAA multi-answer responses, DNS transaction-ID rewrites, and malformed header/name/owner/type/class/RDLENGTH/OPT cases. RDATA tests also cover fragment reordering, exact duplicates, conflicting duplicates, missing fragments, invalid SVCB fields, empty payloads, and the 256-fragment limits.
 
+`tests/test_autosc_udp_interop.c` performs a real loopback UDP request/response with a separate reference-server implementation. Its server-side parser independently decodes the QNAME and E3/E8 frame, while its response encoder independently constructs A/AAAA fragments, opaque RDATA for CERT/SSHFP/TLSA/OPENPGPKEY, and SVCB/HTTPS parameters. It deliberately does not call the production `autosc_carrier_encode_answers()`; the production DNS/RDATA decoder must consume the server-generated wire response.
+
 Local validation:
 - strict C11 build with `-Wall -Wextra -Wpedantic -Werror`: PASS
 - AddressSanitizer + UndefinedBehaviorSanitizer with leak detection: PASS
 
-These are deterministic local fixtures, not packet captures or end-to-end exchanges with a live AutoSC server.
+The loopback test is a clean-room, test-only reference server and client exchange over real UDP sockets. It is not a packet capture or a live exchange with the vendor's AutoSC server, and it does not exercise public recursive resolvers.
 
 ## Still unverified
 
 1. Request-side negotiation or capability discovery, if required by the target server beyond the standard DNSTT QNAME frame.
-2. A clean-room local server/client round-trip with a server that implements the same eight response RDATA layouts.
+2. Interoperability against the actual AutoSC target server (or independently captured authoritative server fixtures). The new local reference server validates the candidate layout but is not the vendor's server.
 3. Resolver handling, filtering, record rewriting, response-size limits and truncation for each RR.
 4. KCP/Noise end-to-end interoperability with a server the user owns or is authorized to test.
 
@@ -99,4 +101,4 @@ The proprietary application-lock/host-authentication mechanism is outside this c
 
 ## Status
 
-The uplink QNAME frame, complete DNS message adapter, and response-RDATA codecs are documented and implemented as an isolated experiment. **Phase 3 remains partial** until a compatible local server/client exchange and resolver compatibility have been demonstrated. No new RR is enabled in the production legacy DNSTT path.
+The uplink QNAME frame, complete DNS message adapter, response-RDATA codecs, and an independent local UDP reference-server fixture are implemented as an isolated experiment. **Phase 3 remains partial** pending validation against the actual/authorized target server and resolver-specific filtering, rewriting, truncation and response-size behavior. No new RR is enabled in the production legacy DNSTT path.
