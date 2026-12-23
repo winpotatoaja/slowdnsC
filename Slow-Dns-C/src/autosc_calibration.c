@@ -320,8 +320,25 @@ int autosc_calibration_rank(const autosc_candidate_stats *candidates,
         ranked[i].score_basis_points = (uint32_t)(weighted / 10000u);
     }
     qsort(ranked, work_count, sizeof(ranked[0]), rank_compare);
-    copy_count = work_count < out_capacity ? work_count : out_capacity;
-    if (copy_count) memcpy(out, ranked, copy_count * sizeof(ranked[0]));
+    {
+        autosc_ranked_candidate best_per_qtype[AUTOSC_CAL_MAX_QTYPES];
+        size_t unique_count = 0;
+        for (i = 0; i < work_count; ++i) {
+            size_t j;
+            int seen = 0;
+            for (j = 0; j < unique_count; ++j) {
+                if (best_per_qtype[j].qtype == ranked[i].qtype) {
+                    seen = 1;
+                    break;
+                }
+            }
+            if (!seen && unique_count < AUTOSC_CAL_MAX_QTYPES)
+                best_per_qtype[unique_count++] = ranked[i];
+        }
+        copy_count = unique_count < out_capacity ? unique_count : out_capacity;
+        if (copy_count)
+            memcpy(out, best_per_qtype, copy_count * sizeof(best_per_qtype[0]));
+    }
     *out_count = copy_count;
     return 0;
 }
@@ -378,6 +395,8 @@ int autosc_probe_plan_next(autosc_probe_plan *plan, autosc_probe_spec *out) {
     *out = plan->probes[plan->cursor++];
     return 1;
 }
+
+static int cache_ranked_valid(const autosc_ranked_candidate *r);
 
 int autosc_selector_init(autosc_selector *selector,
                          const autosc_ranked_candidate *ranked,

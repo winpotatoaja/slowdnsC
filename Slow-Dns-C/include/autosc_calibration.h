@@ -124,8 +124,9 @@ int autosc_candidate_record(autosc_candidate_stats *stats,
                             uint32_t packets_sent,
                             uint64_t measured_at_unix);
 
-/* Rank only QTYPEs explicitly present in allowed_qtypes. Returns zero even
- * when no candidate passes the eligibility policy; out_count will be zero. */
+/* Rank only QTYPEs explicitly present in allowed_qtypes. If several EDNS/QNAME
+ * configurations exist for one QTYPE, return only its highest-scoring one.
+ * Returns zero even when no candidate is eligible. */
 int autosc_calibration_rank(const autosc_candidate_stats *candidates,
                             size_t candidate_count,
                             const uint16_t *allowed_qtypes,
@@ -145,8 +146,8 @@ int autosc_probe_plan_init(autosc_probe_plan *plan,
                            size_t max_probes);
 int autosc_probe_plan_next(autosc_probe_plan *plan, autosc_probe_spec *out);
 
-/* The selector consumes already-ranked candidates. It does not rotate a
- * locked session. The caller may set packet_validated only after DNS envelope,
+/* The selector consumes the best ranked configuration per QTYPE. It does not
+ * rotate a locked session. The caller may set packet_validated only after DNS envelope,
  * payload framing and matching KCP PUSH validation are all successful. */
 int autosc_selector_init(autosc_selector *selector,
                          const autosc_ranked_candidate *ranked,
