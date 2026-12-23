@@ -1,49 +1,81 @@
 # SlowDNS APK Research Archive
 
-This directory contains the persistent, text-based artifacts produced while inspecting two user-supplied Android packages. Neutral labels are used throughout:
+This directory contains persistent text-based inspection artifacts for two user-supplied Android packages. They use neutral research labels:
 
-- **Engine A**: the APKM bundle with arm64-v8a and armeabi-v7a splits.
-- **Engine B**: the standalone APK containing the Go DNSTT client library.
+- **Engine A** — `Engine-A.apkm`, an APKM container with a base APK and ABI/resource splits.
+- **Engine B** — `Engine-B.apk`, a standalone APK.
 
-The archive is intended to let future sessions continue the analysis without depending on the original chat session or its temporary extraction directory.
+The archive lets future sessions continue static analysis without depending on temporary files from the original chat session.
 
 ## Contents
 
 | Path | Contents |
 |---|---|
-| `input-checksums.sha256` | SHA-256 fingerprints of the two supplied input packages. |
-| `engine-a/dex-inspection.txt` | Targeted DEX strings, classes, method signatures, and fields from all five DEX files inspected for Engine A. |
-| `engine-a/go-build-info.txt` | Go build metadata and embedded module/dependency versions from the arm64 native library. |
-| `engine-a/native-symbol-evidence.txt` | Filtered printable native symbol/string evidence for calibration, short-TXT, ST-query, and session-related routines. |
-| `engine-a/extracted-file-inventory.txt` | Extraction counts, total size, DEX and native-library inventory summary. |
-| `engine-a/oss-notices.md` | The OSS notice file bundled with the supplied package. |
-| `engine-b/dex-inspection.txt` | Targeted DEX strings, the `SlowDnsRecordType` enum fields, configuration fields, and related method signatures. |
-| `engine-b/go-build-info.txt` | Go build metadata, VCS revision, and embedded module/dependency versions for the DNSTT client library. |
-| `engine-b/native-symbol-evidence.txt` | Filtered native strings identifying record selection and the `dns/sc_records.go` code path. |
-| `engine-b/extracted-file-inventory.txt` | Extraction counts, total size, DEX and native-library inventory summary. |
-| `engine-b/slowdns-notices-manifest.txt` | Provenance, size, first line, and SHA-256 of the bundled SlowDNS notice. |
-| `tools/dex_metadata_inspector.py` | Small Python parser used to extract targeted DEX metadata from DEX files. |
+| `input-checksums.sha256` | SHA-256 fingerprints of the original packages under neutral filenames. |
+| `engine-a/` | Engine A DEX, Go build, native-symbol, extraction, and notice-manifest evidence. |
+| `engine-b/` | Engine B DEX, Go build, native-symbol, extraction, and notice-manifest evidence. |
+| `tools/unpack_engines.py` | Safe APK/APKM extraction, inventory generation, and optional metadata collection. |
+| `tools/dex_metadata_inspector.py` | Targeted DEX metadata parser; it does not decompile application code. |
+
+## Input filenames
+
+Place the inputs in one directory with these exact names:
+
+- `Engine-A.apkm`
+- `Engine-B.apk`
+
+Renaming only changes the file names. It does not change the binary contents, package identifiers, signatures, or copyright status. The APK/APKM binaries are not currently included in this repository; only inspection reports and tools are stored here.
+
+## Re-run extraction
+
+Python 3 is sufficient for unpacking. Optional Go build metadata and native string collection require the `go` and `strings` utilities.
+
+Unpack both packages:
+
+```sh
+python3 tools/unpack_engines.py --input-dir ./source-apks --output-dir ./unpacked-engines
+```
+
+Unpack only one package:
+
+```sh
+python3 tools/unpack_engines.py --engine a --input-dir ./source-apks
+python3 tools/unpack_engines.py --engine b --input-dir ./source-apks
+```
+
+Use `--force` only when intentionally replacing existing Engine-A / Engine-B output folders. An explicit source path can also be supplied with `--engine-a-file` or `--engine-b-file`.
+
+Expected output:
+
+```text
+unpacked-engines/
+├── Engine-A/
+│   ├── container-metadata/
+│   ├── split-apks/
+│   │   ├── base/
+│   │   └── split_config.*
+│   ├── dex-inspection.txt
+│   ├── go-build-info.txt
+│   ├── native-symbol-evidence.txt
+│   └── file-inventory.tsv
+├── Engine-B/
+│   └── apk/
+│       ├── classes.dex
+│       └── lib/
+└── unpack-summary.json
+```
+
+The extractor checks ZIP CRCs and rejects path traversal, non-regular ZIP members, and expanded data above its safety limits. It does not execute APK code. The DEX inspector prints selected strings, class fields, and method signatures; it is not a Java/Kotlin decompiler.
 
 ## Evidence limits
 
 - This is a **static inspection archive**, not a decompiled source-code distribution.
-- The original APK/APKM files, DEX binaries, native `.so` libraries, compiled resources, and proprietary application assets are deliberately not committed here. Extraction inventory files are summaries rather than full file-by-file archives.
-- Native symbol names and printable strings are evidence that names/data are present in the binary; they do not, by themselves, prove the full behavior or exact wire encoding.
+- The original APK/APKM files, DEX binaries, native `.so` libraries, compiled resources, and proprietary application assets are deliberately not committed here.
+- Native symbol names and printable strings are evidence that names/data are present in a binary; they do not, by themselves, prove full behavior or exact wire encoding.
 - The Engine B enum lists selectable DNS RR names, but actual interoperability still requires client/server test vectors.
-- No comparative runtime throughput or latency benchmark was performed as part of this static archive.
-- `input-checksums.sha256` can be used to verify that a subsequently supplied source package is byte-for-byte identical to the one inspected. The original inputs must be supplied again for deeper binary-level work. Bundled broad OSS notices are recorded by manifest and fingerprint rather than copied in full.
-
-## Reproducibility
-
-The DEX inspector can be run with Python 3 against extracted DEX files:
-
-```sh
-python3 tools/dex_metadata_inspector.py --engine a path/to/classes.dex
-# or use --engine b for Engine B
-```
-
-The parser prints only targeted strings and selected class signatures relevant to the inspection. Native build metadata was collected with `go version -m`; focused symbol/string evidence was collected with `strings` and text filtering.
+- No comparative runtime throughput or latency benchmark was performed.
+- `input-checksums.sha256` verifies that a re-supplied input is byte-for-byte identical to the package previously inspected. Original package files are still required for deeper binary-level work.
 
 ## Naming policy
 
-Engine A and Engine B are research labels only. Future project modules, C source files, configuration keys, and LuCI labels must use neutral names and must not reuse either application's brand or package identity.
+Engine A and Engine B are research labels only. Future project modules, C source files, configuration keys, and LuCI labels must use neutral names. Standard DNS RR names remain protocol identifiers.
