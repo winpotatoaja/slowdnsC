@@ -114,7 +114,7 @@ The caller controls the cache path and expiry duration. No persistent path is wi
 
 ## Validation and remaining work
 
-The host test target covers probe-matrix bounds, invalid QTYPE/EDNS/QNAME combinations, allowlist enforcement, reliability/truncation/malformed/response-size gates, throughput-vs-latency ranking, p50/p95 calculations, selector lock and session-failure behavior, per-profile cache isolation, expiry, file permissions and checksum corruption. It also verifies that rejected observations leave all counters and totals unchanged, and that cache files containing embedded NUL bytes are rejected rather than parsed as a valid prefix.
+The host test target covers probe-matrix bounds, invalid QTYPE/EDNS/QNAME combinations, allowlist enforcement, reliability/truncation/malformed/response-size gates, throughput-vs-latency ranking, p50/p95 calculations, selector lock and session-failure behavior, per-profile cache isolation, expiry, file permissions and checksum corruption. It also verifies that rejected observations leave all counters and totals unchanged, inconsistent aggregate counters are rejected before latency-array access (including 32-bit counter-sum overflow and oversized latency counts), and cache files containing embedded NUL bytes are rejected rather than parsed as a valid prefix.
 
 GitHub Actions run [#215](https://github.com/winpotatoaja/superlite_core/actions/runs/51250738024) passed the full C protocol suite and ASan/UBSan. The same run also cross-compiled and inspected the OpenWrt 25.12.5 x86_64 SlowDNS package and uploaded the `slowdns-openwrt-25.12.5-x86_64` artifact.
 
