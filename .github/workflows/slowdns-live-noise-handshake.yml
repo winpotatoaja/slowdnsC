@@ -35,7 +35,7 @@ jobs:
       DNS_DOMAIN: ${{ inputs.domain || 'ns-sgt.vipreem.my.id' }}
       DNS_RESOLVER: ${{ inputs.resolver || '1.1.1.1' }}
       DNS_PORT: ${{ inputs.port || '53' }}
-      SERVER_PUBKEY: ${{ inputs.server_pubkey }}
+      SERVER_PUBKEY: ${{ inputs.server_pubkey || '0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12' }}
     steps:
       - name: Checkout research branch
         uses: actions/checkout@v4
@@ -59,7 +59,7 @@ jobs:
             -lcrypto -lpthread \
             -o /tmp/slowdns-live-noise-probe
 
-      - name: Run one Noise NK handshake attempt per proven KCP carrier
+      - name: Run Noise NK handshake across all registered QTYPE candidates
         run: |
           /tmp/slowdns-live-noise-probe \
             "$DNS_RESOLVER:$DNS_PORT" \
@@ -87,7 +87,7 @@ jobs:
           for item in report["trials"]:
               print(f"| {item['qtype']} | {item['status']} | {item['elapsed_ms']} ms |")
           print()
-          print("> A successful result confirms the Noise NK handshake over the tested KCP/DNS carrier. This probe sends no application payload.")
+          print("> This scan covers QTYPE codes 1-255 plus individually assigned higher codes. A success confirms the Noise NK handshake. No application payload is sent.")
           PY
           fi
 
