@@ -217,7 +217,7 @@ The first complete DNS-message adapter is now present on the research branch:
 - The response parser validates QR/opcode/RCODE/TC, question count and class, selected QTYPE, tunnel-zone suffix, answer owner/type/class, compressed names, RDLENGTH bounds and OPT records before invoking the RDATA codec.
 - The DNS transaction ID is intentionally not used to correlate tunnel packets, matching the upstream DNSTT client behavior.
 - `tests/test_autosc_dns.c` checks the exact upstream QNAME golden vector, all eight query QTYPEs, complete DNS response round trips, fragmented A/AAAA answers, resolver ID rewriting, malformed records and invalid DNS envelopes.
-- `tests/test_autosc_udp_interop.c` adds a real UDP loopback exchange with a local mock server. It decodes the Base32 QNAME and E3/E8 frame on the server side, validates ClientID/data or polling bytes, returns the selected RR response, and verifies client-side response decoding for all eight QTYPEs.
+- `tests/test_autosc_udp_interop.c` adds a real UDP loopback exchange with an independent local reference server. The server has its own Base32 QNAME/E3/E8 parser, validates ClientID/data or polling bytes, serializes complete DNS responses, and independently emits A/AAAA fragments, opaque CERT/SSHFP/TLSA/OPENPGPKEY RDATA, and SVCB/HTTPS parameters. It does not call the production `autosc_carrier_encode_answers()` or `autosc_carrier_free_records()`; the client-side production DNS/RDATA decoder consumes the independently generated wire response.
 - The AutoSC source and test targets are included in the host `make test` suite only. They remain excluded from `build/slowdns`, the OpenWrt package, legacy registry, CLI and LuCI.
 
 Local validation for the new adapter:
@@ -225,7 +225,7 @@ Local validation for the new adapter:
 - AddressSanitizer + UndefinedBehaviorSanitizer with leak detection: PASS
 - UDP loopback data exchange for all eight QTYPEs and an empty HTTPS poll: PASS
 
-**Gate still pending:** this mock server uses the same response-RDATA encoder library and is not the actual AutoSC server. Interoperability against an independent clean-room server implementation or an authorized AutoSC server, and resolver-specific filtering/truncation/size measurements, remain necessary before production integration.
+**Gate still pending:** the loopback fixture is now an independent, project-defined reference server and no longer shares the production response-RDATA encoder. It validates the documented candidate wire format end to end over UDP, but it is not the actual AutoSC server and cannot establish compatibility with an external AutoSC implementation. Interoperability against an authorized AutoSC server (or independently published server vectors), plus resolver-specific filtering/truncation/size measurements, remain necessary before production integration.
 
 ### Phase 4 — Adaptive calibration and session selection
 

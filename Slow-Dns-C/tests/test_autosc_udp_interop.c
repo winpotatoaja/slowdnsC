@@ -44,6 +44,117 @@ static void write32(uint8_t *p, uint32_t v) {
     p[3] = (uint8_t)v;
 }
 
+
+/*
+ * Independent server-side encoder for this loopback fixture.
+ *
+ * Deliberately do not call autosc_carrier_encode_answers(): the server emits
+ * DNS RDATA using its own code so the client decoder is not merely tested
+ * against output produced by the same implementation.
+ */
+static void independent_server_free_answers(autosc_rr_record *records,
+                                            size_t count) {
+    size_t i;
+    if (!records) return;
+    for (i = 0; i < count; ++i) free(records[i].rdata);
+    free(records);
+}
+
+static int independent_server_encode_answers(uint16_t qtype,
+                                             const uint8_t *payload,
+                                             size_t payload_len,
+                                             autosc_rr_record **out,
+                                             size_t *out_count) {
+    autosc_rr_record *records = NULL;
+    uint8_t *framed = NULL;
+    size_t count = 1, i;
+
+    if (!out || !out_count || (!payload && payload_len != 0)) return -1;
+    *out = NULL;
+    *out_count = 0;
+
+    if (qtype == QTYPE_A || qtype == QTYPE_AAAA) {
+        const size_t fragment_size = qtype == QTYPE_A ? 3u : 15u;
+        const size_t max_payload = qtype == QTYPE_A ? 766u : 3838u;
+        size_t framed_len;
+
+        if (payload_len > max_payload) return -1;
+        framed_len = payload_len + 2u;
+        framed = (uint8_t *)calloc(1, framed_len);
+        if (!framed) return -1;
+        framed[0] = (uint8_t)(payload_len >> 8);
+        framed[1] = (uint8_t)payload_len;
+        if (payload_len) memcpy(framed + 2u, payload, payload_len);
+        count = (framed_len + fragment_size - 1u) / fragment_size;
+        if (count == 0) count = 1;
+        if (count > 256u) {
+            free(framed);
+            return -1;
+        }
+        records = (autosc_rr_record *)calloc(count, sizeof(*records));
+        if (!records) {
+            free(framed);
+            return -1;
+        }
+        for (i = 0; i < count; ++i) {
+            size_t offset = i * fragment_size;
+            size_t remaining = framed_len > offset ? framed_len - offset : 0;
+            size_t copy_len = remaining < fragment_size ? remaining : fragment_size;
+            records[i].rdata = (uint8_t *)calloc(1, fragment_size + 1u);
+            if (!records[i].rdata) {
+                free(framed);
+                independent_server_free_answers(records, count);
+                return -1;
+            }
+            records[i].rdata[0] = (uint8_t)i;
+            if (copy_len) memcpy(records[i].rdata + 1u, framed + offset, copy_len);
+            records[i].rdlength = fragment_size + 1u;
+        }
+        free(framed);
+    } else if (qtype == QTYPE_CERT || qtype == QTYPE_SSHFP ||
+               qtype == QTYPE_TLSA || qtype == QTYPE_OPENPGPKEY) {
+        if (payload_len > 65535u) return -1;
+        records = (autosc_rr_record *)calloc(1, sizeof(*records));
+        if (!records) return -1;
+        if (payload_len) {
+            records[0].rdata = (uint8_t *)malloc(payload_len);
+            if (!records[0].rdata) {
+                free(records);
+                return -1;
+            }
+            memcpy(records[0].rdata, payload, payload_len);
+        }
+        records[0].rdlength = payload_len;
+    } else if (qtype == QTYPE_SVCB || qtype == QTYPE_HTTPS) {
+        if (payload_len > 65535u) return -1;
+        records = (autosc_rr_record *)calloc(1, sizeof(*records));
+        if (!records) return -1;
+        records[0].rdlength = 7u + payload_len;
+        records[0].rdata = (uint8_t *)calloc(1, records[0].rdlength);
+        if (!records[0].rdata) {
+            free(records);
+            return -1;
+        }
+        /* SvcPriority=1, TargetName=root, SvcParamKey=65280. */
+        write16(records[0].rdata, 1u);
+        records[0].rdata[2] = 0;
+        write16(records[0].rdata + 3u, 65280u);
+        write16(records[0].rdata + 5u, (uint16_t)payload_len);
+        if (payload_len) memcpy(records[0].rdata + 7u, payload, payload_len);
+    } else {
+        return -1;
+    }
+
+    for (i = 0; i < count; ++i) {
+        records[i].type = qtype;
+        records[i].class_code = 1u;
+        records[i].ttl = 60u;
+    }
+    *out = records;
+    *out_count = count;
+    return 0;
+}
+
 static int base32_value(uint8_t c) {
     if (c >= 'a' && c <= 'z') return (int)(c - 'a');
     if (c >= 'A' && c <= 'Z') return (int)(c - 'A');
@@ -213,15 +324,15 @@ static void *mock_autosc_server(void *arg) {
         ctx->result = -1;
         return NULL;
     }
-    if (autosc_carrier_encode_answers(ctx->expected_qtype, reply_payload,
-                                      sizeof(reply_payload), 60,
-                                      &records, &record_count) != 0) {
+    if (independent_server_encode_answers(ctx->expected_qtype, reply_payload,
+                                          sizeof(reply_payload),
+                                          &records, &record_count) != 0) {
         ctx->result = -1;
         return NULL;
     }
     response_len = build_response(query, (size_t)n, records, record_count,
                                   response, sizeof(response));
-    autosc_carrier_free_records(records, record_count);
+    independent_server_free_answers(records, record_count);
     if (!response_len || sendto(ctx->fd, response, response_len, 0,
                                 (struct sockaddr *)&peer, peer_len) != (ssize_t)response_len) {
         ctx->result = -1;
@@ -321,6 +432,6 @@ int main(void) {
         fprintf(stderr, "loopback polling exchange failed\n");
         return 1;
     }
-    puts("AutoSC UDP loopback Phase 3 interoperability tests: PASS");
+    puts("AutoSC independent UDP server interoperability tests: PASS");
     return 0;
 }
