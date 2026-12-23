@@ -1,0 +1,234 @@
+# Slow-Dns-C QTYPE Implementation Roadmap
+
+## Executive decision
+
+Do not append all Engine B RR names to the existing HTTP Custom QTYPE switch. The current C client implements a specific HTTP Custom wire protocol. Engine B's 14 selectable record types are exposed by a DNSTT client with AutoSC record extensions. The RR number is only the DNS type field; the payload layout inside RDATA is a separate protocol contract.
+
+The implementation should separate:
+
+1. **Protocol profile** — HTTP Custom versus a future AutoSC/DNSTT-compatible carrier protocol.
+2. **Carrier/RR type** — the DNS RR identifier selected inside a protocol profile.
+3. **Selection strategy** — fixed, AUTO fallback, or calibrated/observed selection.
+
+This allows both research directions to be adapted without breaking current HTTP Custom servers.
+
+## Audit of the current repository
+
+The audited branch contains an established HTTP Custom client path:
+
+- `Slow-Dns-C/include/httpcustom.h`
+- `Slow-Dns-C/src/httpcustom.c`
+- `Slow-Dns-C/src/httpcustom_udp.c`
+- `Slow-Dns-C/src/main.c`
+- matching Go reference path in `Slow-Dns/slowdns/httpcustom.go`
+- regression tests in `Slow-Dns-C/tests/test_httpcustom.c`
+
+The internal AUTO sentinel is `0`; it is not sent as a DNS QTYPE. The currently implemented RR types are:
+
+| RR | Decimal type | Current HTTP Custom support | Existing RDATA interpretation |
+|---|---:|---|---|
+| NS | 2 | Yes | Base32 data in target DNS name |
+| CNAME | 5 | Yes | Base32 data in target DNS name |
+| NULL | 10 | Yes | Custom compact Base64 in opaque RDATA |
+| MX | 15 | Yes | 2-byte MX preference followed by Base32 target name |
+| TXT | 16 | Yes | Concatenated DNS character-string chunks |
+| SRV | 33 | Yes | 6-byte SRV prefix followed by Base32 target name |
+
+The current HTTP Custom AUTO order is TXT, NS, CNAME, SRV, MX, NULL. It probes every 2 seconds, replays a bounded set of initial KCP PUSH packets while probing, and locks when a matching KCP conversation PUSH is received. The C decoder only accepts these six carriers.
+
+The qtype list is duplicated at several integration boundaries and must be kept synchronized when a carrier is eventually enabled:
+
+- `Slow-Dns-C/include/httpcustom.h` and `src/httpcustom.c`
+- `Slow-Dns-C/src/main.c`, CLI help and validation
+- `Slow-Dns-C/tests/test_httpcustom.c` and `tests/test_cli.sh`
+- Go reference: `Slow-Dns/slowdns/httpcustom.go` and `main.go`
+- LuCI CBI: `package/passwall-ssh/files/usr/lib/lua/luci/model/cbi/passwall-ssh/edit.lua`
+- Web profile type and controls: `src/types.ts`, `src/components/ProfileModal.tsx`
+- profile normalization/API: `server.ts`
+- UCI application and service startup: `passwall-ssh-slowdns-apply.sh`, `passwall-ssh-slowdns-supervisor.sh`
+- docs and OpenWrt integration checks.
+
+## Findings to adapt from the APK research
+
+### Engine B: wider standard RR choice
+
+The inspected DEX enum exposes AUTO plus these 14 DNS RR choices:
+
+| RR | Decimal type | In current C HTTP Custom path? |
+|---|---:|---|
+| A | 1 | No |
+| AAAA | 28 | No |
+| CERT | 37 | No |
+| CNAME | 5 | Yes |
+| HTTPS | 65 | No |
+| MX | 15 | Yes |
+| NS | 2 | Yes |
+| NULL | 10 | Yes |
+| OPENPGPKEY | 61 | No |
+| SRV | 33 | Yes |
+| SSHFP | 44 | No |
+| SVCB | 64 | No |
+| TLSA | 52 | No |
+| TXT | 16 | Yes |
+
+This gives eight new candidate RR types beyond the current six. It does **not** provide enough evidence to implement their RDATA payload layout in the current HTTP Custom protocol. The APK's native symbols identify DNSTT's `dns/sc_records.go` extension path; that is a distinct protocol implementation, not proof that these RR types can carry the existing HTTP Custom framing unchanged.
+
+### Engine A: adaptive selection and calibration
+
+The inspected native library contains evidence for:
+
+- resolver-selected, calibrated, limited-session, and bonded-session startup paths;
+- EDNS and QNAME limit search;
+- short-TXT calibration and response-tier checks;
+- automatic session orchestration.
+
+The exact numeric/wire mapping of private short-record labels (for example ST, FT, RX, VX, TU, HC, BX, LC) has not been established. These names must not be treated as standard RR values or enabled as user-facing choices until request construction, response parsing, and server requirements are independently verified.
+
+The safely reusable idea is the **strategy**: probe a candidate, validate a response against the active session, measure reliability, and only then select it. Do not copy implementation code or assume undocumented private mappings.
+
+## Recommended architecture
+
+### 1. Carrier registry
+
+Introduce a central, protocol-scoped registry. Conceptual fields:
+
+- stable internal ID, e.g. `hc_txt`, `autosc_aaaa`;
+- protocol profile, e.g. `httpcustom` or `autosc`;
+- standard DNS RR code and display name;
+- encoder and decoder implementation status;
+- fixed RDATA prefix/format metadata where applicable;
+- maximum safe payload calculation;
+- whether the carrier is eligible for AUTO;
+- compatibility/test-vector status.
+
+The registry must not equate a DNS RR number with a proprietary carrier encoding.
+
+### 2. Preserve the current HTTP Custom adapter
+
+Keep the six current carriers byte-for-byte compatible first. Refactor their selection metadata only after the existing tests pass unchanged. Do not alter the E3/E8 frame, ClientID, Base32/compact-Base64 rules, KCP packet framing, or Noise/smux layers while introducing the registry.
+
+### 3. Add AutoSC as a separate adapter
+
+Create a separate protocol adapter for Engine B-style record extensions only after the corresponding server-side wire format is known and available for tests. A clean separation could look like:
+
+- `carrier/registry.c`
+- `carrier/httpcustom.c`
+- `carrier/autosc.c`
+- `carrier/dns_name.c`
+- `carrier/dns_rdata.c`
+- `carrier/calibration.c`
+- `carrier/session.c`
+
+These are proposed neutral module names, not a requirement to create all files in one commit.
+
+The AutoSC adapter must define how each RR's RDATA transports bytes, how fragments are sequenced, how truncation and duplicate records are handled, and how the server recognizes and responds. The client and server need matching independent implementations and fixtures.
+
+### 4. Adaptive AUTO selector
+
+Use a bounded state machine:
+
+1. Load the explicit protocol and allowed carrier set.
+2. Probe only carriers advertised/supported by the selected server profile.
+3. Keep a unique active session/conversation identifier.
+4. Validate returned DNS question/answer types, owner-name suffix, class, response code, payload framing, and the matching KCP PUSH/session marker.
+5. Record probe outcome, latency, response bytes, decoded bytes, truncation, timeout, and malformed response.
+6. Lock to a working carrier for the lifetime of the session. Do not rotate a live session based only on a periodic timer.
+7. Permit controlled re-probing only after a failed or deliberately restarted session.
+
+This retains the existing KCP-session validation and adopts Engine A's evidence-driven selection approach.
+
+### 5. Calibration
+
+Calibrate independently per resolver + domain + protocol + carrier tuple. Candidate measurements:
+
+- QNAME wire length and per-label size (DNS limits remain hard constraints);
+- EDNS advertised UDP payload size and whether responses are truncated;
+- successful response rate and usable payload bytes;
+- median/p95 response latency;
+- sustained goodput and retransmission rate.
+
+Do not assume that the largest EDNS size is the best. Keep conservative fallbacks and cache only measured results with an expiry. A carrier should not be selected on latency alone if its decoded goodput/reliability is worse.
+
+### 6. UI and configuration
+
+Do not expose unimplemented RR options yet. After the backend and server tests pass, add a protocol-profile choice if both HTTP Custom and AutoSC are supported. Then expose only the carriers supported by that profile. Keep old UCI values valid and map old profiles to HTTP Custom by default so existing profiles continue working.
+
+Update LuCI, web profile types, API normalization, apply script, supervisor, CLI parser/help, Go reference client, tests, and README together.
+
+## Implementation phases and acceptance gates
+
+### Phase 0 — Baseline lock (first code change)
+
+- Build and run the existing `Slow-Dns-C` unit and interoperability test suite unchanged.
+- Capture golden query/response fixtures for the six existing carriers.
+- Verify the C client and Go reference agree on QTYPE parsing, QNAME construction, RDATA decoding, and MTU calculation.
+- Record current binary outputs/checksums for regression comparison.
+
+**Gate:** all existing tests pass with no change in wire bytes for the six legacy carriers.
+
+### Phase 1 — Registry refactor (no new carrier)
+
+- Introduce the protocol-scoped carrier registry.
+- Move QTYPE name/code/eligibility metadata to one place.
+- Keep current HTTP Custom encoder/decoder behavior intact.
+- Add registry consistency tests across supported types and AUTO order.
+
+**Gate:** existing six carrier golden fixtures remain byte-for-byte identical.
+
+### Phase 2 — New RR wire-format investigation and server fixtures
+
+- Establish independent AutoSC wire-format specifications from standards and permitted interoperability tests.
+- Inspect the corresponding server implementation or build a clean-room local test server.
+- Create golden vectors for each proposed RR type.
+- Test ordinary resolvers for whether they preserve/return the necessary records and RDATA.
+
+**Gate:** every proposed RR has a documented request/response layout and passing client/server fixtures. No UI exposure before this gate.
+
+### Phase 3 — AutoSC adapter
+
+- Implement one RR type at a time, beginning with the formats whose RDATA is easiest to validate against test vectors.
+- Add strict parsing, length/bounds checks, fragment ordering, duplicate handling, and malformed-response tests.
+- Add a feature/profile flag so legacy HTTP Custom is never silently switched to AutoSC.
+
+**Gate:** end-to-end local server tests pass for each enabled RR type.
+
+### Phase 4 — Adaptive calibration and session selection
+
+- Add resolver/EDNS/QNAME probes and bounded candidate scoring.
+- Add persistent per-profile capability cache with expiry.
+- Add limited/bonded sessions only after single-session carrier correctness and accounting are stable.
+
+**Gate:** repeatable tests show improved reliability or goodput without increasing corruption, memory growth, or uncontrolled query volume.
+
+### Phase 5 — Expose tested choices
+
+- Update LuCI and web profile dropdowns from the shared supported list.
+- Update UCI validation, service scripts, CLI, Go reference, tests, and docs in the same change set.
+- Keep unsupported types hidden or reject them clearly at validation time.
+
+**Gate:** profile creation, save/reload, CLI start, service restart, and actual tunnel traffic all use the same selected protocol and QTYPE.
+
+## Test matrix
+
+Every implemented carrier should be tested for:
+
+- empty poll and data frame;
+- payload sizes around each calculated MTU boundary;
+- multiple RRs and multiple TXT chunks;
+- compressed and uncompressed names where allowed;
+- MX/SRV fixed-prefix preservation;
+- response QTYPE mismatch;
+- owner name outside configured zone;
+- NXDOMAIN, SERVFAIL, REFUSED, TC/truncation, empty answers;
+- malformed RDLENGTH and malformed RDATA;
+- duplicate, missing, reordered, and fragmented payload pieces;
+- KCP retransmission and matching-session validation;
+- IPv4 resolver path, resolver timeout, and resolver-specific record rewriting.
+
+Runtime comparison must use the same server, resolver, domain, network route, KCP settings, test duration, and payload sizes. Report median/p95 latency, goodput, retransmissions, DNS query rate, CPU, and memory. Static APK inspection cannot establish which engine is faster.
+
+## Naming and compatibility policy
+
+Use neutral implementation names. Standard DNS RR names such as A, AAAA, CERT, HTTPS, OPENPGPKEY, SSHFP, SVCB, and TLSA remain protocol identifiers. Private labels from either application must not be copied as UI options until their wire semantics are verified.
+
+Do not remove or reinterpret the existing AUTO/NS/CNAME/NULL/MX/TXT/SRV profile values. Existing users must retain the current HTTP Custom behavior unless they explicitly select a separately implemented protocol profile.
