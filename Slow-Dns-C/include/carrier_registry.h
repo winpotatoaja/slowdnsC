@@ -14,7 +14,10 @@ typedef enum hc_carrier_query_encoding {
 typedef enum hc_carrier_response_encoding {
     HC_CARRIER_RESPONSE_TXT = 1,
     HC_CARRIER_RESPONSE_OPAQUE = 2,
-    HC_CARRIER_RESPONSE_NAME = 3
+    HC_CARRIER_RESPONSE_NAME = 3,
+    /* Research-only response codecs enabled by SD_AUTOSC_PROBE builds. */
+    HC_CARRIER_RESPONSE_INDEXED_ADDRESS = 4,
+    HC_CARRIER_RESPONSE_SVCB_PRIVATE_PARAM = 5
 } hc_carrier_response_encoding;
 
 typedef struct hc_carrier_definition {
