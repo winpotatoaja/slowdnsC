@@ -2,13 +2,14 @@ CC ?= cc
 CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Wpedantic
 CPPFLAGS += -Ivendor/kcp
 .PHONY: test clean
-all: build/test_blake2s build/slowdns build/test_httpcustom build/test_autosc_carriers build/test_httpcustom_udp build/test_kcp build/test_kcp_interop build/test_kcp_tunnel build/test_noise_kcp build/test_noise build/test_smux build/test_smux_session
+all: build/test_blake2s build/slowdns build/test_httpcustom build/test_autosc_carriers build/test_autosc_dns build/test_httpcustom_udp build/test_kcp build/test_kcp_interop build/test_kcp_tunnel build/test_noise_kcp build/test_noise build/test_smux build/test_smux_session
 
 test: all
 	./build/test_blake2s
 	sh ./tests/test_cli.sh
 	./build/test_httpcustom
 	./build/test_autosc_carriers
+	./build/test_autosc_dns
 	./tests/run_httpcustom_udp.sh
 	./build/test_kcp
 	./tests/run_kcp_interop.sh
@@ -36,6 +37,10 @@ build/test_httpcustom: src/httpcustom.c src/carrier_registry.c tests/test_httpcu
 # Experimental response-RDATA test only; never link this into build/slowdns or OpenWrt.
 build/test_autosc_carriers: src/autosc_carriers.c tests/test_autosc_carriers.c include/autosc_carriers.h | build
 	$(CC) -Iinclude $(CFLAGS) -Werror src/autosc_carriers.c tests/test_autosc_carriers.c -o $@
+
+# Experimental AutoSC response and DNS-envelope adapter; host tests only.
+build/test_autosc_dns: src/autosc_carriers.c src/autosc_dns.c tests/test_autosc_dns.c include/autosc_carriers.h include/autosc_dns.h | build
+	$(CC) -Iinclude $(CFLAGS) -Werror src/autosc_carriers.c src/autosc_dns.c tests/test_autosc_dns.c -o $@
 
 build/test_kcp_interop: vendor/kcp/ikcp.c vendor/kcp/ikcp.h tests/test_kcp_interop.c | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) vendor/kcp/ikcp.c tests/test_kcp_interop.c -o $@
