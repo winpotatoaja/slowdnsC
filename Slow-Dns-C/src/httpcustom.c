@@ -239,7 +239,11 @@ int hc_transport_mtu(const char *domain, uint16_t qtype) {
 
     if (domain_split(domain, labels, &count))
         return 0;
+#ifdef SD_AUTOSC_PROBE
+    carrier = hc_carrier_find(qtype);
+#else
     carrier = hc_carrier_find(qtype == HC_QTYPE_AUTO ? HC_QTYPE_TXT : qtype);
+#endif
     if (!carrier) return 0;
     for (i = 0; i < count; ++i) {
         int len = (int)strlen(labels[i]);
@@ -279,7 +283,9 @@ int hc_build_query(const uint8_t client_id[HC_CLIENT_ID_LEN],
         domain_split(domain, domain_labels, &domain_count) ||
         packet_len > (size_t)hc_transport_mtu(domain, qtype))
         return -1;
+#ifndef SD_AUTOSC_PROBE
     if (qtype == HC_QTYPE_AUTO) qtype = HC_QTYPE_TXT;
+#endif
     carrier = hc_carrier_find(qtype);
     if (!carrier) return -1;
 
@@ -525,14 +531,22 @@ int hc_decode_response(const uint8_t *wire, size_t wire_len,
     uint8_t *all = NULL;
     uint16_t question_qtype = 0;
     const hc_carrier_definition *carrier;
+#ifdef SD_AUTOSC_PROBE
+    uint8_t address_parts[256][15] = {{0}};
+    uint8_t address_part_lengths[256] = {0};
+    uint8_t address_seen[256] = {0};
+    int address_highest = -1;
+#endif
 
     if (!wire || !payload || !payload_len || wire_len < DNS_HEADER_LEN ||
         domain_split(domain, domain_labels, &domain_count))
         return -1;
     *payload = NULL;
     *payload_len = 0;
+#ifndef SD_AUTOSC_PROBE
     if (qtype == HC_QTYPE_AUTO)
         qtype = hc_response_qtype(wire, wire_len, 0);
+#endif
     carrier = hc_carrier_find(qtype);
     if (!carrier) return -1;
 
@@ -573,10 +587,16 @@ int hc_decode_response(const uint8_t *wire, size_t wire_len,
         if (rd > wire_len || rdlen > wire_len - rd) goto malformed;
         rdend = rd + rdlen;
 
+#ifdef SD_AUTOSC_PROBE
+        if (i < answer_count && type == qtype &&
+            class_code == DNS_CLASS_IN &&
+            name_has_suffix(&owner, domain_labels, domain_count, &prefix)) {
+#else
         if (i < answer_count && type == qtype &&
             class_code == DNS_CLASS_IN &&
             name_has_suffix(&owner, domain_labels, domain_count, &prefix) &&
             prefix > 0) {
+#endif
             switch (carrier->response_encoding) {
             case HC_CARRIER_RESPONSE_OPAQUE:
                 part = malloc(rdlen ? rdlen : 1u);
@@ -596,6 +616,47 @@ int hc_decode_response(const uint8_t *wire, size_t wire_len,
                     carrier->response_prefix_len, domain_labels,
                     domain_count, &part, &part_len);
                 break;
+#ifdef SD_AUTOSC_PROBE
+            case HC_CARRIER_RESPONSE_INDEXED_ADDRESS: {
+                size_t expected = qtype == 1u ? 4u : 16u;
+                uint8_t index;
+                size_t fragment_len;
+                if ((qtype != 1u && qtype != 28u) || rdlen != expected)
+                    goto malformed;
+                index = wire[rd];
+                fragment_len = rdlen - 1u;
+                if (address_seen[index]) {
+                    if (address_part_lengths[index] != fragment_len ||
+                        memcmp(address_parts[index], wire + rd + 1u,
+                               fragment_len) != 0)
+                        goto malformed;
+                } else {
+                    memcpy(address_parts[index], wire + rd + 1u,
+                           fragment_len);
+                    address_part_lengths[index] = (uint8_t)fragment_len;
+                    address_seen[index] = 1u;
+                    if ((int)index > address_highest)
+                        address_highest = (int)index;
+                }
+                decode_rc = 1; /* Joined in fragment-index order after parsing. */
+                break;
+            }
+            case HC_CARRIER_RESPONSE_SVCB_PRIVATE_PARAM: {
+                size_t value_len;
+                if (rdlen < 7u || read_be16(wire + rd) != 1u ||
+                    wire[rd + 2u] != 0u ||
+                    read_be16(wire + rd + 3u) != 65280u)
+                    goto malformed;
+                value_len = read_be16(wire + rd + 5u);
+                if (value_len != rdlen - 7u) goto malformed;
+                part = malloc(value_len ? value_len : 1u);
+                if (!part) goto malformed;
+                if (value_len) memcpy(part, wire + rd + 7u, value_len);
+                part_len = value_len;
+                decode_rc = 0;
+                break;
+            }
+#endif
             default:
                 break;
             }
@@ -608,6 +669,26 @@ int hc_decode_response(const uint8_t *wire, size_t wire_len,
         }
         offset = rdend;
     }
+#ifdef SD_AUTOSC_PROBE
+    if (carrier->response_encoding == HC_CARRIER_RESPONSE_INDEXED_ADDRESS &&
+        address_highest >= 0) {
+        uint8_t framed[256u * 15u];
+        size_t framed_len = 0, expected_len, index;
+        for (index = 0; index <= (size_t)address_highest; ++index) {
+            if (!address_seen[index] ||
+                address_part_lengths[index] > sizeof(framed) - framed_len)
+                goto malformed;
+            memcpy(framed + framed_len, address_parts[index],
+                   address_part_lengths[index]);
+            framed_len += address_part_lengths[index];
+        }
+        if (framed_len < 2u) goto malformed;
+        expected_len = read_be16(framed);
+        if (expected_len > framed_len - 2u ||
+            append_bytes(&all, &total, framed + 2u, expected_len))
+            goto malformed;
+    }
+#endif
     if (offset != wire_len) goto malformed;
     *payload = all;
     *payload_len = total;
