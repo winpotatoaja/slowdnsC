@@ -17,11 +17,6 @@ on:
         description: Noise NK server public key (64 hex characters)
         required: true
         type: string
-  push:
-    branches:
-      - research/slowdns-carrier-analysis
-    paths:
-      - .github/scripts/slowdns_upstream_dns_trace.trigger
 
 permissions:
   contents: read
@@ -32,9 +27,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      DNS_DOMAIN: ${{ inputs.domain || 'ns-sgt.vipreem.my.id' }}
+      DNS_DOMAIN: ${{ inputs.domain }}
       DNS_RESOLVERS: ${{ inputs.resolvers || '1.1.1.1,8.8.8.8,9.9.9.9' }}
-      SERVER_PUBKEY: ${{ inputs.server_pubkey || '0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12' }}
+      SERVER_PUBKEY: ${{ inputs.server_pubkey }}
     steps:
       - name: Checkout research branch
         uses: actions/checkout@v4
@@ -59,11 +54,6 @@ jobs:
           from pathlib import Path
           p = Path("dnstt-client/dns.go")
           s = p.read_text()
-          needle = "func (c *DNSPacketConn) send(transport net.PacketConn, p []byte, addr net.Addr) error {"
-          replacement = needle + """
-          log.Printf("DNS_TRACE_QUERY name=%v packet_len=%d", name, len(p))
-          """
-          # Insert the query trace immediately before the network write.
           needle2 = "\t_, err = transport.WriteTo(buf, addr)"
           replacement2 = """
           log.Printf("DNS_TRACE_QUERY qname=%v qtype=%d packet_len=%d wire_len=%d", name, dns.RRTypeTXT, len(p), len(buf))
