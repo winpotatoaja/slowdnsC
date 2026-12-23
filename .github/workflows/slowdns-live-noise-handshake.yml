@@ -1,6 +1,12 @@
 name: SlowDNS live Noise NK handshake probe
 
 on:
+  push:
+    branches:
+      - research/slowdns-carrier-analysis
+    paths:
+      - .github/workflows/slowdns-live-noise-handshake.yml
+      - .github/scripts/slowdns_live_noise_probe.c
   workflow_dispatch:
     inputs:
       domain:
