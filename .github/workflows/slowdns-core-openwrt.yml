@@ -1,6 +1,7 @@
 name: Build SlowDNS - OpenWrt 25 x86_64 only
 
 on:
+  push:
   workflow_dispatch:
 
 concurrency:
