@@ -19,7 +19,7 @@ This allows both research directions to be adapted without breaking current lega
 - Preserved the existing RR numbers, AUTO order, query encoding formats, TXT chunk decoding, NULL opaque RDATA, and MX/SRV prefixes.
 - Added registry consistency tests and standalone/OpenWrt build integration checks.
 - Updated user-facing CLI, diagnostics, package metadata, tests, and README to use the DNSTT carrier label. Historical internal source identifiers remain unchanged.
-- GitHub Actions run [#209](https://github.com/winpotatoaja/superlite_core/actions/runs/51240460375) reported the C protocol test job and ASan/UBSan job as successful. The OpenWrt x86_64 cross-compile job was still in progress at the last status check, so its final result is not claimed here.
+- GitHub Actions run [#209](https://github.com/winpotatoaja/superlite_core/actions/runs/51240460375) completed successfully: C protocol tests, ASan/UBSan, OpenWrt 25.12.5 x86_64 cross-compile, and artifact upload all passed.
 - The standalone registry strict compile/test also passed.
 
 The audited branch contains an established legacy DNSTT carrier client path:
@@ -192,7 +192,7 @@ Update LuCI, web profile types, API normalization, apply script, supervisor, CLI
 
 **Gate:** every proposed RR has a documented request/response layout and passing client/server fixtures. No UI exposure before this gate.
 
-### Phase 2 — Interim response-RDATA implementation status (partial)
+### Phase 2 — Interim response-RDATA and request-frame status (partial)
 
 A first, deliberately isolated AutoSC response codec has now been added:
 
@@ -201,17 +201,29 @@ A first, deliberately isolated AutoSC response codec has now been added:
 - CERT, SSHFP, TLSA, and OPENPGPKEY carry opaque RDATA bytes in one answer.
 - SVCB/HTTPS use priority 1, root target name, private SvcParam key 65280, a two-byte value length, and the payload.
 - Deterministic response-RDATA vectors cover the eight types, fragment ordering/duplicates, malformed RDATA, empty input, and format capacity boundaries.
-- Local strict C11 compilation (`-Wall -Wextra -Wpedantic -Werror`) and ASan/UBSan validation both passed.
+- The upstream DNSTT query frame was verified against the published client source: 8-byte ClientID, E3 + 3-byte padding + one-byte packet length + data for data packets; E8 + 8-byte padding for polls; unpadded lowercase Base32 QNAME labels up to 63 bytes.
+- Full DNS request/response packet construction and parsing are now implemented in the separate Phase 3 adapter, with an upstream QNAME golden vector. Query QTYPE changes do not change the encoded QNAME frame.
+- Local strict C11 compilation (`-Wall -Wextra -Wpedantic -Werror`) and ASan/UBSan validation both passed for the response codec and DNS adapter.
 
-This is **not the Phase 2 acceptance gate**. The exact query-side QNAME/session frame, complete DNS packet fixtures, request negotiation, resolver compatibility, and clean-room client/server interoperability remain unverified. Do not infer that the existing E3/E8 frame is reused. Do not expose these types in the legacy AUTO selector, CLI, LuCI, or production package.
+This is **not the Phase 2 end-to-end acceptance gate**. Resolver compatibility and clean-room server/client interoperability remain unverified. Do not expose these types in the legacy AUTO selector, CLI, LuCI, or production package.
 
-### Phase 3 — AutoSC adapter
+### Phase 3 — AutoSC adapter — implementation in progress
 
-- Implement one RR type at a time, beginning with the formats whose RDATA is easiest to validate against test vectors.
-- Add strict parsing, length/bounds checks, fragment ordering, duplicate handling, and malformed-response tests.
-- Add a feature/profile flag so legacy legacy DNSTT carrier is never silently switched to AutoSC.
+The first complete DNS-message adapter is now present on the research branch:
 
-**Gate:** end-to-end local server tests pass for each enabled RR type.
+- `include/autosc_dns.h` and `src/autosc_dns.c` build the standard DNSTT-style QNAME for the eight additional RR types and parse full DNS responses.
+- The uplink query frame uses an 8-byte ClientID; data packets use E3 + 3 bytes of padding + one-byte length + data; empty polls use E8 + 8 bytes of padding.
+- All eight AutoSC query QTYPEs use the same unpadded lowercase Base32 QNAME encoding; the QTYPE is carried in the DNS Question.
+- The response parser validates QR/opcode/RCODE/TC, question count and class, selected QTYPE, tunnel-zone suffix, answer owner/type/class, compressed names, RDLENGTH bounds and OPT records before invoking the RDATA codec.
+- The DNS transaction ID is intentionally not used to correlate tunnel packets, matching the upstream DNSTT client behavior.
+- `tests/test_autosc_dns.c` checks the exact upstream QNAME golden vector, all eight query QTYPEs, complete DNS response round trips, fragmented A/AAAA answers, resolver ID rewriting, malformed records and invalid DNS envelopes.
+- The AutoSC source and test targets are included in the host `make test` suite only. They remain excluded from `build/slowdns`, the OpenWrt package, legacy registry, CLI and LuCI.
+
+Local validation for the new adapter:
+- strict C11 build with `-Wall -Wextra -Wpedantic -Werror`: PASS
+- AddressSanitizer + UndefinedBehaviorSanitizer with leak detection: PASS
+
+**Gate still pending:** test the adapter against a clean-room local server implementation of the same protocol and complete at least one live client/server request-response exchange for each enabled RR. Resolver-specific filtering, truncation, and size limits must be measured before production integration.
 
 ### Phase 4 — Adaptive calibration and session selection
 
