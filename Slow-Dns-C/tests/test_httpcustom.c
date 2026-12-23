@@ -228,6 +228,9 @@ int main(void) {
     assert(hc_parse_qtype("null", &parsed_qtype) == 0 &&
            parsed_qtype == HC_QTYPE_NULL);
     assert(hc_parse_qtype("unsupported", &parsed_qtype) != 0);
+    assert(hc_parse_qtype("16", &parsed_qtype) == 0 &&
+           parsed_qtype == HC_QTYPE_TXT);
+    assert(hc_parse_qtype("016", &parsed_qtype) != 0);
     assert(hc_carrier_count() == 6);
     for (i = 0; i < hc_carrier_count(); ++i) {
         const hc_carrier_definition *carrier = hc_carrier_at(i);
@@ -243,6 +246,15 @@ int main(void) {
     assert(hc_carrier_at(hc_carrier_count()) == NULL);
     assert(hc_carrier_find(1) == NULL);
     assert(hc_carrier_find(28) == NULL);
+    assert(hc_carrier_at(0)->qtype == HC_QTYPE_TXT);
+    assert(hc_carrier_at(0)->response_encoding == HC_CARRIER_RESPONSE_TXT);
+    assert(hc_carrier_at(3)->qtype == HC_QTYPE_SRV);
+    assert(hc_carrier_at(3)->response_prefix_len == 6);
+    assert(hc_carrier_at(4)->qtype == HC_QTYPE_MX);
+    assert(hc_carrier_at(4)->response_prefix_len == 2);
+    assert(hc_carrier_at(5)->qtype == HC_QTYPE_NULL);
+    assert(hc_carrier_at(5)->query_encoding == HC_CARRIER_QUERY_COMPACT_BASE64);
+    assert(hc_carrier_at(5)->response_encoding == HC_CARRIER_RESPONSE_OPAQUE);
 
     assert(hc_next_auto_qtype(HC_QTYPE_TXT) == HC_QTYPE_NS);
     assert(hc_next_auto_qtype(HC_QTYPE_NS) == HC_QTYPE_CNAME);
