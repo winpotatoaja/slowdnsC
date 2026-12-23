@@ -979,7 +979,7 @@ int ikcp_input(ikcpcb *kcp, const char *data, long size)
 	}
 
 	/* A UNA/window slide uses the normal KCP flush. Otherwise, if the
-	 * native HTTP Custom profile is active, flush the pending ACKs now. */
+	 * native DNSTT profile is active, flush the pending ACKs now. */
 	if (window_slides) ikcp_flush(kcp);
 	else if (kcp->ack_no_delay && kcp->ackcount > 0) ikcp_flush_ack(kcp);
 
