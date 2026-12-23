@@ -1,13 +1,6 @@
 name: SlowDNS live UDP resolver baseline
 
 on:
-  push:
-    branches:
-      - research/slowdns-carrier-analysis
-    paths:
-      - .github/scripts/slowdns_live_resolver_probe.py
-      - .github/scripts/autosc_live_decode.c
-      - .github/workflows/slowdns-live-resolver-probe.yml
   workflow_dispatch:
     inputs:
       domain:
