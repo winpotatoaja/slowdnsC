@@ -22,6 +22,30 @@ static void record_successes(autosc_candidate_stats *stats,
     }
 }
 
+static void test_candidate_record_transactionality(void) {
+    autosc_candidate_stats stats, before;
+
+    assert(autosc_candidate_init(&stats, 1, 1232, 128) == 0);
+    before = stats;
+
+    /* Invalid outcomes must not add their packet counters. */
+    assert(autosc_candidate_record(&stats, (autosc_probe_outcome)99,
+                                   10, 100, 50, 10, 2, 4, 1000) != 0);
+    assert(memcmp(&stats, &before, sizeof(stats)) == 0);
+
+    /* A rejected success must not leave retransmission/packet counters behind. */
+    assert(autosc_candidate_record(&stats, AUTOSC_PROBE_SUCCESS,
+                                   10, 100, 50, 10, 2, 0, 1001) != 0);
+    assert(memcmp(&stats, &before, sizeof(stats)) == 0);
+
+    /* Overflow in a later aggregate must also roll back earlier field updates. */
+    stats.elapsed_ms_total = UINT64_MAX;
+    before = stats;
+    assert(autosc_candidate_record(&stats, AUTOSC_PROBE_SUCCESS,
+                                   10, 100, 50, 1, 2, 4, 1002) != 0);
+    assert(memcmp(&stats, &before, sizeof(stats)) == 0);
+}
+
 static void test_probe_plan(void) {
     const uint16_t qtypes[] = {1, 28, 37, 44, 52, 61, 64, 65};
     const uint16_t edns[] = {512, 1232};
@@ -194,6 +218,17 @@ static void test_profile_cache(const autosc_ranked_candidate *ranked,
     assert(autosc_profile_cache_load(path, &key, 2020, loaded, 8,
                                      &loaded_count, &expires) != 0);
 
+    /* Embedded NUL plus trailing bytes must not be silently ignored. */
+    assert(autosc_profile_cache_save(path, &key, ranked, ranked_count,
+                                     3000, 60) == 0);
+    file = fopen(path, "ab");
+    assert(file != NULL);
+    assert(fputc('\0', file) != EOF);
+    assert(fwrite("trailing", 1u, 8u, file) == 8u);
+    assert(fclose(file) == 0);
+    assert(autosc_profile_cache_load(path, &key, 3020, loaded, 8,
+                                     &loaded_count, &expires) != 0);
+
     fd = open(path, O_RDONLY);
     assert(fd >= 0);
     close(fd);
@@ -209,6 +244,7 @@ int main(void) {
     assert(autosc_candidate_init(&(autosc_candidate_stats){0}, 1, 511, 120) != 0);
     assert(autosc_candidate_init(&(autosc_candidate_stats){0}, 1, 1232, 256) != 0);
 
+    test_candidate_record_transactionality();
     test_probe_plan();
     test_scoring_and_allowlist(ranked, &ranked_count);
     test_selector(ranked, ranked_count);
