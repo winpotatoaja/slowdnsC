@@ -1,0 +1,113 @@
+name: SlowDNS upstream DNSTT client probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      domain:
+        description: SlowDNS zone suffix
+        required: true
+        default: ns-sgt.vipreem.my.id
+        type: string
+      resolver:
+        description: UDP DNS resolver
+        required: true
+        default: 1.1.1.1
+        type: string
+      server_pubkey:
+        description: Noise NK server public key (64 hex characters)
+        required: true
+        type: string
+  push:
+    branches:
+      - research/slowdns-carrier-analysis
+    paths:
+      - .github/scripts/slowdns_upstream_probe.trigger
+
+permissions:
+  contents: read
+
+jobs:
+  upstream:
+    name: Test reference Go DNSTT client against target server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      DNS_DOMAIN: \${{ inputs.domain || 'ns-sgt.vipreem.my.id' }}
+      DNS_RESOLVER: \${{ inputs.resolver || '1.1.1.1' }}
+      SERVER_PUBKEY: \${{ inputs.server_pubkey || '0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12' }}
+    steps:
+      - name: Checkout research branch
+        uses: actions/checkout@v4
+
+      - name: Checkout upstream DNSTT
+        uses: actions/checkout@v4
+        with:
+          repository: Mygod/dnstt
+          ref: plugin
+          path: reference-dnstt
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.4"
+          cache: false
+
+      - name: Instrument reference client handshake result
+        working-directory: reference-dnstt
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("dnstt-client/main.go")
+          s = p.read_text()
+          needle = "rw, err := noise.NewClient(conn, pubkey)\n\tif err != nil {"
+          replacement = (
+              "rw, err := noise.NewClient(conn, pubkey)\n"
+              "\tif err == nil {\n"
+              "\t\tlog.Printf(\"UPSTREAM_NOISE_NK_HANDSHAKE_OK\")\n"
+              "\t}\n"
+              "\tif err != nil {"
+          )
+          if needle not in s:
+              raise SystemExit("could not locate upstream Noise client handshake")
+          p.write_text(s.replace(needle, replacement, 1))
+          PY
+
+      - name: Build upstream Go client with handshake marker
+        working-directory: reference-dnstt
+        run: go build -o "$RUNNER_TEMP/dnstt-upstream-client" ./dnstt-client
+
+      - name: Run upstream Go client against target zone
+        shell: bash
+        run: |
+          set +e
+          timeout --signal=TERM --kill-after=2s 20s \
+            "$RUNNER_TEMP/dnstt-upstream-client" \
+            -udp "$DNS_RESOLVER:53" \
+            -pubkey "$SERVER_PUBKEY" \
+            "$DNS_DOMAIN" 127.0.0.1:7000 \
+            > "$RUNNER_TEMP/dnstt-upstream.log" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/dnstt-upstream.log"
+          if grep -q "UPSTREAM_NOISE_NK_HANDSHAKE_OK" "$RUNNER_TEMP/dnstt-upstream.log"; then
+            echo "UPSTREAM_RESULT=NOISE_NK_HANDSHAKE_OK" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "UPSTREAM_RESULT=NO_NOISE_NK_REPLY_WITHIN_20S (client_exit=$rc)" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          {
+            echo
+            echo "## Reference Go client probe"
+            echo "- Resolver: $DNS_RESOLVER:53"
+            echo "- Zone suffix: $DNS_DOMAIN"
+            echo "- Wait window: 20 seconds"
+            echo "- The tested implementation is upstream DNSTT Go over TXT/QTYPE 16."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload upstream client log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: slowdns-upstream-client-log
+          path: \${{ runner.temp }}/dnstt-upstream.log
+          if-no-files-found: warn
+          retention-days: 14
