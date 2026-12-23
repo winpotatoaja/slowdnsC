@@ -1,0 +1,92 @@
+name: Engine B live XQ QTYPE carrier probe
+
+on:
+  push:
+    branches:
+      - research/slowdns-carrier-analysis
+    paths:
+      - ".github/scripts/engineb_live_qtype_probe.py"
+      - ".github/scripts/engineb_carrier_vector_test.py"
+      - ".github/workflows/engineb-live-qtype-probe.yml"
+  workflow_dispatch:
+    inputs:
+      domain:
+        description: SlowDNS zone suffix
+        required: true
+        default: ns-sgt.vipreem.my.id
+        type: string
+      resolvers:
+        description: Comma-separated IPv4 UDP DNS resolvers
+        required: true
+        default: 1.1.1.1,8.8.8.8
+        type: string
+      timeout:
+        description: Timeout per QTYPE in seconds
+        required: true
+        default: "2.0"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  live-xq:
+    name: Probe 14 QTYPEs using Engine B XQ empty polls
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Checkout research branch
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run Engine B XQ-format live DNS probe
+        env:
+          DNS_DOMAIN: ${{ inputs.domain || 'ns-sgt.vipreem.my.id' }}
+          DNS_RESOLVERS: ${{ inputs.resolvers || '1.1.1.1,8.8.8.8' }}
+          DNS_TIMEOUT: ${{ inputs.timeout || '2.0' }}
+        run: |
+          python3 .github/scripts/engineb_live_qtype_probe.py \
+            --domain "$DNS_DOMAIN" \
+            --resolvers "$DNS_RESOLVERS" \
+            --timeout "$DNS_TIMEOUT" \
+            --capture-dir engineb-live-captures \
+            --report engineb-live-qtype-report.json
+
+      - name: Add live QTYPE results to summary
+        if: always()
+        run: |
+          if [ -f engineb-live-qtype-report.json ]; then
+            python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          r=json.loads(Path("engineb-live-qtype-report.json").read_text())
+          print("## Engine B live XQ QTYPE probe")
+          print()
+          print(f"- Zone suffix: {r['domain']}")
+          print(f"- Resolvers: {', '.join(r['resolvers'])}")
+          print(f"- Queries: {r['query_count']}")
+          print(f"- Summary: {r['summary']}")
+          print()
+          print("| Resolver | QTYPE | DNS result | Carrier | XQ packet | Answers | RTT |")
+          print("|---|---|---|---|---|---:|---:|")
+          for x in r["results"]:
+              print(f"| {x['resolver']} | {x['qtype']} ({x['qtype_code']}) | {x['status']} | {x.get('carrier_status','-')} | {x.get('xq',{}).get('status','-')} | {x.get('answer_count','-')} | {x.get('elapsed_ms','-')} ms |")
+          print()
+          print("> Probe sends only an initial empty XQ packet. It does not send application data or perform Noise/smux handshake.")
+          PY
+          fi
+
+      - name: Upload DNS captures and report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: engineb-live-xq-qtype-report
+          path: |
+            engineb-live-qtype-report.json
+            engineb-live-captures/
+          if-no-files-found: warn
+          retention-days: 7
