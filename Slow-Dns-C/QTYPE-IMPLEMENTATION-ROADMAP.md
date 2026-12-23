@@ -225,7 +225,7 @@ Local validation for the new adapter:
 - strict C11 build with `-Wall -Wextra -Wpedantic -Werror`: PASS
 - AddressSanitizer + UndefinedBehaviorSanitizer with leak detection: PASS
 - UDP loopback data exchange for all eight QTYPEs and an empty HTTPS poll against the independent C fixture server: PASS
-- Cross-language C client <-> Go reference server UDP exchange for all eight QTYPEs and an empty HTTPS poll: pending CI
+- Cross-language C client <-> Go reference server UDP exchange for all eight QTYPEs and an empty HTTPS poll: PASS in GitHub Actions run #214 (C protocol test job). ASan/UBSan job also passed; the separate OpenWrt package job is still in progress.
 
 **Gate still pending:** the loopback fixture is now an independent, project-defined reference server and no longer shares the production response-RDATA encoder. It validates the documented candidate wire format end to end over UDP, but it is not the actual AutoSC server and cannot establish compatibility with an external AutoSC implementation. Interoperability against an authorized AutoSC server (or independently published server vectors), plus resolver-specific filtering/truncation/size measurements, remain necessary before production integration.
 

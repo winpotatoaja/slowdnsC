@@ -88,7 +88,8 @@ The tests include the exact upstream QNAME golden vector, query construction for
 
 Local validation:
 - strict C11 build with `-Wall -Wextra -Wpedantic -Werror`: PASS
-- AddressSanitizer + UndefinedBehaviorSanitizer with leak detection: PASS
+- GitHub Actions run #214 C protocol suite, including the C/Go UDP integration fixture: PASS
+- AddressSanitizer + UndefinedBehaviorSanitizer with leak detection in run #214: PASS
 
 The C loopback fixture and the cross-language Go reference server are clean-room, test-only server/client exchanges over real UDP sockets. They are not packet captures or live exchanges with the vendor's AutoSC server, and they do not exercise public recursive resolvers.
 
