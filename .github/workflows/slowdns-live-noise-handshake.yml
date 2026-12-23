@@ -1,6 +1,9 @@
 name: SlowDNS live full QTYPE DNS sweep
 
 on:
+  push:
+    branches:
+      - research/slowdns-carrier-analysis
   workflow_dispatch:
     inputs:
       domain:
