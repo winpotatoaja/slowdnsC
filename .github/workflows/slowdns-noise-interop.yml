@@ -2,11 +2,6 @@ name: SlowDNS Noise NK interoperability check
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - research/slowdns-carrier-analysis
-    paths:
-      - .github/scripts/slowdns_noise_interop.trigger
 
 permissions:
   contents: read
