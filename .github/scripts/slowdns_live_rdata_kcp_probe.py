@@ -107,7 +107,7 @@ def parse_response(packet):
     return {"id":ident,"flags":flags,"rcode":flags&15,"tc":bool(flags&0x0200),
             "questions":questions,"answers":answers,"wire_bytes":len(packet)}
 
-def rr_payload(qtype, parsed):
+def rr_payload(qtype, parsed, packet):
     records=[r for r in parsed["answers"] if r["type"]==qtype and r["class"]==1
              and (r["owner"]==ZONE or r["owner"].endswith("."+ZONE))]
     if not records: return None, "no_matching_answer"
@@ -125,14 +125,20 @@ def rr_payload(qtype, parsed):
         skip={2:0,5:0,15:2,33:6}[qtype]
         for rr in records:
             if len(rr["rdata"])<=skip: raise ValueError("short name-carrier RDATA")
-            labels,end=decode_name(packet_current,rr["rdata_offset"]+skip)
+            labels,end=decode_name(packet,rr["rdata_offset"]+skip)
             if end>rr["rdata_offset"]+len(rr["rdata"]):
                 raise ValueError("name extends beyond RDATA")
             lowered=[x.lower() for x in labels]
             suffix=ZONE.split(".")
-            if len(lowered)<=len(suffix) or lowered[-len(suffix):]!=suffix:
-                raise ValueError("carrier target does not end in zone suffix")
-            encoded="".join(labels[:-len(suffix)])
+            if len(lowered)>len(suffix) and lowered[-len(suffix):]==suffix:
+                suffix_count=len(suffix)
+            elif len(lowered)>2 and lowered[-2:]==["dnstt","invalid"]:
+                # Legacy DNSTT name-carrier responses commonly use the
+                # protocol's dnstt.invalid placeholder target.
+                suffix_count=2
+            else:
+                raise ValueError("carrier target has neither configured zone nor dnstt.invalid suffix")
+            encoded="".join(labels[:-suffix_count])
             out.extend(base64.b32decode(encoded.upper()+"="*((8-len(encoded)%8)%8)))
         return bytes(out), "DNS_target_name_base32"
     if qtype==10:
@@ -169,18 +175,16 @@ def rr_payload(qtype, parsed):
 
 def check_kcp(payload, qtype, conv):
     if payload is None: return {"segments":0,"acks":0,"pushes":0,"malformed":0}
-    # Legacy DNSTT wraps each KCP UDP datagram in a 16-bit big-endian length.
+    # The returned carrier payload wraps every KCP datagram in a 16-bit
+    # big-endian length, including the experimental RR response codecs.
     datagrams=[]
-    if qtype in LEGACY:
-        i=0
-        while i<len(payload):
-            if i+2>len(payload): return {"segments":0,"acks":0,"pushes":0,"malformed":1}
-            n=int.from_bytes(payload[i:i+2],"big"); i+=2
-            if n==0 or i+n>len(payload):
-                return {"segments":0,"acks":0,"pushes":0,"malformed":1}
-            datagrams.append(payload[i:i+n]); i+=n
-    else:
-        datagrams=[payload] if payload else []
+    i=0
+    while i<len(payload):
+        if i+2>len(payload): return {"segments":0,"acks":0,"pushes":0,"malformed":1}
+        n=int.from_bytes(payload[i:i+2],"big"); i+=2
+        if n==0 or i+n>len(payload):
+            return {"segments":0,"acks":0,"pushes":0,"malformed":1}
+        datagrams.append(payload[i:i+n]); i+=n
     stats={"segments":0,"acks":0,"pushes":0,"malformed":0}
     for data in datagrams:
         i=0
@@ -199,7 +203,6 @@ def check_kcp(payload, qtype, conv):
     return stats
 
 def send_one(sock,qtype,qname,packet,conv):
-    global packet_current
     ident,wire=make_query(qtype,qname)
     sock.send(wire)
     deadline=time.monotonic()+TIMEOUT
@@ -209,14 +212,13 @@ def send_one(sock,qtype,qname,packet,conv):
         sock.settimeout(left)
         try: response=sock.recv(65535)
         except socket.timeout: return {"status":"TIMEOUT","qname":qname}
-        packet_current=response
         try: parsed=parse_response(response)
         except Exception as exc: return {"status":"INVALID_RESPONSE","error":str(exc)}
         if not parsed["questions"] or parsed["questions"][0]!=(qname.lower(),qtype,1):
             # Ignore late packets belonging to a different outstanding poll.
             continue
         try:
-            payload,layout=rr_payload(qtype,parsed)
+            payload,layout=rr_payload(qtype,parsed,response)
             stats=check_kcp(payload,qtype,conv)
             decode_error=None
         except Exception as exc:
