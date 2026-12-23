@@ -1,4 +1,5 @@
 #include "httpcustom.h"
+#include "carrier_registry.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -227,6 +228,21 @@ int main(void) {
     assert(hc_parse_qtype("null", &parsed_qtype) == 0 &&
            parsed_qtype == HC_QTYPE_NULL);
     assert(hc_parse_qtype("unsupported", &parsed_qtype) != 0);
+    assert(hc_carrier_count() == 6);
+    for (i = 0; i < hc_carrier_count(); ++i) {
+        const hc_carrier_definition *carrier = hc_carrier_at(i);
+        assert(carrier != NULL);
+        assert(hc_carrier_find(carrier->qtype) == carrier);
+        assert(hc_carrier_is_supported(carrier->qtype));
+        assert(strcmp(hc_carrier_name(carrier->qtype), carrier->name) == 0);
+        assert(hc_parse_qtype(carrier->name, &parsed_qtype) == 0);
+        assert(parsed_qtype == carrier->qtype);
+        assert(hc_next_auto_qtype(carrier->qtype) ==
+               hc_carrier_at((i + 1u) % hc_carrier_count())->qtype);
+    }
+    assert(hc_carrier_at(hc_carrier_count()) == NULL);
+    assert(hc_carrier_find(1) == NULL);
+    assert(hc_carrier_find(28) == NULL);
 
     assert(hc_next_auto_qtype(HC_QTYPE_TXT) == HC_QTYPE_NS);
     assert(hc_next_auto_qtype(HC_QTYPE_NS) == HC_QTYPE_CNAME);
@@ -340,6 +356,6 @@ int main(void) {
 
     hc_packet_queue_destroy(&replay);
     hc_packet_queue_destroy(&outgoing);
-    puts("HTTP Custom C tests: PASS");
+    puts("DNSTT carrier C tests: PASS");
     return 0;
 }
