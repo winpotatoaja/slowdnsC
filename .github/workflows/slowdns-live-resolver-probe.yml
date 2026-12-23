@@ -1,6 +1,11 @@
 name: SlowDNS live UDP resolver baseline
 
 on:
+  push:
+    branches:
+      - research/slowdns-carrier-analysis
+    paths:
+      - .github/scripts/slowdns_live_kcp_probe.c
   workflow_dispatch:
     inputs:
       domain:
@@ -28,9 +33,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     env:
-      DNS_DOMAIN: \${{ github.event.inputs.domain || 'ns-sgt.vipreem.my.id' }}
-      DNS_RESOLVER: \${{ github.event.inputs.resolver || '1.1.1.1' }}
-      DNS_PORT: \${{ github.event.inputs.port || '53' }}
+      DNS_DOMAIN: ${{ github.event.inputs.domain || 'ns-sgt.vipreem.my.id' }}
+      DNS_RESOLVER: ${{ github.event.inputs.resolver || '1.1.1.1' }}
+      DNS_PORT: ${{ github.event.inputs.port || '53' }}
     steps:
       - name: Checkout research branch
         uses: actions/checkout@v4

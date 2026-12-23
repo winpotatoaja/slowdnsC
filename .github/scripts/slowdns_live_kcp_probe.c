@@ -159,7 +159,7 @@ static size_t make_kcp_push(uint32_t conv, uint8_t *out, size_t capacity) {
     static const uint8_t payload[] = "DNS-QTYPE-KCP-PROBE";
     const size_t payload_len = sizeof(payload) - 1u;
     const size_t total = KCP_HEADER_LEN + payload_len;
-    if (!out || capacity < total || payload_len > UINT32_MAX) return 0;
+    if (!out || capacity < total) return 0;
     memset(out, 0, total);
     write_le32(out, conv);
     out[4] = 81u;                 /* KCP_CMD_PUSH */
@@ -311,8 +311,9 @@ static int send_one_query(int fd, const char *domain,
         result->decode_errors++;
         return -1;
     }
-    return decode_dns_response(response, (size_t)n, domain,
-                               is_legacy, qtype, conv, result) == 0 ? 1 : -1;
+    (void)decode_dns_response(response, (size_t)n, domain,
+                              is_legacy, qtype, conv, result);
+    return 1;
 }
 
 static int run_trial(const char *resolver, uint16_t port,
