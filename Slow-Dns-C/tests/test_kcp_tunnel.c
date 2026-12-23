@@ -27,6 +27,6 @@ int main(int argc, char **argv) {
     }
     assert(memcmp(received, message, sizeof(message) - 1) == 0);
     sd_kcp_tunnel_close(t);
-    puts("KCP over HTTP Custom NS C transport loopback: PASS");
+    puts("KCP over DNSTT NS C transport loopback: PASS");
     return 0;
 }
