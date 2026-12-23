@@ -125,7 +125,7 @@ static int send_query_locked(sd_hc_dns *dns, const uint8_t *packet,
         uint64_t count = ++dns->transient_send_errors;
         if (count <= 3 || count % 100u == 0)
             fprintf(stderr,
-                    "HTTP Custom UDP transient send error: %s (dropped=%llu)\n",
+                    "DNSTT UDP transient send error: %s (dropped=%llu)\n",
                     strerror(errno), (unsigned long long)count);
         /* KCP will retransmit unacknowledged data; polling will be retried. */
         return 0;
@@ -179,16 +179,16 @@ static void *auto_probe_worker(void *opaque) {
                                           dns->handshake_lengths[i],
                                           dns->current_qtype) != 0)
                         fprintf(stderr,
-                                "HTTP Custom AUTO replay failed for QTYPE=%s\n",
+                                "DNSTT AUTO replay failed for QTYPE=%s\n",
                                 hc_qtype_name(dns->current_qtype));
                 }
             } else if (send_query_locked(dns, NULL, 0,
                                          dns->current_qtype) != 0) {
                 fprintf(stderr,
-                        "HTTP Custom AUTO probe failed for QTYPE=%s\n",
+                        "DNSTT AUTO probe failed for QTYPE=%s\n",
                         hc_qtype_name(dns->current_qtype));
             }
-            fprintf(stderr, "HTTP Custom AUTO probing QTYPE=%s\n",
+            fprintf(stderr, "DNSTT AUTO probing QTYPE=%s\n",
                     hc_qtype_name(dns->current_qtype));
         }
         pthread_mutex_unlock(&dns->send_lock);
@@ -250,7 +250,7 @@ sd_hc_dns *sd_hc_dns_open_qtype(const char *resolver, const char *domain,
         if (rc != 0) goto fail_dns;
         dns->probe_started = 1;
         fprintf(stderr,
-                "HTTP Custom AUTO enabled; probing TXT, NS, CNAME, SRV, MX, NULL every 2s\n");
+                "DNSTT AUTO enabled; probing TXT, NS, CNAME, SRV, MX, NULL every 2s\n");
     }
     return dns;
 
@@ -321,7 +321,7 @@ static int queue_packet_cb(const uint8_t *packet, size_t packet_len,
             }
             dns->handshake_count = 0;
             fprintf(stderr,
-                    "HTTP Custom AUTO selected QTYPE=%s after matching KCP PUSH\n",
+                    "DNSTT AUTO selected QTYPE=%s after matching KCP PUSH\n",
                     hc_qtype_name(ctx->response_qtype));
         }
         pthread_mutex_unlock(&dns->send_lock);
@@ -333,7 +333,7 @@ static int queue_packet_cb(const uint8_t *packet, size_t packet_len,
         pthread_mutex_unlock(&dns->queue_lock);
         if (count <= 3 || count % 100u == 0)
             fprintf(stderr,
-                    "HTTP Custom UDP RX queue full: dropped KCP datagram "
+                    "DNSTT UDP RX queue full: dropped KCP datagram "
                     "(dropped=%llu capacity=%zu); KCP will retransmit\n",
                     (unsigned long long)count, (size_t)HC_DNS_QUEUE_LIMIT);
         /* Match the Go QueuePacketConn: queue pressure is packet loss, not
@@ -422,7 +422,7 @@ int sd_hc_dns_recv(sd_hc_dns *dns, uint8_t *packet, size_t packet_cap,
                 break;
             }
             if (poll_rc < 0) {
-                fprintf(stderr, "HTTP Custom UDP poll failed: %s\n",
+                fprintf(stderr, "DNSTT UDP poll failed: %s\n",
                         strerror(errno));
                 rc = -1;
                 break;
@@ -439,7 +439,7 @@ int sd_hc_dns_recv(sd_hc_dns *dns, uint8_t *packet, size_t packet_cap,
                         uint64_t count = ++dns->transient_recv_errors;
                         if (count <= 3 || count % 100u == 0)
                             fprintf(stderr,
-                                    "HTTP Custom UDP transient socket error: %s "
+                                    "DNSTT UDP transient socket error: %s "
                                     "(count=%llu)\n",
                                     socket_error ? strerror(socket_error) :
                                                    "POLLERR without SO_ERROR",
@@ -448,11 +448,11 @@ int sd_hc_dns_recv(sd_hc_dns *dns, uint8_t *packet, size_t packet_cap,
                         rc = 0;
                         break;
                     }
-                    fprintf(stderr, "HTTP Custom UDP socket error: %s\n",
+                    fprintf(stderr, "DNSTT UDP socket error: %s\n",
                             strerror(socket_error));
                 } else {
                     fprintf(stderr,
-                            "HTTP Custom UDP poll returned unexpected events: 0x%x\n",
+                            "DNSTT UDP poll returned unexpected events: 0x%x\n",
                             (unsigned)pfd.revents);
                 }
                 rc = -1;
@@ -467,13 +467,13 @@ int sd_hc_dns_recv(sd_hc_dns *dns, uint8_t *packet, size_t packet_cap,
                     uint64_t count = ++dns->transient_recv_errors;
                     if (count <= 3 || count % 100u == 0)
                         fprintf(stderr,
-                                "HTTP Custom UDP transient receive error: %s "
+                                "DNSTT UDP transient receive error: %s "
                                 "(count=%llu)\n",
                                 strerror(errno), (unsigned long long)count);
                     rc = 0;
                     break;
                 }
-                fprintf(stderr, "HTTP Custom UDP receive failed: %s\n",
+                fprintf(stderr, "DNSTT UDP receive failed: %s\n",
                         strerror(errno));
                 rc = -1;
                 break;
@@ -491,7 +491,7 @@ int sd_hc_dns_recv(sd_hc_dns *dns, uint8_t *packet, size_t packet_cap,
             if (hc_decode_response(wire, (size_t)wire_len, dns->domain,
                                    response_qtype, &payload, &payload_len)) {
                 fprintf(stderr,
-                        "HTTP Custom DNS response decoder rejected %zd-byte response (QTYPE=%s)\n",
+                        "DNSTT DNS response decoder rejected %zd-byte response (QTYPE=%s)\n",
                         wire_len, hc_qtype_name(response_qtype));
                 free(payload);
                 continue;
@@ -502,7 +502,7 @@ int sd_hc_dns_recv(sd_hc_dns *dns, uint8_t *packet, size_t packet_cap,
                 if (hc_dispatch_packets(payload, payload_len,
                                         queue_packet_cb, &dispatch_ctx)) {
                     fprintf(stderr,
-                            "HTTP Custom DNS response contained invalid packet framing "
+                            "DNSTT DNS response contained invalid packet framing "
                             "or could not allocate RX queue storage (%zu bytes)\n",
                             payload_len);
                     free(payload);
@@ -512,7 +512,7 @@ int sd_hc_dns_recv(sd_hc_dns *dns, uint8_t *packet, size_t packet_cap,
                 free(payload);
                 if (sd_hc_dns_send(dns, NULL, 0)) {
                     fprintf(stderr,
-                            "HTTP Custom RX-driven E8 poll send failed\n");
+                            "DNSTT RX-driven E8 poll send failed\n");
                     rc = -1;
                     break;
                 }
