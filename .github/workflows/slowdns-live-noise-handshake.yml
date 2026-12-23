@@ -1,0 +1,101 @@
+name: SlowDNS live Noise NK handshake probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      domain:
+        description: SlowDNS tunnel zone suffix
+        required: true
+        default: ns-sgt.vipreem.my.id
+        type: string
+      resolver:
+        description: IPv4 UDP DNS resolver
+        required: true
+        default: 1.1.1.1
+        type: string
+      port:
+        description: Resolver UDP port
+        required: true
+        default: "53"
+        type: string
+      server_pubkey:
+        description: 32-byte Noise NK server public key (64 hexadecimal characters)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  handshake:
+    name: Real C KCP + Noise NK handshake
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      DNS_DOMAIN: ${{ inputs.domain }}
+      DNS_RESOLVER: ${{ inputs.resolver }}
+      DNS_PORT: ${{ inputs.port }}
+      SERVER_PUBKEY: ${{ inputs.server_pubkey }}
+    steps:
+      - name: Checkout research branch
+        uses: actions/checkout@v4
+
+      - name: Compile bounded Noise NK probe
+        run: |
+          set -eu
+          cc -O2 -std=c11 -Wall -Wextra -Wpedantic -Werror \
+            -Wno-unused-parameter \
+            -ISlow-Dns-C/include \
+            -ISlow-Dns-C/vendor/kcp \
+            Slow-Dns-C/src/httpcustom.c \
+            Slow-Dns-C/src/carrier_registry.c \
+            Slow-Dns-C/src/httpcustom_udp.c \
+            Slow-Dns-C/src/kcp_tunnel.c \
+            Slow-Dns-C/src/blake2s.c \
+            Slow-Dns-C/src/noise.c \
+            Slow-Dns-C/src/noise_kcp.c \
+            Slow-Dns-C/vendor/kcp/ikcp.c \
+            .github/scripts/slowdns_live_noise_probe.c \
+            -lcrypto -lpthread \
+            -o /tmp/slowdns-live-noise-probe
+
+      - name: Run one Noise NK handshake attempt per proven KCP carrier
+        run: |
+          /tmp/slowdns-live-noise-probe \
+            "$DNS_RESOLVER:$DNS_PORT" \
+            "$DNS_DOMAIN" \
+            "$SERVER_PUBKEY" \
+            15000 \
+            live-noise-handshake-report.json
+
+      - name: Add probe results to job summary
+        if: always()
+        run: |
+          if [ -f live-noise-handshake-report.json ]; then
+            python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          report = json.loads(Path("live-noise-handshake-report.json").read_text())
+          print("## Live Noise NK handshake results")
+          print()
+          print(f"- Zone: {report['zone_suffix']}")
+          print(f"- Resolver: {report['resolver']}")
+          print(f"- Handshake success: {report['noise_nk_handshake_success_count']}/{report['carrier_count']}")
+          print()
+          print("| QTYPE | Result | Elapsed |")
+          print("|---|---|---:|")
+          for item in report["trials"]:
+              print(f"| {item['qtype']} | {item['status']} | {item['elapsed_ms']} ms |")
+          print()
+          print("> A successful result confirms the Noise NK handshake over the tested KCP/DNS carrier. This probe sends no application payload.")
+          PY
+          fi
+
+      - name: Upload handshake report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: slowdns-live-noise-handshake-report
+          path: live-noise-handshake-report.json
+          if-no-files-found: warn
+          retention-days: 14
