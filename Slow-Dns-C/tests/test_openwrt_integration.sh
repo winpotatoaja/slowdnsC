@@ -21,8 +21,11 @@ test -s 'Slow-Dns-C/tests/test_autosc_carriers.c'
 test -s 'Slow-Dns-C/include/autosc_dns.h'
 test -s 'Slow-Dns-C/src/autosc_dns.c'
 test -s 'Slow-Dns-C/tests/test_autosc_dns.c'
+test -s 'Slow-Dns-C/tests/test_autosc_udp_interop.c'
 grep -Fq 'build/test_autosc_carriers' 'Slow-Dns-C/Makefile'
 grep -Fq 'build/test_autosc_dns' 'Slow-Dns-C/Makefile'
+grep -Fq 'build/test_autosc_udp_interop' 'Slow-Dns-C/Makefile'
+! grep -Fq 'autosc_udp_interop.c' "$OPENWRT_PACKAGE"
 ! grep -Fq 'autosc_carriers.c' "$OPENWRT_PACKAGE"
 ! grep -Fq 'autosc_dns.c' "$OPENWRT_PACKAGE"
 ! sed -n '/^build\/slowdns:/,/^$/p' 'Slow-Dns-C/Makefile' | grep -Eq 'autosc_(carriers|dns)\.c'
