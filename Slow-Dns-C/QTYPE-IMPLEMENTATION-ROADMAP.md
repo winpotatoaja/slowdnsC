@@ -247,6 +247,18 @@ The module and test target are included only in the host `make test` suite. They
 
 **Phase 4 status:** the bounded calibration/scoring/cache core is implemented. Actual live DNS resolver probes, resolver-specific calibration on an authorized AutoSC endpoint, persistence-path policy on OpenWrt, and end-to-end goodput/retransmission measurements remain pending. Limited/bonded sessions remain deferred until single-session AutoSC correctness and accounting are independently validated.
 
+**Live resolver and KCP carrier probe (2026-12-23):**
+
+A bounded probe used the tunnel-zone suffix `ns-sgt.vipreem.my.id` through `1.1.1.1:53/UDP`. It generated the normal DNSTT-shaped QNAME and sent one syntactically valid KCP PUSH segment with a small non-production marker payload per QTYPE, followed by up to two empty E8 polls. Each carrier used a fresh ClientID and KCP conversation ID.
+
+- GitHub Actions run [#51264576278](https://github.com/winpotatoaja/superlite_core/actions/runs/51264576278) passed the test harness build and bounded live probe.
+- Legacy DNSTT: TXT, NS, CNAME and MX returned a KCP ACK whose conversation ID matched the test packet. NS required a follow-up poll. SRV produced SERVFAIL during the trial; NULL produced NXDOMAIN.
+- Experimental AutoSC candidates: none returned a matching KCP ACK. A, HTTPS, SSHFP and SVCB trials encountered DNS RCODE failures; AAAA, CERT, OPENPGPKEY and TLSA produced responses that either failed the candidate decoder or decoded to bytes that were not valid KCP segments.
+- No server-to-client KCP PUSH payload was observed. The four legacy successes prove KCP-level packet acceptance/acknowledgement only; they do not prove a Noise handshake or application tunnel.
+- The prior empty E8 poll's `DECODE_OK_EMPTY` outcome is not an AutoSC acceptance result. Empty placeholder RDATA can decode as a zero-length carrier payload without demonstrating that the server transports KCP data.
+
+**Phase 4 live status:** the tested endpoint currently has live KCP acknowledgement evidence for four legacy carriers. There is no live data-path evidence for the eight experimental AutoSC QTYPEs, so keep them experimental and excluded from production, CLI, LuCI and legacy AUTO. Full Noise handshake, bidirectional payload exchange, throughput, retransmission and resolver-size calibration remain unverified.
+
 **Acceptance gate still pending:** repeatable tests must show improved reliability or goodput without increasing corruption, memory growth, or uncontrolled query volume.
 
 ### Phase 5 — Expose tested choices
