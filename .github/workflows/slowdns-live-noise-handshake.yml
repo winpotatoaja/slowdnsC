@@ -1,11 +1,6 @@
 name: SlowDNS live full QTYPE DNS sweep
 
 on:
-  push:
-    branches:
-      - research/slowdns-carrier-analysis
-    paths:
-      - .github/workflows/slowdns-live-noise-handshake.yml
   workflow_dispatch:
     inputs:
       domain:
