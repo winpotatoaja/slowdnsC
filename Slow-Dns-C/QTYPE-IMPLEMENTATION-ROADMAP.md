@@ -181,7 +181,7 @@ Update LuCI, web profile types, API normalization, apply script, supervisor, CLI
 - Keep current legacy DNSTT carrier encoder/decoder behavior intact.
 - Add registry consistency tests across supported types and AUTO order.
 
-**Gate:** existing six carrier golden fixtures remain byte-for-byte identical. The registry-focused standalone compile/test passed; full C/Go interoperability and sanitizer validation remain pending.
+**Gate:** existing six-carrier compatibility tests passed in GitHub Actions run [#209](https://github.com/winpotatoaja/superlite_core/actions/runs/51240460375), including the C protocol suite and ASan/UBSan. The OpenWrt 25.12.5 x86_64 cross-compile and artifact upload also completed successfully for the Stage 1 source revision. This run predates the new isolated Phase 2 codec, so it does not validate that experimental target.
 
 ### Phase 2 — New RR wire-format investigation and server fixtures
 
