@@ -600,6 +600,14 @@ jobs:
                 adb shell cat /sdcard/engineb-config-actions-final.xml \
                   > "$OUT/config-actions-final.xml" 2>&1 || true
                 adb exec-out screencap -p > "$OUT/config-actions-final.png" 2>/dev/null || true
+
+                tap_ui_node "$OUT/config-actions-final.xml" id importLinkButton || true
+                sleep 3
+                adb shell uiautomator dump /sdcard/engineb-import-link-final.xml \
+                  > "$OUT/import-link-final-dump.log" 2>&1 || true
+                adb shell cat /sdcard/engineb-import-link-final.xml \
+                  > "$OUT/import-link-final.xml" 2>&1 || true
+                adb exec-out screencap -p > "$OUT/import-link-final.png" 2>/dev/null || true
               else
                 echo "MainActivity did not remain foreground after launch; Config tab was not tapped." > "$OUT/ui-inspection-skipped.txt"
               fi
