@@ -137,7 +137,8 @@ int autosc_candidate_record(autosc_candidate_stats *stats,
      * counters, totals or latency samples partially updated. */
     updated = *stats;
     if (add_u32(&updated.retransmissions, retransmissions) != 0 ||
-        add_u32(&updated.packets_sent, packets_sent) != 0)
+        add_u32(&updated.packets_sent, packets_sent) != 0 ||
+        updated.retransmissions > updated.packets_sent)
         return -1;
 
     switch (outcome) {
@@ -336,9 +337,17 @@ int autosc_calibration_rank(const autosc_candidate_stats *candidates,
         uint64_t throughput = work[i].goodput >= max_goodput ? 10000u :
             (uint64_t)(((long double)work[i].goodput * 10000.0L) /
                        (long double)max_goodput);
-        uint64_t latency = (uint64_t)policy->target_p95_ms * 10000u /
-                           ((uint64_t)policy->target_p95_ms +
-                            base->p95_latency_ms);
+        uint64_t latency;
+        if (base->p95_latency_ms >
+            UINT64_MAX - (uint64_t)policy->target_p95_ms) {
+            /* Treat an unrepresentably large latency as the worst score;
+             * do not let unsigned denominator wrap boost the candidate. */
+            latency = 0;
+        } else {
+            latency = (uint64_t)policy->target_p95_ms * 10000u /
+                      ((uint64_t)policy->target_p95_ms +
+                       base->p95_latency_ms);
+        }
         uint64_t retransmission;
         uint64_t integrity = (uint64_t)(base->attempts - work[i].malformed) *
                              10000u / base->attempts;
