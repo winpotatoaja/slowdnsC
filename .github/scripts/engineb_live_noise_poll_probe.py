@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Repeated-poll Engine B XQ probe for the two AUTO QTYPEs (TXT and NULL)."""
+"""Repeated-poll Engine B XQ probe across all 14 QTYPEs exposed by Engine B."""
 from __future__ import annotations
 import argparse, ipaddress, json, os, secrets, socket, struct, time
 from datetime import datetime, timezone
@@ -11,7 +11,9 @@ from engineb_live_qtype_probe import (
 )
 from engineb_carrier_vector_test import decode_response, unpack_dns
 
-AUTO_QTYPES = [("TXT", 16), ("NULL", 10)]
+POLL_QTYPES = list(base.QTYPE_LIST)
+if len(POLL_QTYPES) != 14 or len({code for _, code in POLL_QTYPES}) != 14:
+    raise RuntimeError("Engine B QTYPE registry must contain 14 unique carriers")
 
 
 def run_session(resolver: str, zone_labels: list[str], domain: str,
@@ -169,7 +171,7 @@ def run_session(resolver: str, zone_labels: list[str], domain: str,
 
 
 def qtype_type_name(qtype: int) -> str:
-    return next((name for name, code in AUTO_QTYPES if code == qtype), f"type-{qtype}")
+    return next((name for name, code in POLL_QTYPES if code == qtype), f"type-{qtype}")
 
 
 def main() -> int:
@@ -205,7 +207,7 @@ def main() -> int:
     capture_dir.mkdir(parents=True, exist_ok=True)
     results = []
     for resolver in resolvers:
-        for name, code in AUTO_QTYPES:
+        for name, code in POLL_QTYPES:
             results.append(run_session(
                 resolver, zone_labels, a.domain, server_pub, device_tag,
                 name, code, a.attempts, a.timeout, a.delay, capture_dir
@@ -217,7 +219,7 @@ def main() -> int:
         "noise_nk_authenticated_sessions": sum(x["noise_nk_authenticated"] for x in results),
         "qtype_summary": {},
     }
-    for name, _ in AUTO_QTYPES:
+    for name, _ in POLL_QTYPES:
         selected = [x for x in results if x["qtype"] == name]
         counts = {}
         for session in selected:
@@ -226,12 +228,12 @@ def main() -> int:
         summary["qtype_summary"][name] = counts
 
     report = {
-        "scope": "Repeated-poll XQ probe for Engine B AUTO QTYPEs. It retransmits unacknowledged DATA sequence 0 with increasing packet counters, then sends ACK-only polls if peer ACKs the Noise first flight. It is a targeted protocol probe, not a full multi-socket Engine B runtime clone.",
+        "scope": "Repeated-poll XQ probe covering all 14 DNS QTYPE carriers exposed by Engine B. It retransmits unacknowledged DATA sequence 0 with increasing packet counters, then sends ACK-only polls if peer ACKs the Noise first flight. It is a targeted protocol probe, not a full multi-socket Engine B runtime clone.",
         "method": {
             "noise": "Noise_NK_25519_ChaChaPoly_BLAKE2s",
             "prologue": "dnstt 2020-04-13",
             "client_id": "one process-local 3-byte SC_DEVICE_TAG; one tagged 8-byte ClientID per resolver/QTYPE session",
-            "qtypes": [{"name": n, "code": c} for n, c in AUTO_QTYPES],
+            "qtypes": [{"name": n, "code": c} for n, c in POLL_QTYPES],
             "attempts_per_session_max": a.attempts,
             "retransmit": "same DATA sequence 0 and length-prefixed Noise NK message 1; increasing XQ counter; peer cumulative ACK is carried forward",
             "key_handling": "public key read from SERVER_PUBKEY; not written into report or captures",
