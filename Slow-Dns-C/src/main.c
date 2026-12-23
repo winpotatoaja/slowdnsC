@@ -128,7 +128,7 @@ static void usage(FILE *out, const char *program) {
         "  %s -udp 1.1.1.1:53 -qtype auto -pubkey-file server.pub "
         "-status-file /var/run/slowdns.connected "
         "t.example.com 127.0.0.1:7000\n\n"
-        "HTTP Custom AUTO probes TXT, NS, CNAME, SRV, MX and NULL, then "
+        "DNSTT AUTO probes TXT, NS, CNAME, SRV, MX and NULL, then "
         "locks to the carrier that returns a matching KCP PUSH.\n"
         "Service-compatible defaults: -kcp-window 512, -noise-timeout 60s.\n"
         "DOMAIN is the tunnel DNS zone. LOCALADDR is the local TCP listener.\n",
@@ -735,7 +735,7 @@ int main(int argc, char **argv) {
 
     mtu = hc_transport_mtu(domain, qtype_code);
     if (mtu < 80) {
-        fprintf(stderr, "domain %s leaves only %d bytes for HTTP Custom %s payload\n",
+        fprintf(stderr, "domain %s leaves only %d bytes for DNSTT %s payload\n",
                 domain, mtu, hc_qtype_name(qtype_code));
         memset(pubkey, 0, sizeof(pubkey));
         return 2;
@@ -783,7 +783,7 @@ int main(int argc, char **argv) {
 
         if (!session) {
             fprintf(stderr,
-                    "HTTP Custom %s / KCP / Noise NK connection attempt failed\n",
+                    "DNSTT %s / KCP / Noise NK connection attempt failed\n",
                     hc_qtype_name(qtype_code));
         } else {
             session_started = monotonic_ms();
