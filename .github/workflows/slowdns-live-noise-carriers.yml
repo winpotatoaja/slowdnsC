@@ -1,12 +1,6 @@
 name: SlowDNS live Noise NK carrier check
 
 on:
-  push:
-    branches:
-      - research/slowdns-carrier-analysis
-    paths:
-      - .github/scripts/slowdns_live_noise_carrier_probe.c
-      - .github/workflows/slowdns-live-noise-carriers.yml
   workflow_dispatch:
 
 permissions:
@@ -22,7 +16,6 @@ jobs:
       DNS_RESOLVER: 1.1.1.1
       DNS_PORT: "53"
       HANDSHAKE_TIMEOUT_MS: "12000"
-      SERVER_PUBKEY: "0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12"
     steps:
       - name: Checkout research branch
         uses: actions/checkout@v4
@@ -43,7 +36,7 @@ jobs:
         run: |
           ./build/slowdns-live-noise-carrier-probe \
             "$DNS_RESOLVER:$DNS_PORT" "$DNS_DOMAIN" \
-            "$SERVER_PUBKEY" "$HANDSHAKE_TIMEOUT_MS" \
+            "${SERVER_PUBKEY:?Set SERVER_PUBKEY in workflow input or secret}" "$HANDSHAKE_TIMEOUT_MS" \
             live-noise-carrier-report.json
 
       - name: Add results to job summary
