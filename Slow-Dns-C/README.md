@@ -4,8 +4,8 @@ The Go client under `../Slow-Dns` remains the protocol reference and stable fall
 
 ## Implemented
 
-- DNSTT-compatible DNS carrier framing: ClientID, E3 data / E8 poll markers, random padding, one-byte KCP datagram size, Base32 carriers and the custom compact Base64 carrier for NULL.
-- UDP DNS transport supporting AUTO, NS, CNAME, NULL, MX, TXT and SRV.
+- legacy DNSTT carrier framing: ClientID, E3 data / E8 poll markers, random padding, one-byte KCP datagram size, Base32 carriers and the custom compact Base64 carrier for NULL.
+- UDP DNS transport supporting AUTO, NS, CNAME, NULL, MX, TXT and SRV; supported RR metadata and payload codecs are centralized in `src/carrier_registry.c`.
 - AUTO probe order matches the Go client: TXT, NS, CNAME, SRV, MX, NULL. It probes every 2 seconds, replays cached initial KCP handshake PUSH packets when changing carriers, and locks only after receiving a KCP PUSH for the active conversation ID.
 - DNS response parsing for TXT chunks, NULL RDATA, and name-carrier RDATA (NS/CNAME/MX/SRV), including MX/SRV fixed prefixes, compressed names and the `dnstt.invalid` placeholder suffix.
 - QTYPE-aware domain-derived MTU, using the Base32-safe capacity for AUTO.
