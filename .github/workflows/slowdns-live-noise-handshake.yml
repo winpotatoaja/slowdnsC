@@ -18,11 +18,6 @@ on:
         required: true
         default: "53"
         type: string
-  push:
-    branches:
-      - research/slowdns-carrier-analysis
-    paths:
-      - .github/workflows/slowdns-live-noise-handshake.yml
 
 permissions:
   contents: read
