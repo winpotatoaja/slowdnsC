@@ -171,13 +171,14 @@ def main():
     parser.add_argument("--resolver", required=True)
     parser.add_argument("--port", type=int, default=53)
     parser.add_argument("--timeout", type=float, default=2.5)
+    parser.add_argument("--delay", type=float, default=0.15)
     parser.add_argument("--output", default="live-resolver-probe.json")
     args = parser.parse_args()
 
     try:
         resolver = str(ipaddress.IPv4Address(args.resolver))
         encode_name(args.domain)
-        if not 1 <= args.port <= 65535 or args.timeout <= 0:
+        if not 1 <= args.port <= 65535 or args.timeout <= 0 or args.delay < 0:
             raise ValueError("invalid port or timeout")
     except Exception as exc:
         parser.error(str(exc))
@@ -191,7 +192,7 @@ def main():
         results.append(run_probe(resolver, args.port, args.domain,
                                  qtype, size, args.timeout))
         if index + 1 < len(matrix):
-            time.sleep(0.15)
+            time.sleep(args.delay)
 
     report = {
         "created_at": datetime.now(timezone.utc).isoformat(),
