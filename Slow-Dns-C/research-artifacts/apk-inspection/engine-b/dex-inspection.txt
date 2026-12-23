@@ -1,0 +1,59 @@
+# Engine B DEX inspection — targeted metadata only
+# Source: classes.dex (3013688 bytes); DEX strings/types/methods/fields parsed.
+# This is not decompiled Java/Kotlin source.
+
+## SlowDnsRecordType enum
+
+DEX fields found on com.oneftunnel.app.data.model.SlowDnsRecordType:
+
+AUTO
+A
+AAAA
+CERT
+CNAME
+HTTPS
+MX
+NS
+NULL
+OPENPGPKEY
+SRV
+SSHFP
+SVCB
+TLSA
+TXT
+
+The DEX enum has AUTO plus 14 DNS RR selections. The APK's serialized enum field listing establishes the values exposed by this client; it does not establish that every resolver/server accepts every value.
+
+## SlowDnsConfig model
+
+Class: com.oneftunnel.app.data.model.SlowDnsConfig
+
+Fields:
+- nameserver: java.lang.String
+- publicKey: java.lang.String
+- recordType: SlowDnsRecordType
+- resolver: java.lang.String
+
+Methods include:
+- getNameserver()
+- getPublicKey()
+- getRecordType()
+- getResolver()
+- copy(...)
+- component1() through component4()
+- serializer()/deserialize(...)
+
+## Related application integration
+
+- TunnelConfig has a SlowDnsConfig field and getSlowDns().
+- TunnelConfigKt.uiLabel(SlowDnsRecordType) exists.
+- Native transport startup signature includes SlowDnsConfig.
+- DEX string table includes messages:
+  - "SlowDNS auto resolver using the device DNS."
+  - "SlowDNS selected ..."
+  - "SlowDNS [TYPE] failed; trying [TYPE]."
+  - "Invalid SlowDNS resolver."
+
+## Interpretation limits
+
+This metadata proves the enum and configuration model exist in the inspected DEX. It does not reveal all native record encodings or prove that each carrier succeeds against arbitrary resolvers. Those require wire-level test vectors and a compatible server.
