@@ -87,6 +87,7 @@ jobs:
           print(f"- Zone suffix: {r['domain']}")
           print(f"- Resolvers: {', '.join(r['resolvers'])}")
           print(f"- Queries: {r['query_count']}")
+          print("- ClientID: Engine B SC_DEVICE_TAG stamp (3-byte process-local tag)")
           print(f"- Summary: {r['summary']}")
           print()
           print("| Resolver | QTYPE | Result | XQ sequence | Noise reply | RTT |")
