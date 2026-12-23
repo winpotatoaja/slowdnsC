@@ -608,6 +608,26 @@ jobs:
                 adb shell cat /sdcard/engineb-import-link-final.xml \
                   > "$OUT/import-link-final.xml" 2>&1 || true
                 adb exec-out screencap -p > "$OUT/import-link-final.png" 2>/dev/null || true
+
+                # SSH account links use the dedicated SSH editor paste action,
+                # not the generic VMess/VLESS/Trojan import dialog.
+                tap_ui_node "$OUT/import-link-final.xml" id android:id/button2 || true
+                sleep 2
+                tap_ui_node "$OUT/config-actions-final.xml" id newSshButton || true
+                sleep 3
+                adb shell uiautomator dump /sdcard/engineb-ssh-create-final.xml \
+                  > "$OUT/ssh-create-final-dump.log" 2>&1 || true
+                adb shell cat /sdcard/engineb-ssh-create-final.xml \
+                  > "$OUT/ssh-create-final.xml" 2>&1 || true
+                adb exec-out screencap -p > "$OUT/ssh-create-final.png" 2>/dev/null || true
+
+                tap_ui_node "$OUT/ssh-create-final.xml" id sshPasteAccountButton || true
+                sleep 2
+                adb shell uiautomator dump /sdcard/engineb-ssh-paste-final.xml \
+                  > "$OUT/ssh-paste-final-dump.log" 2>&1 || true
+                adb shell cat /sdcard/engineb-ssh-paste-final.xml \
+                  > "$OUT/ssh-paste-final.xml" 2>&1 || true
+                adb exec-out screencap -p > "$OUT/ssh-paste-final.png" 2>/dev/null || true
               else
                 echo "MainActivity did not remain foreground after launch; Config tab was not tapped." > "$OUT/ui-inspection-skipped.txt"
               fi
