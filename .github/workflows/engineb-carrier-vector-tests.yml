@@ -1,0 +1,61 @@
+name: Engine B DNS carrier vector tests
+
+on:
+  push:
+    branches:
+      - research/slowdns-carrier-analysis
+    paths:
+      - "Slow-Dns-C/research-artifacts/apk-inspection/engine-b/carrier-test-vectors.json"
+      - ".github/scripts/engineb_carrier_vector_test.py"
+      - ".github/workflows/engineb-carrier-vector-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  vectors:
+    name: Validate 14 Engine B carrier formats
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout research branch
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Decode all positive vectors and reject malformed responses
+        run: |
+          python3 .github/scripts/engineb_carrier_vector_test.py \
+            --vectors Slow-Dns-C/research-artifacts/apk-inspection/engine-b/carrier-test-vectors.json \
+            --report engineb-carrier-vector-report.json
+      - name: Add test summary
+        if: always()
+        run: |
+          if [ -f engineb-carrier-vector-report.json ]; then
+            python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          r=json.loads(Path("engineb-carrier-vector-report.json").read_text())
+          print("## Engine B carrier vector tests")
+          print()
+          print(f"- Positive vectors: {r['positive_pass_count']}/{r['positive_vector_count']} passed")
+          print(f"- Negative cases: {r['negative_pass_count']}/{r['negative_case_count']} rejected as expected")
+          print()
+          print("| QTYPE | Code | Status | Decoded payload |")
+          print("|---|---:|---|---|")
+          for x in r["results"]:
+              print(f"| {x['name']} | {x['qtype']} | {x['status']} | {x['payload_hex']} |")
+          print()
+          print("> Synthetic fixture validation only; no APK runtime or live DNS upstream test.")
+          PY
+          fi
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: engineb-carrier-vector-report
+          path: engineb-carrier-vector-report.json
+          if-no-files-found: warn
+          retention-days: 14
