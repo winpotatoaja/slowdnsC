@@ -7,7 +7,7 @@
 typedef struct sd_kcp_tunnel sd_kcp_tunnel;
 
 /*
- * Open an HTTP Custom DNS transport and configure native KCP:
+ * Open an DNSTT DNS transport and configure native KCP:
  * MTU from domain, 512/512 windows, nodelay=1/20ms/fastresend=2/nocwnd,
  * stream mode and immediate ACK flush. conv must be nonzero.
  */
