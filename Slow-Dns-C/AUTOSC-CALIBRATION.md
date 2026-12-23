@@ -127,3 +127,5 @@ Still pending:
 5. Integrate the module into a service only after Phase 3 external interoperability and the Phase 4 acceptance gate pass.
 
 The code is a testable calibration core, not a production AUTO selector and not evidence that any public resolver supports these experimental QTYPEs.
+
+<!-- temporary CI trigger: remove after Actions run is queued -->
