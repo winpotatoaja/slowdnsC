@@ -8,7 +8,7 @@
 typedef struct sd_smux_session sd_smux_session;
 typedef struct sd_smux_stream sd_smux_stream;
 
-/* Version-2 multiplexed client session over Noise/KCP/HTTP Custom NS. */
+/* Version-2 multiplexed client session over Noise/KCP/DNSTT NS. */
 sd_smux_session *sd_smux_session_open(const char *resolver, const char *domain,
                                       const uint8_t server_pubkey[32],
                                       uint32_t kcp_conv);
