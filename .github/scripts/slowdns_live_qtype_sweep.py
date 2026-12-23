@@ -50,31 +50,35 @@ def parse_response(data, ident, qtype):
             "answers":an,"authority":ns,"additional":ar,"bytes":len(data)}
 
 results=[]
-sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
-sock.settimeout(timeout)
-sock.connect((resolver,port))
 for index, qt in enumerate(qtypes,1):
     ident, packet, qname = make_query(qt)
     started=time.monotonic()
     item={"qtype":qt,"qname":qname}
+    # A dedicated socket prevents delayed DNS replies from a previous QTYPE
+    # being mistaken for the current transaction.
+    sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+    sock.settimeout(timeout)
     try:
+        sock.connect((resolver,port))
         sock.send(packet)
         data=sock.recv(65535)
-        item.update(parse_response(data,ident,qt))
-        item["status"]="RESPONSE"
+        parsed=parse_response(data,ident,qt)
+        item.update(parsed)
+        item["status"]="RESPONSE" if parsed.get("parse") is None else "INVALID_RESPONSE"
     except socket.timeout:
         item["status"]="TIMEOUT"
     except OSError as e:
         item["status"]="SOCKET_ERROR"; item["error"]=str(e)
+    finally:
+        sock.close()
     item["elapsed_ms"]=round((time.monotonic()-started)*1000)
     results.append(item)
     print(f"[{index}/{len(qtypes)}] TYPE{qt}: {item['status']} {item.get('rcode','')} {item['elapsed_ms']}ms", flush=True)
-sock.close()
 summary={}
 for item in results:
     key=item["status"] if item["status"]!="RESPONSE" else f"RCODE_{item.get('rcode','?')}"
     summary[key]=summary.get(key,0)+1
-report={"scope":"Raw UDP DNS QTYPE sweep using valid DNSTT E8 empty-poll QNAMEs; no KCP/Noise handshake is attempted",
+report={"scope":"Raw UDP DNS QTYPE sweep using valid DNSTT E8 empty-poll QNAMEs; each QTYPE uses an isolated socket and response transaction ID validation; no KCP/Noise handshake is attempted",
         "resolver":f"{resolver}:{port}","zone_suffix":zone,"timeout_seconds":timeout,
         "qtype_count":len(qtypes),"summary":summary,"results":results}
 with open("live-qtype-sweep-report.json","w") as f: json.dump(report,f,indent=2)
