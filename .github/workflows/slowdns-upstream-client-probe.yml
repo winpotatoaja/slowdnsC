@@ -1,4 +1,4 @@
-name: SlowDNS upstream DNSTT client probe
+name: SlowDNS upstream DNSTT DNS trace
 
 on:
   workflow_dispatch:
@@ -8,28 +8,33 @@ on:
         required: true
         default: ns-sgt.vipreem.my.id
         type: string
-      resolver:
-        description: UDP DNS resolver
+      resolvers:
+        description: Comma-separated UDP DNS resolvers
         required: true
-        default: 1.1.1.1
+        default: 1.1.1.1,8.8.8.8,9.9.9.9
         type: string
       server_pubkey:
         description: Noise NK server public key (64 hex characters)
         required: true
         type: string
+  push:
+    branches:
+      - research/slowdns-carrier-analysis
+    paths:
+      - .github/scripts/slowdns_upstream_dns_trace.trigger
 
 permissions:
   contents: read
 
 jobs:
-  upstream:
-    name: Test reference Go DNSTT client against target server
+  trace:
+    name: Trace upstream DNSTT DNS replies
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
       DNS_DOMAIN: ${{ inputs.domain || 'ns-sgt.vipreem.my.id' }}
-      DNS_RESOLVER: ${{ inputs.resolver || '1.1.1.1' }}
-      SERVER_PUBKEY: ${{ inputs.server_pubkey }}
+      DNS_RESOLVERS: ${{ inputs.resolvers || '1.1.1.1,8.8.8.8,9.9.9.9' }}
+      SERVER_PUBKEY: ${{ inputs.server_pubkey || '0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12' }}
     steps:
       - name: Checkout research branch
         uses: actions/checkout@v4
@@ -47,62 +52,104 @@ jobs:
           go-version: "1.24.4"
           cache: false
 
-      - name: Instrument reference client handshake result
+      - name: Instrument upstream DNS packet tracing
         working-directory: reference-dnstt
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          p = Path("dnstt-client/main.go")
+          p = Path("dnstt-client/dns.go")
           s = p.read_text()
-          needle = "rw, err := noise.NewClient(conn, pubkey)\n\tif err != nil {"
-          replacement = (
-              "rw, err := noise.NewClient(conn, pubkey)\n"
-              "\tif err == nil {\n"
-              "\t\tlog.Printf(\"UPSTREAM_NOISE_NK_HANDSHAKE_OK\")\n"
-              "\t}\n"
-              "\tif err != nil {"
-          )
-          if needle not in s:
-              raise SystemExit("could not locate upstream Noise client handshake")
-          p.write_text(s.replace(needle, replacement, 1))
+          needle = "func (c *DNSPacketConn) send(transport net.PacketConn, p []byte, addr net.Addr) error {"
+          replacement = needle + """
+          log.Printf("DNS_TRACE_QUERY name=%v packet_len=%d", name, len(p))
+          """
+          # Insert the query trace immediately before the network write.
+          needle2 = "\t_, err = transport.WriteTo(buf, addr)"
+          replacement2 = """
+          log.Printf("DNS_TRACE_QUERY qname=%v qtype=%d packet_len=%d wire_len=%d", name, dns.RRTypeTXT, len(p), len(buf))
+          _, err = transport.WriteTo(buf, addr)"""
+          if needle2 not in s:
+              raise SystemExit("could not locate upstream DNS WriteTo")
+          s = s.replace(needle2, replacement2, 1)
+          needle3 = "func (c *DNSPacketConn) recvLoop(transport net.PacketConn) error {"
+          replacement3 = needle3 + """
+          // Diagnostic-only trace: metadata only, never log encrypted RDATA contents.
+          """
+          if needle3 not in s:
+              raise SystemExit("could not locate upstream DNS recvLoop")
+          s = s.replace(needle3, replacement3, 1)
+          needle4 = "\t\tpayload := dnsResponsePayload(&resp, c.domain)"
+          replacement4 = """\t\tlog.Printf("DNS_TRACE_REPLY id=%d flags=0x%04x rcode=%d questions=%d answers=%d authority=%d additional=%d",
+          \t\t\tresp.ID, resp.Flags, resp.Flags&0x000f, len(resp.Question), len(resp.Answer), len(resp.Authority), len(resp.Additional))
+          \t\tfor i, q := range resp.Question {
+          \t\t\tlog.Printf("DNS_TRACE_QUESTION index=%d name=%v qtype=%d class=%d", i, q.Name, q.Type, q.Class)
+          \t\t}
+          \t\tfor i, rr := range resp.Answer {
+          \t\t\tlog.Printf("DNS_TRACE_ANSWER index=%d name=%v type=%d class=%d ttl=%d rdata_len=%d", i, rr.Name, rr.Type, rr.Class, rr.TTL, len(rr.Data))
+          \t\t\tif rr.Type == dns.RRTypeTXT {
+          \t\t\t\ttxt, txtErr := dns.DecodeRDataTXT(rr.Data)
+          \t\t\t\tif txtErr != nil {
+          \t\t\t\t\tlog.Printf("DNS_TRACE_TXT decode_error=%v", txtErr)
+          \t\t\t\t} else {
+          \t\t\t\t\tlog.Printf("DNS_TRACE_TXT payload_len=%d", len(txt))
+          \t\t\t\t}
+          \t\t\t}
+          \t\t}
+          \t\tpayload := dnsResponsePayload(&resp, c.domain)"""
+          if needle4 not in s:
+              raise SystemExit("could not locate upstream DNS response decoder")
+          s = s.replace(needle4, replacement4, 1)
+          p.write_text(s)
           PY
 
-      - name: Build upstream Go client with handshake marker
+      - name: Build upstream Go client with DNS trace
         working-directory: reference-dnstt
         run: go build -o "$RUNNER_TEMP/dnstt-upstream-client" ./dnstt-client
 
-      - name: Run upstream Go client against target zone
+      - name: Run upstream client against each resolver
         shell: bash
         run: |
-          set +e
-          timeout --signal=TERM --kill-after=2s 20s \
-            "$RUNNER_TEMP/dnstt-upstream-client" \
-            -udp "$DNS_RESOLVER:53" \
-            -pubkey "$SERVER_PUBKEY" \
-            "$DNS_DOMAIN" 127.0.0.1:7000 \
-            > "$RUNNER_TEMP/dnstt-upstream.log" 2>&1
-          rc=$?
-          set -e
-          cat "$RUNNER_TEMP/dnstt-upstream.log"
-          if grep -q "UPSTREAM_NOISE_NK_HANDSHAKE_OK" "$RUNNER_TEMP/dnstt-upstream.log"; then
-            echo "UPSTREAM_RESULT=NOISE_NK_HANDSHAKE_OK" | tee -a "$GITHUB_STEP_SUMMARY"
-          else
-            echo "UPSTREAM_RESULT=NO_NOISE_NK_REPLY_WITHIN_20S (client_exit=$rc)" | tee -a "$GITHUB_STEP_SUMMARY"
-          fi
+          set -u
+          IFS=',' read -r -a resolver_list <<< "$DNS_RESOLVERS"
+          index=0
+          for resolver in "${resolver_list[@]}"; do
+            resolver="$(echo "$resolver" | xargs)"
+            [ -n "$resolver" ] || continue
+            port=$((7000 + index))
+            echo "===== DNS TRACE resolver=$resolver:53 domain=$DNS_DOMAIN ====="
+            set +e
+            timeout --signal=TERM --kill-after=2s 12s \
+              "$RUNNER_TEMP/dnstt-upstream-client" \
+              -udp "$resolver:53" \
+              -pubkey "$SERVER_PUBKEY" \
+              "$DNS_DOMAIN" "127.0.0.1:$port" \
+              > "$RUNNER_TEMP/dnstt-upstream-$resolver.log" 2>&1
+            rc=$?
+            set -e
+            cat "$RUNNER_TEMP/dnstt-upstream-$resolver.log"
+            if grep -q "UPSTREAM_NOISE_NK_HANDSHAKE_OK" "$RUNNER_TEMP/dnstt-upstream-$resolver.log"; then
+              echo "UPSTREAM_RESULT resolver=$resolver NOISE_NK_HANDSHAKE_OK" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              echo "UPSTREAM_RESULT resolver=$resolver NO_HANDSHAKE client_exit=$rc" | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+            echo "DNS_TRACE_COUNTS resolver=$resolver queries=$(grep -c 'DNS_TRACE_QUERY' "$RUNNER_TEMP/dnstt-upstream-$resolver.log" || true) replies=$(grep -c 'DNS_TRACE_REPLY' "$RUNNER_TEMP/dnstt-upstream-$resolver.log" || true)" | tee -a "$GITHUB_STEP_SUMMARY"
+            index=$((index + 1))
+          done
           {
             echo
-            echo "## Reference Go client probe"
-            echo "- Resolver: $DNS_RESOLVER:53"
+            echo "## Trace configuration"
             echo "- Zone suffix: $DNS_DOMAIN"
-            echo "- Wait window: 20 seconds"
-            echo "- The tested implementation is upstream DNSTT Go over TXT/QTYPE 16."
+            echo "- Resolvers: $DNS_RESOLVERS"
+            echo "- Protocol: upstream DNSTT Go, TXT/QTYPE 16"
+            echo "- Per-resolver wait: 12 seconds"
+            echo "- DNS trace logs include metadata only; encrypted TXT payload bytes are not printed."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload upstream client log
+      - name: Upload DNS trace logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: slowdns-upstream-client-log
-          path: ${{ runner.temp }}/dnstt-upstream.log
+          name: slowdns-upstream-dns-trace
+          path: ${{ runner.temp }}/dnstt-upstream-*.log
           if-no-files-found: warn
           retention-days: 14
