@@ -55,4 +55,4 @@ set -e
 [ "$rc" -eq 2 ]
 grep -q 'invalid -noise-timeout' build/slowdns-invalid-timeout.log
 
-echo "SlowDNS C CLI parsing and validation: PASS"
+echo "SlowDNS DNSTT carrier CLI parsing and validation: PASS"
