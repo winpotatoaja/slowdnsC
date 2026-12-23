@@ -85,11 +85,11 @@ typedef enum autosc_selector_state {
 } autosc_selector_state;
 
 typedef struct autosc_selector {
-    uint16_t qtypes[AUTOSC_CAL_MAX_QTYPES];
+    autosc_probe_spec probes[AUTOSC_CAL_MAX_QTYPES];
     size_t count;
     size_t cursor;
-    uint16_t current_probe_qtype;
-    uint16_t active_qtype;
+    autosc_probe_spec current_probe;
+    autosc_probe_spec active_probe;
     uint32_t expected_kcp_conv;
     uint32_t generation;
     autosc_selector_state state;
@@ -151,13 +151,16 @@ int autosc_probe_plan_next(autosc_probe_plan *plan, autosc_probe_spec *out);
 int autosc_selector_init(autosc_selector *selector,
                          const autosc_ranked_candidate *ranked,
                          size_t ranked_count, uint32_t expected_kcp_conv);
-int autosc_selector_next_probe(autosc_selector *selector, uint16_t *qtype);
+int autosc_selector_next_probe(autosc_selector *selector,
+                                autosc_probe_spec *probe);
 int autosc_selector_lock_on_matching_push(autosc_selector *selector,
                                           uint16_t qtype,
                                           uint32_t observed_kcp_conv,
                                           int packet_validated);
 int autosc_selector_session_failed(autosc_selector *selector);
 uint16_t autosc_selector_active_qtype(const autosc_selector *selector);
+int autosc_selector_active_probe(const autosc_selector *selector,
+                                 autosc_probe_spec *probe);
 
 /* A cache file belongs to one exact (profile, resolver, domain, protocol)
  * tuple. Save uses atomic rename and mode 0600. Load returns 0 for a hit,

@@ -96,26 +96,46 @@ static void test_scoring_and_allowlist(autosc_ranked_candidate ranked[4],
 static void test_selector(const autosc_ranked_candidate *ranked,
                           size_t ranked_count) {
     autosc_selector selector;
-    uint16_t next = 0;
+    autosc_ranked_candidate variants[AUTOSC_CAL_MAX_PROBES];
+    autosc_probe_spec next, active;
+    size_t i;
 
-    assert(autosc_selector_init(&selector, ranked, ranked_count,
+    assert(ranked_count >= 2 && ranked_count < AUTOSC_CAL_MAX_PROBES);
+    variants[0] = ranked[0];
+    variants[1] = ranked[0]; /* Same QTYPE, lower-scoring alternate envelope. */
+    variants[1].edns_udp_size = 512;
+    variants[1].qname_wire_len = 96;
+    if (variants[1].score_basis_points > 0)
+        variants[1].score_basis_points--;
+    for (i = 1; i < ranked_count; ++i)
+        variants[i + 1u] = ranked[i];
+
+    assert(autosc_selector_init(&selector, variants, ranked_count + 1u,
                                 0x12345678u) == 0);
-    assert(autosc_selector_next_probe(&selector, &next) == 1 && next == 1);
-    assert(autosc_selector_lock_on_matching_push(&selector, next,
+    assert(selector.count == 2); /* Duplicate QTYPE is collapsed. */
+    assert(autosc_selector_next_probe(&selector, &next) == 1);
+    assert(next.qtype == 1 && next.edns_udp_size == ranked[0].edns_udp_size);
+    assert(next.qname_wire_len == ranked[0].qname_wire_len);
+    assert(autosc_selector_lock_on_matching_push(&selector, next.qtype,
              0x12345678u, 0) != 0);
-    assert(autosc_selector_lock_on_matching_push(&selector, next,
+    assert(autosc_selector_lock_on_matching_push(&selector, next.qtype,
              0x87654321u, 1) != 0);
-    assert(autosc_selector_lock_on_matching_push(&selector, next,
+    assert(autosc_selector_lock_on_matching_push(&selector, next.qtype,
              0x12345678u, 1) == 0);
     assert(autosc_selector_active_qtype(&selector) == 1);
+    assert(autosc_selector_active_probe(&selector, &active) == 0);
+    assert(active.qtype == next.qtype &&
+           active.edns_udp_size == next.edns_udp_size &&
+           active.qname_wire_len == next.qname_wire_len);
     assert(autosc_selector_next_probe(&selector, &next) == 0);
     assert(autosc_selector_lock_on_matching_push(&selector, 37,
              0x12345678u, 1) != 0);
     assert(autosc_selector_session_failed(&selector) == 0);
     assert(autosc_selector_active_qtype(&selector) == 0);
     assert(selector.generation == 2);
-    assert(autosc_selector_next_probe(&selector, &next) == 1 && next == 37);
-    assert(autosc_selector_lock_on_matching_push(&selector, next,
+    assert(autosc_selector_next_probe(&selector, &next) == 1);
+    assert(next.qtype == 37 && next.edns_udp_size == ranked[1].edns_udp_size);
+    assert(autosc_selector_lock_on_matching_push(&selector, next.qtype,
              0x12345678u, 1) == 0);
     assert(autosc_selector_session_failed(&selector) == 0);
     assert(autosc_selector_next_probe(&selector, &next) == 0);

@@ -87,6 +87,10 @@ int autosc_candidate_record(autosc_candidate_stats *stats,
         stats->attempts >= AUTOSC_CAL_MAX_SAMPLES)
         return -1;
 
+    if (add_u32(&stats->retransmissions, retransmissions) != 0 ||
+        add_u32(&stats->packets_sent, packets_sent) != 0)
+        return -1;
+
     switch (outcome) {
     case AUTOSC_PROBE_SUCCESS:
         if (latency_ms == 0 || response_bytes == 0 ||
@@ -95,9 +99,7 @@ int autosc_candidate_record(autosc_candidate_stats *stats,
             stats->latency_count >= AUTOSC_CAL_MAX_SAMPLES ||
             add_u64(&stats->decoded_payload_bytes_total,
                     decoded_payload_bytes) != 0 ||
-            add_u64(&stats->elapsed_ms_total, elapsed_ms) != 0 ||
-            add_u32(&stats->retransmissions, retransmissions) != 0 ||
-            add_u32(&stats->packets_sent, packets_sent) != 0)
+            add_u64(&stats->elapsed_ms_total, elapsed_ms) != 0)
             return -1;
         stats->latency_ms[stats->latency_count++] = latency_ms;
         if (response_bytes > stats->max_response_bytes)
@@ -156,7 +158,7 @@ static int policy_valid(const autosc_score_policy *p) {
         p->min_success_permille > 1000u ||
         p->max_truncated_permille > 1000u ||
         p->max_malformed_permille > 1000u ||
-        p->target_p95_ms == 0)
+        p->target_p95_ms == 0 || p->target_p95_ms > 86400000u)
         return 0;
     sum = (unsigned)p->weight_reliability + p->weight_goodput +
           p->weight_latency + p->weight_retransmission + p->weight_integrity;
@@ -166,7 +168,6 @@ static int policy_valid(const autosc_score_policy *p) {
 typedef struct rank_work {
     autosc_ranked_candidate result;
     uint64_t goodput;
-    uint64_t max_goodput_placeholder;
     uint32_t retransmissions;
     uint32_t packets_sent;
     uint32_t malformed;
@@ -290,7 +291,9 @@ int autosc_calibration_rank(const autosc_candidate_stats *candidates,
         const autosc_ranked_candidate *base = &work[i].result;
         uint64_t reliability = (uint64_t)base->successes * 10000u /
                                base->attempts;
-        uint64_t throughput = work[i].goodput * 10000u / max_goodput;
+        uint64_t throughput = work[i].goodput >= max_goodput ? 10000u :
+            (uint64_t)(((long double)work[i].goodput * 10000.0L) /
+                       (long double)max_goodput);
         uint64_t latency = (uint64_t)policy->target_p95_ms * 10000u /
                            ((uint64_t)policy->target_p95_ms +
                             base->p95_latency_ms);
@@ -381,31 +384,43 @@ int autosc_selector_init(autosc_selector *selector,
                          size_t ranked_count, uint32_t expected_kcp_conv) {
     size_t i, j;
     if (!selector || !ranked || ranked_count == 0 ||
-        ranked_count > AUTOSC_CAL_MAX_QTYPES || expected_kcp_conv == 0)
+        ranked_count > AUTOSC_CAL_MAX_PROBES || expected_kcp_conv == 0)
         return -1;
     memset(selector, 0, sizeof(*selector));
     for (i = 0; i < ranked_count; ++i) {
-        if (!autosc_calibration_qtype_supported(ranked[i].qtype) ||
-            ranked[i].score_basis_points > 10000u)
-            return -1;
-        for (j = 0; j < i; ++j)
-            if (ranked[j].qtype == ranked[i].qtype) return -1;
-        selector->qtypes[i] = ranked[i].qtype;
+        autosc_probe_spec probe;
+        int duplicate = 0;
+        if (!cache_ranked_valid(&ranked[i])) return -1;
+        probe.qtype = ranked[i].qtype;
+        probe.edns_udp_size = ranked[i].edns_udp_size;
+        probe.qname_wire_len = ranked[i].qname_wire_len;
+        for (j = 0; j < selector->count; ++j) {
+            if (selector->probes[j].qtype == probe.qtype) {
+                duplicate = 1;
+                break;
+            }
+        }
+        /* Ranking is descending; keep only the highest-scoring configuration
+         * for each QTYPE while preserving the original ranked order. */
+        if (duplicate) continue;
+        if (selector->count >= AUTOSC_CAL_MAX_QTYPES) return -1;
+        selector->probes[selector->count++] = probe;
     }
-    selector->count = ranked_count;
+    if (selector->count == 0) return -1;
     selector->expected_kcp_conv = expected_kcp_conv;
     selector->generation = 1u;
     selector->state = AUTOSC_SELECTOR_PROBING;
     return 0;
 }
 
-int autosc_selector_next_probe(autosc_selector *selector, uint16_t *qtype) {
-    if (!selector || !qtype) return -1;
+int autosc_selector_next_probe(autosc_selector *selector,
+                               autosc_probe_spec *probe) {
+    if (!selector || !probe) return -1;
     if (selector->state == AUTOSC_SELECTOR_LOCKED ||
         selector->cursor >= selector->count)
         return 0;
-    selector->current_probe_qtype = selector->qtypes[selector->cursor++];
-    *qtype = selector->current_probe_qtype;
+    selector->current_probe = selector->probes[selector->cursor++];
+    *probe = selector->current_probe;
     return 1;
 }
 
@@ -418,30 +433,40 @@ int autosc_selector_lock_on_matching_push(autosc_selector *selector,
         observed_kcp_conv != selector->expected_kcp_conv)
         return -1;
     if (selector->state == AUTOSC_SELECTOR_LOCKED)
-        return selector->active_qtype == qtype ? 0 : -1;
+        return selector->active_probe.qtype == qtype ? 0 : -1;
     if (selector->state != AUTOSC_SELECTOR_PROBING ||
-        selector->current_probe_qtype != qtype)
+        selector->current_probe.qtype != qtype)
         return -1;
-    selector->active_qtype = qtype;
+    selector->active_probe = selector->current_probe;
     selector->state = AUTOSC_SELECTOR_LOCKED;
     return 0;
 }
 
 int autosc_selector_session_failed(autosc_selector *selector) {
     if (!selector || selector->state != AUTOSC_SELECTOR_LOCKED ||
-        selector->active_qtype == 0)
+        selector->active_probe.qtype == 0 ||
+        selector->generation == UINT32_MAX)
         return -1;
-    selector->active_qtype = 0;
-    selector->current_probe_qtype = 0;
+    memset(&selector->active_probe, 0, sizeof(selector->active_probe));
+    memset(&selector->current_probe, 0, sizeof(selector->current_probe));
     selector->state = AUTOSC_SELECTOR_PROBING;
-    if (selector->generation == UINT32_MAX) return -1;
     selector->generation++;
     return 0;
 }
 
 uint16_t autosc_selector_active_qtype(const autosc_selector *selector) {
     if (!selector || selector->state != AUTOSC_SELECTOR_LOCKED) return 0;
-    return selector->active_qtype;
+    return selector->active_probe.qtype;
+}
+
+int autosc_selector_active_probe(const autosc_selector *selector,
+                                 autosc_probe_spec *probe) {
+    if (!selector || !probe ||
+        selector->state != AUTOSC_SELECTOR_LOCKED ||
+        selector->active_probe.qtype == 0)
+        return -1;
+    *probe = selector->active_probe;
+    return 0;
 }
 
 static int safe_key_field(const char *s, size_t cap) {
@@ -677,7 +702,7 @@ int autosc_profile_cache_load(const char *path,
         char hex[17];
         char *end;
         unsigned long long parsed;
-        if (strlen(checksum_line) != 20u ||
+        if (strlen(checksum_line) != 19u ||
             checksum_line[18] != '\n' || checksum_line[19] != '\0')
             return -1;
         memcpy(hex, checksum_line + 2, 16u);
