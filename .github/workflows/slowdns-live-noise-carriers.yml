@@ -1,12 +1,6 @@
 name: SlowDNS live Noise NK carrier check
 
 on:
-  push:
-    branches:
-      - research/slowdns-carrier-analysis
-    paths:
-      - .github/workflows/slowdns-live-noise-carriers.yml
-      - .github/scripts/slowdns_live_noise_carrier_probe.c
   workflow_dispatch:
     inputs:
       domain:
@@ -42,7 +36,7 @@ jobs:
       DNS_RESOLVER: ${{ inputs.resolver || '1.1.1.1' }}
       DNS_PORT: ${{ inputs.port || '53' }}
       HANDSHAKE_TIMEOUT_MS: "12000"
-      SERVER_PUBKEY: 0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12
+      SERVER_PUBKEY: ${{ inputs.server_pubkey }}
     steps:
       - name: Checkout research branch
         uses: actions/checkout@v4
