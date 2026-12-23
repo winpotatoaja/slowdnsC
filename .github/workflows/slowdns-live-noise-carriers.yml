@@ -1,4 +1,4 @@
-name: SlowDNS live Noise NK carrier check
+name: SlowDNS full QTYPE Noise NK sweep
 
 on:
   workflow_dispatch:
@@ -22,21 +22,26 @@ on:
         description: 64-character Noise NK server public key (hex)
         required: true
         type: string
+  push:
+    branches:
+      - research/slowdns-carrier-analysis
+    paths:
+      - .github/scripts/slowdns_noise_probe.trigger
 
 permissions:
   contents: read
 
 jobs:
   handshake:
-    name: Noise NK handshake over KCP-confirmed legacy carriers
+    name: Noise NK handshake across QTYPE 0-265
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
-      DNS_DOMAIN: ${{ inputs.domain || 'ns-sgt.vipreem.my.id' }}
-      DNS_RESOLVER: ${{ inputs.resolver || '1.1.1.1' }}
-      DNS_PORT: ${{ inputs.port || '53' }}
-      HANDSHAKE_TIMEOUT_MS: "12000"
-      SERVER_PUBKEY: ${{ inputs.server_pubkey }}
+      DNS_DOMAIN: \${{ inputs.domain || 'ns-sgt.vipreem.my.id' }}
+      DNS_RESOLVER: \${{ inputs.resolver || '1.1.1.1' }}
+      DNS_PORT: \${{ inputs.port || '53' }}
+      HANDSHAKE_TIMEOUT_MS: "1500"
+      SERVER_PUBKEY: \${{ inputs.server_pubkey || '0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12' }}
     steps:
       - name: Checkout research branch
         uses: actions/checkout@v4
@@ -45,55 +50,68 @@ jobs:
         working-directory: Slow-Dns-C
         run: mkdir -p build
 
-      - name: Build focused Noise NK probe
+      - name: Build exhaustive Noise NK probe
         working-directory: Slow-Dns-C
         run: |
-          cc -Iinclude -Ivendor/kcp -O2 -std=c11 -Wall -Wextra -Wpedantic \
-            -Wno-unused-parameter -Werror \
-            ../.github/scripts/slowdns_live_noise_carrier_probe.c \
-            src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c \
-            src/kcp_tunnel.c src/blake2s.c src/noise.c src/noise_kcp.c \
+          cc -DSD_AUTOSC_PROBE -Iinclude -Ivendor/kcp -O2 -std=c11 \
+            -Wall -Wextra -Wpedantic -Wno-unused-parameter -Werror \
+            ../.github/scripts/slowdns_live_noise_qtype_sweep.c \
+            ../.github/scripts/slowdns_noise_probe_registry.c \
+            src/httpcustom.c src/httpcustom_udp.c src/kcp_tunnel.c \
+            src/blake2s.c src/noise.c src/noise_kcp.c \
             vendor/kcp/ikcp.c -lcrypto -lpthread \
-            -o build/slowdns-live-noise-carrier-probe
+            -o build/slowdns-live-noise-qtype-sweep
 
-      - name: Run Noise NK handshake trials
+      - name: Run Noise NK handshake for every QTYPE code
         working-directory: Slow-Dns-C
         run: |
-          ./build/slowdns-live-noise-carrier-probe \
+          ./build/slowdns-live-noise-qtype-sweep \
             "$DNS_RESOLVER:$DNS_PORT" "$DNS_DOMAIN" \
             "$SERVER_PUBKEY" "$HANDSHAKE_TIMEOUT_MS" \
-            live-noise-carrier-report.json
+            live-noise-qtype-report.json
 
       - name: Add results to job summary
         if: always()
         working-directory: Slow-Dns-C
         run: |
-          if [ -f live-noise-carrier-report.json ]; then
+          if [ -f live-noise-qtype-report.json ]; then
             python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import collections
           import json
           from pathlib import Path
-          r=json.loads(Path("live-noise-carrier-report.json").read_text())
-          print("## Live Noise NK handshake results")
+          r = json.loads(Path("live-noise-qtype-report.json").read_text())
+          trials = r["trials"]
+          print("## Exhaustive Noise NK QTYPE sweep")
           print()
           print(f"- Resolver: {r['resolver']}")
           print(f"- Zone suffix: {r['zone_suffix']}")
+          print(f"- QTYPE codes: {r['qtype_first']}–{r['qtype_last']} ({r['attempted_count']} attempts)")
           print(f"- Timeout per QTYPE: {r['timeout_ms_per_qtype']} ms")
-          print(f"- Handshakes: {r['noise_nk_handshake_success_count']}/{r['qtype_count']}")
+          print(f"- Handshakes completed: **{r['noise_nk_handshake_success_count']}/{r['qtype_count']}**")
           print()
-          print("| QTYPE | Result | Elapsed | errno |")
-          print("|---|---|---:|---:|")
-          for x in r["trials"]:
-              print(f"| {x['qtype']} ({x['qtype_code']}) | {x['status']} | {x['elapsed_ms']} ms | {x['errno']} |")
+          counts = collections.Counter(x["status"] for x in trials)
+          print("| Status | Count |")
+          print("|---|---:|")
+          for name, count in sorted(counts.items()):
+              print(f"| {name} | {count} |")
           print()
-          print("> KCP acknowledgements and Noise NK completion are separate gates. This workflow sends no application payload.")
+          print("### Candidate / specialized codec QTYPEs")
+          print("| QTYPE | Codec path | Result | Elapsed | errno |")
+          print("|---:|---|---|---:|---:|")
+          for x in trials:
+              if x["profile"] != "generic_opaque_rdata_fallback":
+                  print(f"| {x['qtype_name']} ({x['qtype_code']}) | {x['profile']} | {x['status']} | {x['elapsed_ms']} ms | {x['errno']} |")
+          print()
+          print("> This is a research-only sweep. The 14 previously identified candidates use their specific legacy/AutoSC RDATA decoder; other QTYPEs use opaque RDATA extraction. A result here does not enable that QTYPE in the production carrier registry.")
+          print("> No application payload was sent.")
           PY
           fi
 
-      - name: Upload Noise NK report
+      - name: Upload complete QTYPE report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: slowdns-live-noise-carrier-report
-          path: Slow-Dns-C/live-noise-carrier-report.json
+          name: slowdns-live-noise-qtype-sweep
+          path: Slow-Dns-C/live-noise-qtype-report.json
           if-no-files-found: warn
           retention-days: 14
