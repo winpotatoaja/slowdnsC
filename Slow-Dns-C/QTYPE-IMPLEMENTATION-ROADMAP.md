@@ -12,7 +12,15 @@ The implementation should separate:
 
 This allows both research directions to be adapted without breaking current legacy DNSTT carrier servers.
 
-## Stage 1 implementation status\n\n- Added `include/carrier_registry.h` and `src/carrier_registry.c` as the single metadata registry for the six existing RR carriers.\n- Routed QTYPE parsing, names, support checks, AUTO order, MTU encoding selection, and response decoder selection through the registry.\n- Preserved the existing RR numbers, AUTO order, query encoding formats, TXT chunk decoding, NULL opaque RDATA, and MX/SRV prefixes.\n- Added registry consistency and codec-metadata assertions, plus standalone/OpenWrt build integration checks.\n- User-facing CLI, diagnostics, package metadata, tests, and README now use the DNSTT carrier label. Historical internal source identifiers remain unchanged to avoid a broad compatibility-sensitive rename.\n- The registry itself passed a standalone `-Wall -Wextra -Wpedantic -Werror` compile and focused test. The full repository suite and sanitizer workflow are still pending a manual Actions run.\n\n## Audit of the current repository
+## Stage 1 implementation status
+
+- Added `include/carrier_registry.h` and `src/carrier_registry.c` as the metadata registry for the six existing legacy carriers.
+- Routed QTYPE parsing, display names, support checks, AUTO order, MTU encoding selection, and response-decoder selection through the registry.
+- Preserved the existing RR numbers, AUTO order, query encoding formats, TXT chunk decoding, NULL opaque RDATA, and MX/SRV prefixes.
+- Added registry consistency tests and standalone/OpenWrt build integration checks.
+- Updated user-facing CLI, diagnostics, package metadata, tests, and README to use the DNSTT carrier label. Historical internal source identifiers remain unchanged.
+- GitHub Actions run [#209](https://github.com/winpotatoaja/superlite_core/actions/runs/51240460375) reported the C protocol test job and ASan/UBSan job as successful. The OpenWrt x86_64 cross-compile job was still in progress at the last status check, so its final result is not claimed here.
+- The standalone registry strict compile/test also passed.
 
 The audited branch contains an established legacy DNSTT carrier client path:
 
@@ -183,6 +191,19 @@ Update LuCI, web profile types, API normalization, apply script, supervisor, CLI
 - Test ordinary resolvers for whether they preserve/return the necessary records and RDATA.
 
 **Gate:** every proposed RR has a documented request/response layout and passing client/server fixtures. No UI exposure before this gate.
+
+### Phase 2 — Interim response-RDATA implementation status (partial)
+
+A first, deliberately isolated AutoSC response codec has now been added:
+
+- `include/autosc_carriers.h`, `src/autosc_carriers.c`, and `tests/test_autosc_carriers.c` describe only response RDATA. They are not linked into the production `slowdns` executable or the OpenWrt package.
+- A/AAAA use indexed fixed-width multi-answer fragments with a two-byte big-endian original payload length.
+- CERT, SSHFP, TLSA, and OPENPGPKEY carry opaque RDATA bytes in one answer.
+- SVCB/HTTPS use priority 1, root target name, private SvcParam key 65280, a two-byte value length, and the payload.
+- Deterministic response-RDATA vectors cover the eight types, fragment ordering/duplicates, malformed RDATA, empty input, and format capacity boundaries.
+- Local strict C11 compilation (`-Wall -Wextra -Wpedantic -Werror`) and ASan/UBSan validation both passed.
+
+This is **not the Phase 2 acceptance gate**. The exact query-side QNAME/session frame, complete DNS packet fixtures, request negotiation, resolver compatibility, and clean-room client/server interoperability remain unverified. Do not infer that the existing E3/E8 frame is reused. Do not expose these types in the legacy AUTO selector, CLI, LuCI, or production package.
 
 ### Phase 3 — AutoSC adapter
 
