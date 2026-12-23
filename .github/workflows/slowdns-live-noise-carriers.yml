@@ -1,6 +1,12 @@
 name: SlowDNS live Noise NK carrier check
 
 on:
+  push:
+    branches:
+      - research/slowdns-carrier-analysis
+    paths:
+      - .github/scripts/slowdns_live_noise_carrier_probe.c
+      - .github/workflows/slowdns-live-noise-carriers.yml
   workflow_dispatch:
 
 permissions:
