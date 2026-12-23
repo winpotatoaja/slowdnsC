@@ -190,7 +190,9 @@ int hc_parse_qtype(const char *text, uint16_t *qtype) {
 }
 
 const char *hc_qtype_name(uint16_t qtype) {
+#ifndef SD_AUTOSC_PROBE
     if (qtype == HC_QTYPE_AUTO) return "AUTO";
+#endif
     return hc_carrier_name(qtype);
 }
 
