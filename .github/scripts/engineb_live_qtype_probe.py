@@ -254,7 +254,7 @@ def self_test() -> None:
     if xq_mask(seed, encoded) != packet:
         raise AssertionError("XQ mask must be reversible with the same seed")
     qname, envelope = encode_qname(client_id, seed, packet, split_domain("ns-sgt.vipreem.my.id"))
-    decoded = base64.b32decode(envelope[:0] + base64.b32encode(envelope).decode("ascii"))
+    decoded = base64.b32decode(base64.b32encode(envelope))
     if decoded != client_id + bytes([seed]) + encoded:
         raise AssertionError("Base32 envelope round-trip failed")
     query = build_dns_query(qname, 1, 0x1234)
