@@ -47,10 +47,10 @@ jobs:
 
       - name: Run live XQ + Noise NK probe
         env:
-          SERVER_PUBKEY: \${{ inputs.server_pubkey }}
-          DNS_DOMAIN: \${{ inputs.domain }}
-          DNS_RESOLVERS: \${{ inputs.resolvers }}
-          DNS_TIMEOUT: \${{ inputs.timeout }}
+          SERVER_PUBKEY: ${{ inputs.server_pubkey }}
+          DNS_DOMAIN: ${{ inputs.domain }}
+          DNS_RESOLVERS: ${{ inputs.resolvers }}
+          DNS_TIMEOUT: ${{ inputs.timeout }}
         run: |
           echo "::add-mask::$SERVER_PUBKEY"
           python3 .github/scripts/engineb_live_noise_probe.py \
