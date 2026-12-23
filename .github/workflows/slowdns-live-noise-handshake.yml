@@ -1,6 +1,13 @@
 name: SlowDNS live Noise NK handshake probe
 
 on:
+  push:
+    branches:
+      - research/slowdns-carrier-analysis
+    paths:
+      - '.github/workflows/slowdns-live-noise-handshake.yml'
+      - '.github/scripts/slowdns_live_noise_probe.c'
+      - 'Slow-Dns-C/**'
   workflow_dispatch:
     inputs:
       domain:
@@ -65,7 +72,7 @@ jobs:
             "$DNS_RESOLVER:$DNS_PORT" \
             "$DNS_DOMAIN" \
             "$SERVER_PUBKEY" \
-            15000 \
+            1000 \
             live-noise-handshake-report.json
 
       - name: Add probe results to job summary
@@ -80,7 +87,7 @@ jobs:
           print()
           print(f"- Zone: {report['zone_suffix']}")
           print(f"- Resolver: {report['resolver']}")
-          print(f"- Handshake success: {report['noise_nk_handshake_success_count']}/{report['carrier_count']}")
+          print(f"- Handshake success: {report['noise_nk_handshake_success_count']}/{report['qtype_count']}")
           print()
           print("| QTYPE | Result | Elapsed |")
           print("|---|---|---:|")
