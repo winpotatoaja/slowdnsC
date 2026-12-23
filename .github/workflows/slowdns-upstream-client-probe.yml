@@ -32,9 +32,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      DNS_DOMAIN: \${{ inputs.domain || 'ns-sgt.vipreem.my.id' }}
-      DNS_RESOLVER: \${{ inputs.resolver || '1.1.1.1' }}
-      SERVER_PUBKEY: \${{ inputs.server_pubkey || '0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12' }}
+      DNS_DOMAIN: ${{ inputs.domain || 'ns-sgt.vipreem.my.id' }}
+      DNS_RESOLVER: ${{ inputs.resolver || '1.1.1.1' }}
+      SERVER_PUBKEY: ${{ inputs.server_pubkey || '0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12' }}
     steps:
       - name: Checkout research branch
         uses: actions/checkout@v4
@@ -108,6 +108,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: slowdns-upstream-client-log
-          path: \${{ runner.temp }}/dnstt-upstream.log
+          path: ${{ runner.temp }}/dnstt-upstream.log
           if-no-files-found: warn
           retention-days: 14
