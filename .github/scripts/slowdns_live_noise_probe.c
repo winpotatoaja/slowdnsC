@@ -122,7 +122,7 @@ int main(int argc, char **argv) {
         results[i].qtype = carriers[i].qtype;
         if (random_conv(&results[i].conv) != 0) {
             fprintf(stderr, "cannot create random KCP conversation ID\n");
-            OPENSSL_cleanse(pubkey, sizeof(pubkey));
+            memset(pubkey, 0, sizeof(pubkey));
             return 2;
         }
 
@@ -153,7 +153,7 @@ int main(int argc, char **argv) {
         }
     }
 
-    OPENSSL_cleanse(pubkey, sizeof(pubkey));
+    memset(pubkey, 0, sizeof(pubkey));
     out = fopen(output_path, "w");
     if (!out) {
         perror("open report");
