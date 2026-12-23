@@ -38,7 +38,7 @@ The current legacy DNSTT carrier AUTO order is TXT, NS, CNAME, SRV, MX, NULL. It
 
 The qtype list is duplicated at several integration boundaries and must be kept synchronized when a carrier is eventually enabled:
 
-- `Slow-Dns-C/include/httpcustom.h` and `src/legacy_carrier.c`
+- `Slow-Dns-C/include/httpcustom.h` and `src/httpcustom.c`
 - `Slow-Dns-C/src/main.c`, CLI help and validation
 - `Slow-Dns-C/tests/test_httpcustom.c` and `tests/test_cli.sh`
 - Go reference: `Slow-Dns/slowdns/httpcustom.go` and `main.go`
