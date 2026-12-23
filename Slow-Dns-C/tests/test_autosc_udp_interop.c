@@ -321,6 +321,6 @@ int main(void) {
         fprintf(stderr, "loopback polling exchange failed\n");
         return 1;
     }
-    puts("AutoSC UDP loopback interoperability tests: PASS");
+    puts("AutoSC UDP loopback Phase 3 interoperability tests: PASS");
     return 0;
 }
