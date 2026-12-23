@@ -1,6 +1,12 @@
 name: SlowDNS live RDATA and KCP candidate probe
 
 on:
+  push:
+    branches:
+      - research/slowdns-carrier-analysis
+    paths:
+      - .github/scripts/slowdns_live_rdata_kcp_probe.py
+      - .github/workflows/slowdns-live-rdata-kcp-probe.yml
   workflow_dispatch:
 
 permissions:
@@ -17,6 +23,7 @@ jobs:
       DNS_PORT: "53"
       QUERY_TIMEOUT: "2.0"
       MAX_POLLS: "2"
+      REPEATS: "3"
     steps:
       - name: Checkout research branch
         uses: actions/checkout@v4
@@ -37,13 +44,14 @@ jobs:
           print(f"- Zone suffix: {r['zone_suffix']}")
           print(f"- Resolver: {r['resolver']}")
           print(f"- QTYPEs: {len(r['qtypes'])}")
-          print(f"- Summary: {r['summary']}")
+          print(f"- Repetitions per QTYPE: {r['repetitions_per_qtype']}")
+          print(f"- Trial summary: {r['summary']}")
           print()
-          print("| QTYPE | Profile | Result | DNS responses | KCP ACK | KCP PUSH |")
-          print("|---:|---|---|---:|---:|---:|")
-          for x in r["results"]:
-              t=x.get("totals",{})
-              print(f"| {x['qtype']} ({x['name']}) | {x.get('profile','-')} | {x['status']} | {t.get('responses',0)} | {t.get('acks',0)} | {t.get('pushes',0)} |")
+          print("| QTYPE | Profile | ACK trials | PUSH trials | Statuses |")
+          print("|---:|---|---:|---:|---|")
+          for q, x in r["by_qtype"].items():
+              statuses=", ".join(f"{k}: {v}" for k,v in x["statuses"].items())
+              print(f"| {q} ({x['name']}) | - | {x['ack']}/{x['attempts']} | {x['push']}/{x['attempts']} | {statuses} |")
           print()
           print("> DNS response or RDATA decode success alone is not a KCP carrier success. KCP acceptance requires a matching conversation ID.")
           PY
