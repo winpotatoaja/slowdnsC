@@ -19,13 +19,13 @@ def wire_name(name):
 
 def make_query(qtype):
     # Valid DNSTT E8 empty-poll frame: 8-byte client ID, marker, 8-byte padding.
-    frame = os.urandom(8) + b"\\xe8" + os.urandom(8)
+    frame = os.urandom(8) + b"\xe8" + os.urandom(8)
     label = base64.b32encode(frame).decode("ascii").rstrip("=").lower()
     qname = label + "." + zone
     ident = random.randrange(1,65536)
     header = struct.pack("!HHHHHH", ident, 0x0100, 1, 0, 0, 1)
     question = wire_name(qname) + struct.pack("!HH", qtype, 1)
-    opt = b"\\x00" + struct.pack("!HHIH", 41, 1232, 0, 0)
+    opt = b"\x00" + struct.pack("!HHIH", 41, 1232, 0, 0)
     return ident, header + question + opt, qname
 
 def parse_response(data, ident, qtype):
