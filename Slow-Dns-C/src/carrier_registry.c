@@ -4,6 +4,7 @@
 #include <ctype.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 /* Keep the proven AUTO order. This is the single source of truth for all
@@ -43,8 +44,7 @@ static int ascii_case_equal(const char *left, const char *right) {
 
 int hc_carrier_parse(const char *text, uint16_t *qtype) {
     size_t i;
-    unsigned long numeric = 0;
-    const unsigned char *p;
+    char numeric[6];
 
     if (!text || !*text || !qtype) return -1;
     if (ascii_case_equal(text, "auto") || strcmp(text, "0") == 0) {
@@ -56,17 +56,10 @@ int hc_carrier_parse(const char *text, uint16_t *qtype) {
             *qtype = carriers[i].qtype;
             return 0;
         }
-    }
-    p = (const unsigned char *)text;
-    while (*p) {
-        if (*p < '0' || *p > '9') return -1;
-        numeric = numeric * 10u + (unsigned long)(*p - '0');
-        if (numeric > UINT16_MAX) return -1;
-        ++p;
-    }
-    for (i = 0; i < hc_carrier_count(); ++i) {
-        if (carriers[i].qtype == (uint16_t)numeric) {
-            *qtype = (uint16_t)numeric;
+        (void)snprintf(numeric, sizeof(numeric), "%u",
+                       (unsigned)carriers[i].qtype);
+        if (strcmp(text, numeric) == 0) {
+            *qtype = carriers[i].qtype;
             return 0;
         }
     }
