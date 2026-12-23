@@ -2,30 +2,30 @@
 
 ## Executive decision
 
-Do not append all Engine B RR names to the existing HTTP Custom QTYPE switch. The current C client implements a specific HTTP Custom wire protocol. Engine B's 14 selectable record types are exposed by a DNSTT client with AutoSC record extensions. The RR number is only the DNS type field; the payload layout inside RDATA is a separate protocol contract.
+Do not append all Engine B RR names to the existing legacy DNSTT carrier QTYPE switch. The current C client implements a specific legacy DNSTT carrier wire protocol. Engine B's 14 selectable record types are exposed by a separate client with AutoSC record extensions. The RR number is only the DNS type field; the payload layout inside RDATA is a separate protocol contract.
 
 The implementation should separate:
 
-1. **Protocol profile** — HTTP Custom versus a future AutoSC/DNSTT-compatible carrier protocol.
+1. **Protocol profile** — legacy DNSTT carrier profile versus a separate AutoSC carrier profile.
 2. **Carrier/RR type** — the DNS RR identifier selected inside a protocol profile.
 3. **Selection strategy** — fixed, AUTO fallback, or calibrated/observed selection.
 
-This allows both research directions to be adapted without breaking current HTTP Custom servers.
+This allows both research directions to be adapted without breaking current legacy DNSTT carrier servers.
 
 ## Audit of the current repository
 
-The audited branch contains an established HTTP Custom client path:
+The audited branch contains an established legacy DNSTT carrier client path:
 
-- `Slow-Dns-C/include/httpcustom.h`
-- `Slow-Dns-C/src/httpcustom.c`
-- `Slow-Dns-C/src/httpcustom_udp.c`
+- `Slow-Dns-C/include/legacy_carrier.h`
+- `Slow-Dns-C/src/legacy_carrier.c`
+- `Slow-Dns-C/src/legacy_carrier_udp.c`
 - `Slow-Dns-C/src/main.c`
-- matching Go reference path in `Slow-Dns/slowdns/httpcustom.go`
-- regression tests in `Slow-Dns-C/tests/test_httpcustom.c`
+- matching Go reference path in `Slow-Dns/slowdns/legacy_carrier.go`
+- regression tests in `Slow-Dns-C/tests/test_legacy_carrier.c`
 
 The internal AUTO sentinel is `0`; it is not sent as a DNS QTYPE. The currently implemented RR types are:
 
-| RR | Decimal type | Current HTTP Custom support | Existing RDATA interpretation |
+| RR | Decimal type | Current legacy DNSTT carrier support | Existing RDATA interpretation |
 |---|---:|---|---|
 | NS | 2 | Yes | Base32 data in target DNS name |
 | CNAME | 5 | Yes | Base32 data in target DNS name |
@@ -34,14 +34,14 @@ The internal AUTO sentinel is `0`; it is not sent as a DNS QTYPE. The currently 
 | TXT | 16 | Yes | Concatenated DNS character-string chunks |
 | SRV | 33 | Yes | 6-byte SRV prefix followed by Base32 target name |
 
-The current HTTP Custom AUTO order is TXT, NS, CNAME, SRV, MX, NULL. It probes every 2 seconds, replays a bounded set of initial KCP PUSH packets while probing, and locks when a matching KCP conversation PUSH is received. The C decoder only accepts these six carriers.
+The current legacy DNSTT carrier AUTO order is TXT, NS, CNAME, SRV, MX, NULL. It probes every 2 seconds, replays a bounded set of initial KCP PUSH packets while probing, and locks when a matching KCP conversation PUSH is received. The C decoder only accepts these six carriers.
 
 The qtype list is duplicated at several integration boundaries and must be kept synchronized when a carrier is eventually enabled:
 
-- `Slow-Dns-C/include/httpcustom.h` and `src/httpcustom.c`
+- `Slow-Dns-C/include/legacy_carrier.h` and `src/legacy_carrier.c`
 - `Slow-Dns-C/src/main.c`, CLI help and validation
-- `Slow-Dns-C/tests/test_httpcustom.c` and `tests/test_cli.sh`
-- Go reference: `Slow-Dns/slowdns/httpcustom.go` and `main.go`
+- `Slow-Dns-C/tests/test_legacy_carrier.c` and `tests/test_cli.sh`
+- Go reference: `Slow-Dns/slowdns/legacy_carrier.go` and `main.go`
 - LuCI CBI: `package/passwall-ssh/files/usr/lib/lua/luci/model/cbi/passwall-ssh/edit.lua`
 - Web profile type and controls: `src/types.ts`, `src/components/ProfileModal.tsx`
 - profile normalization/API: `server.ts`
@@ -54,7 +54,7 @@ The qtype list is duplicated at several integration boundaries and must be kept 
 
 The inspected DEX enum exposes AUTO plus these 14 DNS RR choices:
 
-| RR | Decimal type | In current C HTTP Custom path? |
+| RR | Decimal type | In current C legacy DNSTT carrier path? |
 |---|---:|---|
 | A | 1 | No |
 | AAAA | 28 | No |
@@ -71,7 +71,7 @@ The inspected DEX enum exposes AUTO plus these 14 DNS RR choices:
 | TLSA | 52 | No |
 | TXT | 16 | Yes |
 
-This gives eight new candidate RR types beyond the current six. It does **not** provide enough evidence to implement their RDATA payload layout in the current HTTP Custom protocol. The APK's native symbols identify DNSTT's `dns/sc_records.go` extension path; that is a distinct protocol implementation, not proof that these RR types can carry the existing HTTP Custom framing unchanged.
+This gives eight new candidate RR types beyond the current six. It does **not** provide enough evidence to implement their RDATA payload layout in the current legacy DNSTT carrier protocol. The APK's native symbols identify DNSTT's `dns/sc_records.go` extension path; that is a distinct protocol implementation, not proof that these RR types can carry the existing legacy DNSTT carrier framing unchanged.
 
 ### Engine A: adaptive selection and calibration
 
@@ -93,7 +93,7 @@ The safely reusable idea is the **strategy**: probe a candidate, validate a resp
 Introduce a central, protocol-scoped registry. Conceptual fields:
 
 - stable internal ID, e.g. `hc_txt`, `autosc_aaaa`;
-- protocol profile, e.g. `httpcustom` or `autosc`;
+- protocol profile, e.g. `dnstt_legacy` or `autosc`;
 - standard DNS RR code and display name;
 - encoder and decoder implementation status;
 - fixed RDATA prefix/format metadata where applicable;
@@ -103,7 +103,7 @@ Introduce a central, protocol-scoped registry. Conceptual fields:
 
 The registry must not equate a DNS RR number with a proprietary carrier encoding.
 
-### 2. Preserve the current HTTP Custom adapter
+### 2. Preserve the current legacy DNSTT carrier adapter
 
 Keep the six current carriers byte-for-byte compatible first. Refactor their selection metadata only after the existing tests pass unchanged. Do not alter the E3/E8 frame, ClientID, Base32/compact-Base64 rules, KCP packet framing, or Noise/smux layers while introducing the registry.
 
@@ -112,7 +112,7 @@ Keep the six current carriers byte-for-byte compatible first. Refactor their sel
 Create a separate protocol adapter for Engine B-style record extensions only after the corresponding server-side wire format is known and available for tests. A clean separation could look like:
 
 - `carrier/registry.c`
-- `carrier/httpcustom.c`
+- `carrier/dnstt_legacy.c`
 - `carrier/autosc.c`
 - `carrier/dns_name.c`
 - `carrier/dns_rdata.c`
@@ -151,7 +151,7 @@ Do not assume that the largest EDNS size is the best. Keep conservative fallback
 
 ### 6. UI and configuration
 
-Do not expose unimplemented RR options yet. After the backend and server tests pass, add a protocol-profile choice if both HTTP Custom and AutoSC are supported. Then expose only the carriers supported by that profile. Keep old UCI values valid and map old profiles to HTTP Custom by default so existing profiles continue working.
+Do not expose unimplemented RR options yet. After the backend and server tests pass, add a protocol-profile choice if both legacy DNSTT carrier and AutoSC are supported. Then expose only the carriers supported by that profile. Keep old UCI values valid and map old profiles to legacy DNSTT carrier by default so existing profiles continue working.
 
 Update LuCI, web profile types, API normalization, apply script, supervisor, CLI parser/help, Go reference client, tests, and README together.
 
@@ -170,7 +170,7 @@ Update LuCI, web profile types, API normalization, apply script, supervisor, CLI
 
 - Introduce the protocol-scoped carrier registry.
 - Move QTYPE name/code/eligibility metadata to one place.
-- Keep current HTTP Custom encoder/decoder behavior intact.
+- Keep current legacy DNSTT carrier encoder/decoder behavior intact.
 - Add registry consistency tests across supported types and AUTO order.
 
 **Gate:** existing six carrier golden fixtures remain byte-for-byte identical.
@@ -188,7 +188,7 @@ Update LuCI, web profile types, API normalization, apply script, supervisor, CLI
 
 - Implement one RR type at a time, beginning with the formats whose RDATA is easiest to validate against test vectors.
 - Add strict parsing, length/bounds checks, fragment ordering, duplicate handling, and malformed-response tests.
-- Add a feature/profile flag so legacy HTTP Custom is never silently switched to AutoSC.
+- Add a feature/profile flag so legacy legacy DNSTT carrier is never silently switched to AutoSC.
 
 **Gate:** end-to-end local server tests pass for each enabled RR type.
 
@@ -231,4 +231,4 @@ Runtime comparison must use the same server, resolver, domain, network route, KC
 
 Use neutral implementation names. Standard DNS RR names such as A, AAAA, CERT, HTTPS, OPENPGPKEY, SSHFP, SVCB, and TLSA remain protocol identifiers. Private labels from either application must not be copied as UI options until their wire semantics are verified.
 
-Do not remove or reinterpret the existing AUTO/NS/CNAME/NULL/MX/TXT/SRV profile values. Existing users must retain the current HTTP Custom behavior unless they explicitly select a separately implemented protocol profile.
+Do not remove or reinterpret the existing AUTO/NS/CNAME/NULL/MX/TXT/SRV profile values. Existing users must retain the current legacy DNSTT carrier behavior unless they explicitly select a separately implemented protocol profile.
