@@ -1,0 +1,83 @@
+name: Engine B Noise Write Boundary Probe
+
+on:
+  push:
+    branches:
+      - research/slowdns-carrier-analysis
+    paths:
+      - ".github/workflows/engineb-live-noise-write-boundary-probe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live-write-boundary:
+    name: Compare flattened and split Noise stream writes across all QTYPEs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout research branch
+        uses: actions/checkout@v4
+        with:
+          ref: research/slowdns-carrier-analysis
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install probe dependency
+        run: python -m pip install --disable-pip-version-check cryptography
+
+      - name: Run Engine B write-boundary comparison
+        env:
+          SERVER_PUBKEY: "0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12"
+        run: |
+          python3 .github/scripts/engineb_write_boundary_probe.py \
+            --domain "ns-sgt.vipreem.my.id" \
+            --resolvers "1.1.1.1,8.8.8.8" \
+            --attempts 3 \
+            --timeout 1.5 \
+            --delay 0.2 \
+            --paths 8
+
+      - name: Publish concise result
+        if: always()
+        run: |
+          if [ -f engineb-write-report.json ]; then
+            python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          report = json.loads(Path("engineb-write-report.json").read_text())
+          print("## Engine B Noise Write boundary probe")
+          print()
+          print(f"- Domain: {report['domain']}")
+          print(f"- Resolvers: {', '.join(report['resolvers'])}")
+          print(f"- Persistent UDP paths: {report['socket_paths']}")
+          print()
+          print("| Mode | Sessions | Queries | Sessions with ACK | Authenticated Noise replies |")
+          print("|---|---:|---:|---:|---:|")
+          for mode, item in report["summary"].items():
+              print(f"| {mode} | {item['sessions']} | {item['queries']} | {item['sessions_with_ack']} | {item['authenticated']} |")
+          print()
+          print("### Status counts")
+          for mode, item in report["summary"].items():
+              print(f"- **{mode}:** {json.dumps(item['statuses'], sort_keys=True)}")
+          print()
+          print("> NK-only and narrower than a full Engine B runtime clone; see the JSON artifact for per-QTYPE evidence and limitations.")
+          PY
+          else
+            echo "Probe report was not produced." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload probe report and DNS captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: engineb-noise-write-boundary-report
+          path: |
+            engineb-write-report.json
+            engineb-write-captures/
+          if-no-files-found: warn
+          retention-days: 7
