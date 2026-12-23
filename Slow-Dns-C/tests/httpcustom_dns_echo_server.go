@@ -76,7 +76,7 @@ func main() {
         }
         frame, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.ToUpper(string(encoded)))
         if err != nil || len(frame) < 9 {
-            fmt.Printf("HTTP Custom frame decode error=%v frame_len=%d\n", err, len(frame))
+            fmt.Printf("DNSTT frame decode error=%v frame_len=%d\n", err, len(frame))
             continue
         }
         fmt.Printf("Frame marker=0x%02x len=%d\n", frame[8], len(frame))
