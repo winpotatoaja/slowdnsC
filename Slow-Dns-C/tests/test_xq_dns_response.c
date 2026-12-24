@@ -187,13 +187,13 @@ static void test_mx_srv_prefix_and_svcb_https(void) {
     len = add_answer(packet, len, owner, sizeof(owner), 15u, 1u, mx, sizeof(mx));
     assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
                                      15u, output, sizeof(output), &out_len) == 0);
-    assert(out_len == 2u && output[0] == 1u && output[1] == 2u);
+    assert(out_len == 3u && output[0] == 1u && output[1] == 2u && output[2] == 3u);
 
     len = start_message(packet, qname, sizeof(qname), 33u, 1u);
     len = add_answer(packet, len, owner, sizeof(owner), 33u, 1u, srv, sizeof(srv));
     assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
                                      33u, output, sizeof(output), &out_len) == 0);
-    assert(out_len == 2u && output[0] == 1u && output[1] == 2u);
+    assert(out_len == 3u && output[0] == 1u && output[1] == 2u && output[2] == 3u);
 
     for (uint16_t type = 64u; type <= 65u; ++type) {
         len = start_message(packet, qname, sizeof(qname), type, 1u);
