@@ -30,6 +30,9 @@ typedef struct sd_xq_sender {
     uint64_t loss_candidates;
     uint64_t out_of_window_acks;
     uint64_t stale_acks;
+    uint64_t srtt_ns;
+    uint64_t rttvar_ns;
+    int rtt_initialized;
 } sd_xq_sender;
 
 /*
@@ -69,5 +72,19 @@ int sd_xq_sender_on_ack(sd_xq_sender *sender,
 /* Return 1 and the oldest loss candidate, or 0 when none is pending. */
 int sd_xq_sender_first_loss_candidate(const sd_xq_sender *sender,
                                       uint16_t *sequence);
+
+/*
+ * Feed one RTT sample in nanoseconds. The caller must apply the same sample
+ * eligibility gate as the native ACK path (do not feed ambiguous samples
+ * from retransmitted DATA). Samples at or below zero are represented as 0
+ * and are floored to the native 1 ms minimum.
+ */
+int sd_xq_sender_rtt_sample(sd_xq_sender *sender, uint64_t sample_ns);
+
+/* Native retransmission threshold: SRTT + max(SRTT/4, 2*RTTVAR). */
+uint64_t sd_xq_sender_rto_ns(const sd_xq_sender *sender);
+
+/* Native timer-loop interval: clamp(3*SRTT, 500 ms, 3 s); 3 s before samples. */
+uint64_t sd_xq_sender_tick_interval_ns(const sd_xq_sender *sender);
 
 #endif
