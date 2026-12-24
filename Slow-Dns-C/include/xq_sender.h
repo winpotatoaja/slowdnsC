@@ -35,6 +35,9 @@ typedef struct sd_xq_sender {
     uint64_t stale_acks;
     uint64_t srtt_ns;
     uint64_t rttvar_ns;
+    uint64_t retransmission_rto_min_ns;
+    uint64_t retransmission_rto_max_ns;
+    uint64_t retransmission_rto_default_ns;
     int rtt_initialized;
     uint64_t last_send_at_ns;
     uint64_t retransmissions;
@@ -126,7 +129,22 @@ int sd_xq_sender_first_loss_candidate(const sd_xq_sender *sender,
  */
 int sd_xq_sender_rtt_sample(sd_xq_sender *sender, uint64_t sample_ns);
 
-/* Native retransmission threshold: SRTT + max(SRTT/4, 2*RTTVAR). */
+/*
+ * Native nextWithLimit loss-retransmission threshold:
+ * clamp(SRTT + 4*RTTVAR, configured minimum, configured maximum).
+ * Before RTT initialization, use the configured default timeout.
+ */
+uint64_t sd_xq_sender_retransmission_rto_ns(const sd_xq_sender *sender);
+
+/* Native tailProbe threshold: SRTT + max(SRTT/4, 2*RTTVAR). */
+uint64_t sd_xq_sender_tail_probe_rto_ns(const sd_xq_sender *sender);
+
+/* Configure the three timeout fields read by the native sender. */
+int sd_xq_sender_set_retransmission_rto_bounds(
+    sd_xq_sender *sender, uint64_t minimum_ns,
+    uint64_t maximum_ns, uint64_t default_ns);
+
+/* Compatibility name for retransmission RTO. */
 uint64_t sd_xq_sender_rto_ns(const sd_xq_sender *sender);
 
 /* Native timer-loop interval: clamp(3*SRTT, 500 ms, 3 s); 3 s before samples. */
