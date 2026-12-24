@@ -312,6 +312,10 @@ int sd_xq_sender_tail_probe_candidate(const sd_xq_sender *sender,
 
 int sd_xq_sender_note_tail_probe_sent(sd_xq_sender *sender,
                                       uint16_t sequence, uint64_t now_ns) {
+    if (sender == NULL || sender->tail_probe_pending ||
+        sender->outstanding_count == 0u ||
+        sequence != (uint16_t)(sender->next_sequence - 1u))
+        return -1;
     if (sd_xq_sender_mark_retransmitted_at(sender, sequence, now_ns) != 0)
         return -1;
     sender->tail_probe_pending = 1;
@@ -325,18 +329,19 @@ static int retire_cumulative_slot(sd_xq_sender *sender, uint16_t sequence) {
     if (!slot->occupied || slot->sequence != sequence)
         return -1;
 
-    if ((slot->flags & SD_XQ_TX_FLAG_SACKED) == 0u) {
-        if (sender->in_flight_count == 0u ||
-            sender->in_flight_bytes < slot->payload_length)
-            return -1;
-        update_delivery_anchor(sender, slot);
-        sender->in_flight_count--;
-        sender->in_flight_bytes -= slot->payload_length;
-    }
+    if ((slot->flags & SD_XQ_TX_FLAG_SACKED) == 0u &&
+        (sender->in_flight_count == 0u ||
+         sender->in_flight_bytes < slot->payload_length))
+        return -1;
     if (sender->outstanding_count == 0u ||
         sender->outstanding_bytes < slot->payload_length)
         return -1;
 
+    if ((slot->flags & SD_XQ_TX_FLAG_SACKED) == 0u) {
+        update_delivery_anchor(sender, slot);
+        sender->in_flight_count--;
+        sender->in_flight_bytes -= slot->payload_length;
+    }
     sender->outstanding_count--;
     sender->outstanding_bytes -= slot->payload_length;
     sender->cumulatively_acked++;
