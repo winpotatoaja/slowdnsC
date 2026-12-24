@@ -258,13 +258,15 @@ static void test_tail_probe_idle_gate_and_latest_slot(void) {
     assert(sd_xq_sender_note_tail_probe_sent(
                &tx, 501u, 1250000000u) == 0);
     assert(tx.retransmissions == 1u);
+    /* The same tail becomes eligible again after another full RTO. */
     assert(sd_xq_sender_tail_probe_candidate(
-               &tx, 1450000000u, 1, &sequence) == 0);
+               &tx, 1450000000u, 1, &sequence) == 1);
+    assert(sequence == 501u);
 
-    /* A new tail sequence begins a new probe epoch. */
-    assert(sd_xq_sender_mark_sent_at(&tx, 502u, 10u, 1400000000u) == 0);
+    /* A new tail sequence supersedes the previous tail. */
+    assert(sd_xq_sender_mark_sent_at(&tx, 502u, 10u, 1500000000u) == 0);
     assert(sd_xq_sender_tail_probe_candidate(
-               &tx, 1600000000u, 1, &sequence) == 1);
+               &tx, 1700000000u, 1, &sequence) == 1);
     assert(sequence == 502u);
 
     /* Feature disabled or tail SACKed: no candidate. */
