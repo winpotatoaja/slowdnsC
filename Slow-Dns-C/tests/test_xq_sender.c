@@ -73,6 +73,7 @@ static void test_sack_marks_received_and_missing_slots(void) {
 static void test_sack_page_below_boundary_keeps_ack_edge_candidate(void) {
     sd_xq_sender tx;
     static const uint8_t bitmap[] = {0xff};
+    uint16_t candidate = 0u;
 
     assert(sd_xq_sender_init(&tx, 100u, 16u) == 0);
     assert(sd_xq_sender_mark_sent(&tx, 100u, 1u) == 0);
