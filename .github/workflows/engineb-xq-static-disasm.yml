@@ -5,7 +5,7 @@ on:
   push:
     branches: [main]
     paths:
-      - ".github/workflows/engineb-xq-static-disasm.yml"
+      - ".github/scripts/engineb_xq_static_disasm.py"
 
 permissions:
   contents: read
