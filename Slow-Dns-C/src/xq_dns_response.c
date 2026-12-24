@@ -159,11 +159,69 @@ static int sd_xq_question_suffix_matches(const uint8_t *question,
                                          size_t question_len,
                                          const uint8_t *suffix,
                                          size_t suffix_len) {
-    if (question_len < suffix_len) {
+    size_t question_offsets[128];
+    size_t suffix_offsets[128];
+    size_t question_count = 0u;
+    size_t suffix_count = 0u;
+    size_t offset = 0u;
+    size_t i;
+
+    if (question == NULL || suffix == NULL ||
+        question_len == 0u || suffix_len == 0u ||
+        question_len > SD_XQ_DNS_NAME_MAX ||
+        suffix_len > SD_XQ_DNS_NAME_MAX) {
         return 0;
     }
-    return sd_xq_wire_name_equal(question + question_len - suffix_len,
-                                 suffix_len, suffix, suffix_len);
+
+    while (offset < question_len) {
+        size_t label_len = (size_t)question[offset];
+        if (label_len == 0u) {
+            if (offset + 1u != question_len) return 0;
+            break;
+        }
+        if (label_len > 63u || label_len > question_len - offset - 1u ||
+            question_count >= sizeof(question_offsets) / sizeof(question_offsets[0])) {
+            return 0;
+        }
+        question_offsets[question_count++] = offset;
+        offset += label_len + 1u;
+    }
+    if (offset >= question_len || question[offset] != 0u) {
+        return 0;
+    }
+
+    offset = 0u;
+    while (offset < suffix_len) {
+        size_t label_len = (size_t)suffix[offset];
+        if (label_len == 0u) {
+            if (offset + 1u != suffix_len) return 0;
+            break;
+        }
+        if (label_len > 63u || label_len > suffix_len - offset - 1u ||
+            suffix_count >= sizeof(suffix_offsets) / sizeof(suffix_offsets[0])) {
+            return 0;
+        }
+        suffix_offsets[suffix_count++] = offset;
+        offset += label_len + 1u;
+    }
+    if (offset >= suffix_len || suffix[offset] != 0u ||
+        question_count < suffix_count) {
+        return 0;
+    }
+
+    for (i = 0u; i < suffix_count; ++i) {
+        size_t qoff = question_offsets[question_count - suffix_count + i];
+        size_t soff = suffix_offsets[i];
+        size_t qlabel_len = (size_t)question[qoff];
+        size_t slabel_len = (size_t)suffix[soff];
+
+        if (qlabel_len != slabel_len ||
+            !sd_xq_wire_name_equal(question + qoff + 1u, qlabel_len,
+                                   suffix + soff + 1u, slabel_len)) {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 static int sd_xq_read_u16_at(const uint8_t *wire, size_t wire_len,
