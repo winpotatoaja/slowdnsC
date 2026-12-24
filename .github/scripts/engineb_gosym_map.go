@@ -66,8 +66,9 @@ func main() {
 		functionCount++
 
 		isTarget := strings.Contains(name, "/xq.") ||
-			strings.Contains(name, "/dnstt-client/sc_xq_client.go") ||
-			strings.Contains(name, "/noise.")
+			strings.Contains(file, "/dnstt-client/sc_xq_client.go") ||
+			strings.Contains(file, "/xq/") ||
+			strings.Contains(file, "/noise.")
 		if !isTarget {
 			continue
 		}
