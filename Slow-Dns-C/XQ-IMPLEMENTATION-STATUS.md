@@ -9,15 +9,15 @@ The following experimental host-side pieces are implemented and covered by the c
 - Sender cumulative ACK, ACK-edge loss handling, SACK bitmap processing, FIFO loss queue, RTT estimator, delivery watermark, retransmission eligibility, and tail-probe state: `include/xq_sender.h` / `src/xq_sender.c`.
 - Deterministic packet/receiver/sender integration harness: `tests/test_xq_endpoint.c`.
 - Host-only resolver-path selection model: `include/xq_paths.h` / `src/xq_paths.c`, with `tests/test_xq_paths.c`.
-- Host-only adaptive upload-window model: `include/xq_upload_window.h` / `src/xq_upload_window.c`, with `tests/test_xq_upload_window.c`. This was added after Run #20; its CI validation is pending.
+- Host-only adaptive upload-window model: `include/xq_upload_window.h` / `src/xq_upload_window.c`, with `tests/test_xq_upload_window.c`. It passed the complete regression suite and ASan/UBSan in Run #21.
 
 Native findings now cover the SACK bitmap and cursor, signed 16-bit sequence arithmetic, the single implicit loss candidate at the cumulative-ACK edge for a non-empty SACK-bearing ACK, FIFO loss scheduling, RTT/RTO formulas, the delivery watermark, tail-probe pending lifecycle, multi-resolver path selection, adaptive upload-window feedback, and REJECT/STATE handling. A path is preferred only after a response within the preceding 15 seconds. `WriteTo` fans out when no path is currently healthy and on calls 1, 17, 33, ...; otherwise it selects an active path by a rotating index and `writeOne` tries subsequent active paths if a write fails. The implicit ACK-edge rule is deliberately narrower than marking the entire interval up to `SackBase`. The upload-window feedback batches 256 replies, adds/subtracts 256 based on elapsed-time thresholds, and clamps its allowance to 0–1536.
 
 Validation:
 - GitHub Actions Run #19: [complete C regression and sanitizer tests](https://github.com/winpotatoaja/superlite_core/actions/runs/51555193488) — PASS.
 - GitHub Actions Run #20: [complete C regression and sanitizer tests, including resolver-path model](https://github.com/winpotatoaja/superlite_core/actions/runs/51559325143) — PASS in normal and ASan/UBSan runs.
-- The new adaptive upload-window model was added after Run #20 and has not yet run in CI.
-- The workflow is manual-only.
+- GitHub Actions Run #21: [complete C regression and sanitizer tests, including adaptive upload-window model](https://github.com/winpotatoaja/superlite_core/actions/runs/51561090079) — PASS in normal and ASan/UBSan runs.
+- The test workflow is manual-only; the static-disassembly workflow is also restored to manual-only after its scoped artifact run is triggered.
 
 **Scope boundary:** all XQ C modules remain host-test-only. They are not linked into `build/slowdns`, the OpenWrt package, or production workflows. The legacy DNSTT/KCP path is unchanged. These results do not prove live Engine B server interoperability.
 
@@ -29,7 +29,7 @@ Validation:
 4. Finish resolver/path and upload-window fidelity: the 15-second response-age health window, 16-call periodic fanout, rotating active-path start index, and fallback order are statically recovered and modeled host-side. `SC_XQ_WINDOW` is the endpoint sequence-window size (default 2048, range 16–8192); `SC_XQ_MAXOUT` is a separate outbound queue threshold (default 512, range 1–4096), added to the adaptive upload window in `pumpLocked`. The 256-reply upload-window algorithm is now modeled host-side; exact initial window value, target-interval derivation, path error cooldowns, and complete timer interaction remain open.
 5. Verify the real client write boundaries and Noise NK/IK selection in the Android runtime, then exercise the full DNS carrier → XQ → Noise → smux path against the Engine B server.
 
-The next implementation step should target items 1–2 through focused static disassembly and tests. Do not attach the XQ model to the production executable until those control-plane rules and the DNS-carrier integration have been established.
+The next reverse-engineering step is to recover the initial upload-window value and the exact target-interval input at the `xqUploadWindow.reply` call site, then trace how those values interact with `pumpLocked` and DNS reply timing. Do not attach the XQ model to the production executable until the control-plane rules and DNS-carrier integration have been established.
 
 ---
 
