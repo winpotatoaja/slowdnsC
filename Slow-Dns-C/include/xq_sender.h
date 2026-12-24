@@ -42,6 +42,9 @@ typedef struct sd_xq_sender {
     uint64_t last_send_at_ns;
     uint64_t retransmissions;
     int tail_probe_pending;
+    uint64_t delivery_anchor_at_ns;
+    uint16_t delivery_anchor_sequence;
+    int delivery_anchor_initialized;
     uint16_t *loss_queue;
     size_t loss_queue_length;
     size_t loss_queue_capacity;
@@ -72,8 +75,9 @@ int sd_xq_sender_mark_retransmitted_at(sd_xq_sender *sender,
                                        uint16_t sequence, uint64_t now_ns);
 
 /*
- * Select the oldest outstanding segment whose last-send time is at least
- * one RTO old. SACKed slots are skipped. max_payload_bytes is a caller cap.
+ * Select the first FIFO loss candidate whose last-send time is at least the
+ * configured retransmission RTO and is older than the delivery watermark.
+ * SACKed slots are skipped. max_payload_bytes is the caller cap.
  * Returns 1 with a sequence, 0 when none is eligible, or -1 on bad state.
  */
 int sd_xq_sender_next_retransmission(sd_xq_sender *sender,
