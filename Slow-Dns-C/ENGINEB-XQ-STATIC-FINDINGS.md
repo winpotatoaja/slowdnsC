@@ -116,6 +116,29 @@ The XQ entry path includes a QTYPE gate and then wraps the XQ stream with Noise 
 - `xqDial` supplies an explicit `smux.Config` rather than using the library defaults. The initialized fields are: Version 2; KeepAliveDisabled false (zero value); KeepAliveInterval 10 seconds; KeepAliveTimeout 120 seconds; MaxFrameSize 32768 bytes; MaxReceiveBuffer 4194304 bytes (4 MiB); and MaxStreamBuffer 1048576 bytes (1 MiB). The field meanings match the v1.5.24 smux Config declaration, while the concrete values are from the inspected client binary.
 - The observed layering is therefore **DNS carrier → XQ tunnel → Noise NK stream → smux v2 session**. This establishes the client-side construction order and configuration, not successful interoperability with the Engine B server.
 
+The recovered string-to-QTYPE map in `chooseRecordType` is not the canonical DNS RR spelling. These are the literal Engine B profile/option labels and their numeric QTYPE values:
+
+| Engine B label | QTYPE | DNS RR type |
+|---|---:|---|
+| `1FT5` | 16 | TXT |
+| `1FT6` | 10 | NULL |
+| `1FT7` | 2 | NS |
+| `1FT8` | 5 | CNAME |
+| `1FT9` | 15 | MX |
+| `1FT10` | 33 | SRV |
+| `1FT11` | 1 | A |
+| `1FT12` | 28 | AAAA |
+| `1F` | 64 | SVCB |
+| `1FT2` | 65 | HTTPS |
+| `1FT3` | 52 | TLSA |
+| `FORCR` | 44 | SSHFP |
+| `AMY` | 37 | CERT |
+| `1FT4` | 61 | OPENPGPKEY |
+
+The `scRunXQ` numeric allow-list contains the same fourteen QTYPE values. Treat the string labels above as the Engine B client aliases; do not silently replace them with conventional RR names in a profile URI.
+
+The special string `AUTO` is a separate path, not a fifteenth value in the map. Its loop constructs two probe QTYPE candidates in this order: **16, then 10**. The disassembly shows one attempt for each candidate and advances to the second when the first probe yields no qualifying answer. Thus AUTO does not probe all fourteen QTYPEs. The native code creates a fresh 17-byte probe token on each iteration; the exact server-side rationale for preferring these two candidates remains unknown.
+
 Relevant bodies: `main.scRunXQ` `0x719790` (QTYPE gate `0x7197f4–0x719880`); `main.xqDial` `0x719360`; `noise.readMessage` `0x6e8150`; `noise.writeMessage` `0x6e8270`; `noise.(*socket).Write` `0x6e8590`; `noise.NewClient` `0x6e8750`; `smux.VerifyConfig` `0x6ddc90`; `smux.Client` `0x6ddf80`.
 
 ---
