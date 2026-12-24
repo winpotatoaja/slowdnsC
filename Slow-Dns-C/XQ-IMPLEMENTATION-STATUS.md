@@ -141,3 +141,16 @@ The host-only C sender now tracks:
 Tests were added for exact RTO boundaries, payload caps, retransmitted-sample suppression, tail-probe idle/new-tail behavior, SACK exclusion, and send-window limits.
 
 The exact native retry ceiling, full retransmission arbitration, and pacing policy are not yet established. The C scheduler is an experimental host-test model only; it is not linked into `build/slowdns` or OpenWrt packaging. No live Engine B interoperability is claimed.
+
+
+## Phase 7: exact loss-candidate gating and tail-probe pending state
+
+A second pass over `xq.(*Sender).nextWithLimit` clarified two state transitions that were too permissive in the prior C model:
+
+- Timeout alone is not enough to select an arbitrary outstanding segment. The native scheduler consults both per-slot flags: SACKed slots are skipped, and the loss-candidate flag must be set before the normal loss retransmit path considers the slot. It then applies the RTO age check.
+- After a loss candidate is emitted, the native path increments the slot transmission count, updates its send timestamp, and clears the loss-candidate flag. Another SACK report is required to mark it missing again.
+- Tail probe is a distinct branch. It is gated by the feature flag, RTT initialization, outstanding sequence data, a sender-level idle timer, slot age/SACK state, and the caller's maximum packet size. The native path sets a pending-probe flag when it emits one. The delivery helper clears that pending flag when acknowledged data is delivered.
+
+The host C model now requires the loss-candidate flag before timeout retransmission, clears that flag after retransmission, and tracks the pending tail-probe gate until cumulative or selective delivery. Regression tests cover these transitions.
+
+This is still a host-test model of the recovered control flow. Exact retry ceilings, full congestion/pacing policy, resolver scheduling, and live Engine B interoperability remain unverified.
