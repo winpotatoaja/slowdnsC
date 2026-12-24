@@ -316,6 +316,57 @@ static void test_send_limit_respects_queue_caller_and_window(void) {
     sd_xq_sender_destroy(&tx);
 }
 
+static void test_loss_queue_fifo_and_not_yet_ready_retention(void) {
+    sd_xq_sender tx;
+    uint16_t candidate = 0u;
+
+    assert(sd_xq_sender_init(&tx, 100u, 16u) == 0);
+    assert(sd_xq_sender_rtt_sample(&tx, 100000000u) == 0); /* RTO = 200 ms */
+    assert(sd_xq_sender_mark_sent_at(&tx, 100u, 10u, 1000000000u) == 0);
+    assert(sd_xq_sender_mark_sent_at(&tx, 101u, 10u, 1000000000u) == 0);
+    assert(sd_xq_sender_mark_sent_at(&tx, 102u, 10u, 1000000000u) == 0);
+    assert(sd_xq_sender_mark_sent_at(&tx, 103u, 10u, 1000000000u) == 0);
+    assert(sd_xq_sender_mark_sent_at(&tx, 104u, 10u, 1100000000u) == 0);
+
+    /* First page queues 104; later page appends 101 and 102 behind it. */
+    assert(sd_xq_sender_on_ack(&tx, 100u, 103u,
+                               (const uint8_t[]){0x01}, 1u) == 0);
+    assert(sd_xq_sender_on_ack(&tx, 100u, 101u,
+                               (const uint8_t[]){0x00}, 1u) == 0);
+    assert(tx.loss_queue_length == 3u);
+    assert(sd_xq_sender_first_loss_candidate(&tx, &candidate) == 1);
+    assert(candidate == 104u);
+
+    /* Head 104 is too young, so the scheduler selects the next eligible item. */
+    assert(sd_xq_sender_next_retransmission(
+               &tx, 1200000000u, 10u, &candidate) == 1);
+    assert(candidate == 101u);
+    assert(sd_xq_sender_mark_retransmitted_at(
+               &tx, 101u, 1200000000u) == 0);
+    assert(tx.loss_queue_length == 2u);
+    assert(tx.loss_queue[0] == 104u && tx.loss_queue[1] == 102u);
+
+    /* Once its own RTO elapses, the original FIFO head becomes eligible. */
+    assert(sd_xq_sender_next_retransmission(
+               &tx, 1300000000u, 10u, &candidate) == 1);
+    assert(candidate == 104u);
+    assert(sd_xq_sender_mark_retransmitted_at(
+               &tx, 104u, 1300000000u) == 0);
+    assert(tx.loss_queue_length == 1u && tx.loss_queue[0] == 102u);
+    sd_xq_sender_destroy(&tx);
+}
+
+static void test_native_transmission_counter_wraps_at_16_bits(void) {
+    sd_xq_sender tx;
+
+    assert(sd_xq_sender_init(&tx, 700u, 16u) == 0);
+    assert(sd_xq_sender_mark_sent_at(&tx, 700u, 1u, 100u) == 0);
+    tx.slots[700u & tx.window_mask].transmission_count = UINT16_MAX;
+    assert(sd_xq_sender_mark_retransmitted_at(&tx, 700u, 101u) == 0);
+    assert(tx.slots[700u & tx.window_mask].transmission_count == 0u);
+    sd_xq_sender_destroy(&tx);
+}
+
 int main(void) {
     test_cumulative_ack_retires_to_exclusive_boundary();
     test_stale_and_out_of_window_ack();
@@ -330,6 +381,8 @@ int main(void) {
     test_rtt_sample_is_gated_by_transmission_count();
     test_tail_probe_idle_gate_and_latest_slot();
     test_send_limit_respects_queue_caller_and_window();
+    test_loss_queue_fifo_and_not_yet_ready_retention();
+    test_native_transmission_counter_wraps_at_16_bits();
     puts("Engine B XQ sender reliability tests: PASS");
     return 0;
 }
