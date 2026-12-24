@@ -100,7 +100,7 @@ The native `main.chooseRecordType` special branch for literal `AUTO` establishes
 
 The selector is not a sweep across all fourteen Engine B QTYPEs. It is a separate, two-candidate capability-selection path. The C code currently has the candidate helper but rejects `selection.is_auto` in `sd_xq_tunnel_open()`. Consequently, it cannot yet follow the Android profile's default AUTO mode.
 
-See [`ENGINEB-XQ-PROFILE-AND-AUTO-FINDINGS.md`](../../../../ENGINEB-XQ-PROFILE-AND-AUTO-FINDINGS.md) for the combined DEX-to-native data path and the current compatibility gap.
+See [`ENGINEB-XQ-PROFILE-AND-AUTO-FINDINGS.md`](../../../ENGINEB-XQ-PROFILE-AND-AUTO-FINDINGS.md) for the combined DEX-to-native data path and the current compatibility gap.
 
 ## 7. Next decisive work
 
