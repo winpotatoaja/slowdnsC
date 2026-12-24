@@ -75,10 +75,10 @@ int sd_xq_sender_init(sd_xq_sender *sender, uint16_t initial_sequence,
     sender->next_sequence = initial_sequence;
     sender->window_size = window_size;
     sender->window_mask = window_size - 1u;
-    /* Provisional host-test fallback; caller can override from native config. */
-    sender->retransmission_rto_min_ns = 0u;
-    sender->retransmission_rto_max_ns = UINT64_MAX;
-    sender->retransmission_rto_default_ns = 1000000000u;
+    /* Native xq.Config.norm defaults recovered from the Engine B binary. */
+    sender->retransmission_rto_min_ns = SD_XQ_DEFAULT_RTO_MIN_NS;
+    sender->retransmission_rto_max_ns = SD_XQ_DEFAULT_RTO_MAX_NS;
+    sender->retransmission_rto_default_ns = SD_XQ_DEFAULT_RTO_INITIAL_NS;
     return 0;
 }
 
