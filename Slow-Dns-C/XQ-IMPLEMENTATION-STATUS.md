@@ -36,6 +36,29 @@ The next reverse-engineering step is to finish the unresolved server-side COUNTE
 
 ---
 
+## Engine B DNS record-type selector
+
+The static client map is a list of Engine B-specific option labels, not conventional DNS RR names:
+
+| Label | QTYPE | RR |
+|---|---:|---|
+| `1FT5` | 16 | TXT |
+| `1FT6` | 10 | NULL |
+| `1FT7` | 2 | NS |
+| `1FT8` | 5 | CNAME |
+| `1FT9` | 15 | MX |
+| `1FT10` | 33 | SRV |
+| `1FT11` | 1 | A |
+| `1FT12` | 28 | AAAA |
+| `1F` | 64 | SVCB |
+| `1FT2` | 65 | HTTPS |
+| `1FT3` | 52 | TLSA |
+| `FORCR` | 44 | SSHFP |
+| `AMY` | 37 | CERT |
+| `1FT4` | 61 | OPENPGPKEY |
+
+`AUTO` is handled separately and runs two probe candidates in order, QTYPE 16 then 10; it does not automatically probe the full fourteen-entry list. The QTYPE numeric whitelist in `scRunXQ` matches these fourteen numbers. Keep the Engine B labels intact when parsing/importing its profile syntax.
+
 ## Phase 1: packet framing codec
 
 The experimental C module is kept separate from the existing legacy DNSTT/KCP path:
