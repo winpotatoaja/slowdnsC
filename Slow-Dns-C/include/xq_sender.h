@@ -13,7 +13,7 @@ typedef struct sd_xq_tx_slot {
     size_t payload_length;
     uint64_t first_sent_at_ns;
     uint64_t last_sent_at_ns;
-    uint32_t transmission_count;
+    uint16_t transmission_count;
     uint8_t flags;
     int occupied;
 } sd_xq_tx_slot;
@@ -39,6 +39,9 @@ typedef struct sd_xq_sender {
     uint64_t last_send_at_ns;
     uint64_t retransmissions;
     int tail_probe_pending;
+    uint16_t *loss_queue;
+    size_t loss_queue_length;
+    size_t loss_queue_capacity;
 } sd_xq_sender;
 
 /*
@@ -111,7 +114,7 @@ int sd_xq_sender_on_ack(sd_xq_sender *sender,
                         const uint8_t *sack_bitmap,
                         size_t sack_length);
 
-/* Return 1 and the oldest loss candidate, or 0 when none is pending. */
+/* Return 1 and the oldest queued loss candidate, or 0 when none is pending. */
 int sd_xq_sender_first_loss_candidate(const sd_xq_sender *sender,
                                       uint16_t *sequence);
 
