@@ -1,11 +1,6 @@
 name: Engine B XQ sequence-1 retry and liveness probe
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - ".github/workflows/engineb-xq-seq1-retry-liveness.yml"
   workflow_dispatch:
 
 permissions:
