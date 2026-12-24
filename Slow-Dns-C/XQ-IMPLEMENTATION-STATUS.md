@@ -154,3 +154,12 @@ A second pass over `xq.(*Sender).nextWithLimit` clarified two state transitions 
 The host C model now requires the loss-candidate flag before timeout retransmission, clears that flag after retransmission, and tracks the pending tail-probe gate until cumulative or selective delivery. Regression tests cover these transitions.
 
 This is still a host-test model of the recovered control flow. Exact retry ceilings, full congestion/pacing policy, resolver scheduling, and live Engine B interoperability remain unverified.
+
+
+## Phase 8: native FIFO retransmission queue and slot counter width
+
+The nextWithLimit disassembly shows that the sender does not simply scan the full send window in sequence order. SACK zero-bit holes are appended to a sender-owned queue in the order discovered. On each scheduler call it walks that queue in FIFO order, drops entries that are no longer in the outstanding range or have become SACKed/cleared, retains candidates that have not yet passed the RTO or caller-size checks, and selects at most one eligible candidate. The selected slot has its send timestamp updated, the 16-bit transmission counter incremented, and the loss flag cleared.
+
+The experimental C sender now models this FIFO queue rather than rebuilding candidates by sequence scan. It preserves not-yet-ready entries, drops stale/SACKed entries, and removes the selected sequence when retransmission is recorded. Slot transmission count was narrowed to 16 bits to match the native load/add/store width. The observed scheduler path does not compare this counter to a fixed retry limit; a higher-layer termination policy remains possible and is not disproven.
+
+Tests were added for queue ordering across separate SACK pages, skipping a not-yet-old FIFO head while retaining it, resuming that head after its own RTO, and 16-bit counter wrap. The sender module remains host-test-only and is not linked into the production binary or OpenWrt package.
