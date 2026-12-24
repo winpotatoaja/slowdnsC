@@ -245,6 +245,7 @@ size_t sd_xq_sender_send_limit(const sd_xq_sender *sender,
 
 int sd_xq_sender_tail_probe_candidate(const sd_xq_sender *sender,
                                       uint64_t now_ns, int enabled,
+                                      size_t max_payload_bytes,
                                       uint16_t *sequence) {
     uint64_t rto;
     uint16_t candidate;
@@ -274,7 +275,8 @@ int sd_xq_sender_tail_probe_candidate(const sd_xq_sender *sender,
     if (!slot->occupied || slot->sequence != candidate ||
         (slot->flags & SD_XQ_TX_FLAG_SACKED) != 0u ||
         now_ns < slot->last_sent_at_ns ||
-        now_ns - slot->last_sent_at_ns < rto)
+        now_ns - slot->last_sent_at_ns < rto ||
+        slot->payload_length > max_payload_bytes)
         return 0;
 
     *sequence = candidate;
