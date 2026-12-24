@@ -221,13 +221,6 @@ int sd_xq_sender_tail_probe_candidate(const sd_xq_sender *sender,
         now_ns - slot->last_sent_at_ns < rto)
         return 0;
 
-    /* Avoid re-probing the same tail slot until a newer tail/send epoch
-       exists. Sequence comparison is wrap-safe within the active window. */
-    if (sender->tail_probe_sent &&
-        slot->last_sent_at_ns <= sender->last_tail_probe_sent_at_ns &&
-        serial_diff(candidate, sender->last_tail_probe_sequence) <= 0)
-        return 0;
-
     *sequence = candidate;
     return 1;
 }
@@ -236,9 +229,6 @@ int sd_xq_sender_note_tail_probe_sent(sd_xq_sender *sender,
                                       uint16_t sequence, uint64_t now_ns) {
     if (sd_xq_sender_mark_retransmitted_at(sender, sequence, now_ns) != 0)
         return -1;
-    sender->last_tail_probe_sent_at_ns = now_ns;
-    sender->last_tail_probe_sequence = sequence;
-    sender->tail_probe_sent = 1;
     return 0;
 }
 
