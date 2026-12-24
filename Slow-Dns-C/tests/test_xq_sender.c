@@ -466,7 +466,7 @@ static void test_delivery_watermark_lexicographic_guard(void) {
     assert(sequence == 501u);
 
     /* A delayed older SACK cannot move the watermark backwards. */
-    assert(sd_xq_sender_on_ack(&tx, 499u, 500u,
+    assert(sd_xq_sender_on_ack(&tx, 499u, 501u,
                                (const uint8_t[]){0x01}, 1u) == 0);
     assert(tx.delivery_anchor_at_ns == 1100000000u);
     assert(tx.delivery_anchor_sequence == 502u);
