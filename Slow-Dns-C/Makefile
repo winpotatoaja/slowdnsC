@@ -71,7 +71,7 @@ build/test_xq_packet: src/xq_packet.c tests/test_xq_packet.c include/xq_packet.h
 build/test_xq_receiver: src/xq_receiver.c tests/test_xq_receiver.c include/xq_receiver.h | build
 	$(CC) -Iinclude $(CFLAGS) -Werror src/xq_receiver.c tests/test_xq_receiver.c -o $@
 
-# Experimental Engine B XQ sender ACK/SACK tests; host-only.
+# Experimental Engine B XQ sender reliability tests; host-only.
 build/test_xq_sender: src/xq_sender.c tests/test_xq_sender.c include/xq_sender.h | build
 	$(CC) -Iinclude $(CFLAGS) -Werror src/xq_sender.c tests/test_xq_sender.c -o $@
 
