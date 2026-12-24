@@ -316,6 +316,60 @@ static void test_a_aaaa_fragment_edge_cases(void) {
     assert(out_len == 77u);
 }
 
+static void test_compressed_name_rdata_and_section_skips(void) {
+    static const uint8_t qname[] = {
+        5u, 'A','E','B','A','G', 1u, '0',
+        5u, 'd','n','s','t','t', 7u, 'i','n','v','a','l','i','d', 0u
+    };
+    static const uint8_t suffix[] = {
+        1u, '0', 5u, 'd','n','s','t','t',
+        7u, 'i','n','v','a','l','i','d', 0u
+    };
+    static const uint8_t matching_owner[] = {0xc0u, 0x0cu};
+    static const uint8_t unrelated_owner[] = {
+        1u, 'x', 1u, '0', 5u, 'd','n','s','t','t',
+        7u, 'i','n','v','a','l','i','d', 0u
+    };
+    static const uint8_t unrelated_rdata[] = {0xffu};
+    static const uint8_t authority_rdata[] = {0u};
+    static const uint8_t root_owner[] = {0u};
+    static const uint8_t empty_rdata[] = {0u};
+    static const uint8_t mx_compressed[] = {0u, 10u, 0xc0u, 0x0cu};
+    static const uint8_t srv_compressed[] = {
+        0u, 0u, 0u, 0u, 0u, 7u, 0xc0u, 0x0cu
+    };
+    uint8_t packet[DNS_MAX], output[64];
+    const uint16_t types[] = {15u, 33u};
+    size_t len, out_len, i;
+
+    for (i = 0u; i < sizeof(types) / sizeof(types[0]); ++i) {
+        uint16_t type = types[i];
+        const uint8_t *rdata = type == 15u ? mx_compressed : srv_compressed;
+        size_t rdata_len = type == 15u ? sizeof(mx_compressed) : sizeof(srv_compressed);
+
+        /* The non-matching answer must be ignored before decoding its RDATA. */
+        len = start_message(packet, qname, sizeof(qname), type, 2u);
+        len = add_answer(packet, len, unrelated_owner, sizeof(unrelated_owner),
+                         type, 1u, unrelated_rdata, sizeof(unrelated_rdata));
+        len = add_answer(packet, len, matching_owner, sizeof(matching_owner),
+                         type, 1u, rdata, rdata_len);
+
+        /* Authority and additional records are parsed and skipped after answers. */
+        put_u16(packet + 8u, 1u);
+        put_u16(packet + 10u, 1u);
+        len = add_answer(packet, len, matching_owner, sizeof(matching_owner),
+                         6u, 1u, authority_rdata, sizeof(authority_rdata));
+        len = add_answer(packet, len, root_owner, sizeof(root_owner),
+                         41u, 4096u, empty_rdata, 0u);
+
+        out_len = 77u;
+        assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                         type, output, sizeof(output), &out_len) == 0);
+        assert(out_len == 3u &&
+               memcmp(output, (uint8_t[]){1u, 2u, 3u}, 3u) == 0);
+    }
+}
+
 static void test_native_qclass_behavior_and_malformed_wire(void) {
     static const uint8_t qname[] = {1u, 'q', 1u, '0', 3u, 'c','o','m', 0u};
     static const uint8_t suffix[] = {1u, '0', 3u, 'c','o','m', 0u};
@@ -401,6 +455,7 @@ int main(void) {
     test_mx_srv_prefix_and_svcb_https();
     test_a_aaaa_indexed_fragment_assembly();
     test_a_aaaa_fragment_edge_cases();
+    test_compressed_name_rdata_and_section_skips();
     test_native_qclass_behavior_and_malformed_wire();
     test_rejects_question_rr_and_capacity_errors();
     puts("Engine B XQ DNS response decoder tests: PASS");
