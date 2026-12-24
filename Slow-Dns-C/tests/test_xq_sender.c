@@ -435,6 +435,45 @@ static void test_retransmission_without_rtt_uses_default_timeout(void) {
     sd_xq_sender_destroy(&tx);
 }
 
+static void test_delivery_watermark_lexicographic_guard(void) {
+    sd_xq_sender tx;
+    uint16_t sequence = 0u;
+
+    assert(sd_xq_sender_init(&tx, 500u, 16u) == 0);
+    assert(sd_xq_sender_rtt_sample(&tx, 100000000u) == 0); /* retransmit RTO 300 ms */
+    assert(sd_xq_sender_mark_sent_at(&tx, 500u, 10u, 1000000000u) == 0);
+    assert(sd_xq_sender_mark_sent_at(&tx, 501u, 10u, 1000000000u) == 0);
+
+    /* ACK seq500; seq501 is a SACK hole at the same send timestamp. */
+    assert(sd_xq_sender_on_ack(&tx, 499u, 500u,
+                               (const uint8_t[]){0x01}, 1u) == 0);
+    assert(tx.delivery_anchor_initialized == 1);
+    assert(tx.delivery_anchor_at_ns == 1000000000u);
+    assert(tx.delivery_anchor_sequence == 500u);
+    assert(tx.loss_queue_length == 1u && tx.loss_queue[0] == 501u);
+
+    /* Same timestamp but greater sequence is not older than the watermark. */
+    assert(sd_xq_sender_next_retransmission(
+               &tx, 1300000000u, 10u, &sequence) == 0);
+
+    /* A later delivered slot advances the watermark; seq501 is now older. */
+    assert(sd_xq_sender_mark_sent_at(&tx, 502u, 10u, 1100000000u) == 0);
+    assert(sd_xq_sender_on_ack(&tx, 499u, 502u,
+                               (const uint8_t[]){0x01}, 1u) == 0);
+    assert(tx.delivery_anchor_at_ns == 1100000000u);
+    assert(tx.delivery_anchor_sequence == 502u);
+    assert(sd_xq_sender_next_retransmission(
+               &tx, 1300000000u, 10u, &sequence) == 1);
+    assert(sequence == 501u);
+
+    /* A delayed older SACK cannot move the watermark backwards. */
+    assert(sd_xq_sender_on_ack(&tx, 499u, 500u,
+                               (const uint8_t[]){0x01}, 1u) == 0);
+    assert(tx.delivery_anchor_at_ns == 1100000000u);
+    assert(tx.delivery_anchor_sequence == 502u);
+    sd_xq_sender_destroy(&tx);
+}
+
 int main(void) {
     test_cumulative_ack_retires_to_exclusive_boundary();
     test_stale_and_out_of_window_ack();
@@ -453,6 +492,7 @@ int main(void) {
     test_native_transmission_counter_wraps_at_16_bits();
     test_retransmission_rto_uses_four_variances_and_config_bounds();
     test_retransmission_without_rtt_uses_default_timeout();
+    test_delivery_watermark_lexicographic_guard();
     puts("Engine B XQ sender reliability tests: PASS");
     return 0;
 }
