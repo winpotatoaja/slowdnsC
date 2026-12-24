@@ -2,6 +2,11 @@ name: Engine B XQ packet codec tests
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - feature/slowdns-xq-packet-codec
+    paths:
+      - 'Slow-Dns-C/**'
 
 permissions:
   contents: read
@@ -17,7 +22,6 @@ jobs:
       - name: Install OpenSSL development headers
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libssl-dev
       - name: Set up Go for existing C/Go tests
-        uses: actions/setup-go@v5
         with:
           go-version: "1.24.4"
           cache: true
