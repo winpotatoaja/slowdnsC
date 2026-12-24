@@ -302,3 +302,15 @@ A further public-resolver sweep with the old flattened NK packet is not a useful
 ## 13. Research scope
 
 All findings are static research on the supplied APK and its bundled libraries. No production source, Passwall package, CORE build workflow, or release workflow was changed by this dossier. No reconstructed private key or secret key material is included.
+
+
+## 14. Follow-up binary verification: Noise prologue and IK storage gate
+
+A focused disassembly of the same APK build has now directly confirmed the prologue literal and the `/mnt/expand/` gate. See [Noise binary static verification (2026-12-24)](noise-binary-static-verification-20261224.md) for the function ranges, instruction addresses, checksums, and interpretation limits.
+
+Key updates:
+
+- The compiled `noise.NewClient` copies the 16-byte literal `dnstt 2020-04-13` into the Noise config. The prologue-mismatch hypothesis is therefore ruled out for this inspected APK build.
+- `noise.NewClient` still has a conditional NK/IK branch through `scClientStaticKeypair`.
+- `scOwnsSandbox` directly checks UID >= 10000 and an APK path beginning with `/mnt/expand/`; ordinary `/data/app/` paths do not pass this gate.
+- The actual client installation path and whether all remaining signer/ownership/key-reconstruction checks pass are still runtime-dependent and unknown.
