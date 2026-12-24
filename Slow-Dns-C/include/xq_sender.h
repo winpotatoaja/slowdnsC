@@ -73,7 +73,7 @@ int sd_xq_sender_mark_retransmitted_at(sd_xq_sender *sender,
  * one RTO old. SACKed slots are skipped. max_payload_bytes is a caller cap.
  * Returns 1 with a sequence, 0 when none is eligible, or -1 on bad state.
  */
-int sd_xq_sender_next_retransmission(const sd_xq_sender *sender,
+int sd_xq_sender_next_retransmission(sd_xq_sender *sender,
                                      uint64_t now_ns,
                                      size_t max_payload_bytes,
                                      uint16_t *sequence);
