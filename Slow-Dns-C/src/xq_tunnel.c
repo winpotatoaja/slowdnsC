@@ -412,7 +412,7 @@ static int sd_xq_select_auto_qtype(sd_xq_tunnel *t) {
             FD_ZERO(&read_fds);
             for (i = 0u; i < t->path_count; ++i) {
                 int fd = t->paths[i].fd;
-                if (sent_mask[i] == 0u || fd < 0)
+                if (fd < 0)
                     continue;
                 if (fd >= FD_SETSIZE) {
                     sd_xq_set_error(t, "resolver socket exceeds select() descriptor limit");
@@ -460,18 +460,17 @@ static int sd_xq_select_auto_qtype(sd_xq_tunnel *t) {
                 ssize_t received;
                 uint16_t response_id;
 
-                if (sent_mask[i] == 0u ||
-                    !FD_ISSET(t->paths[i].fd, &read_fds))
+                if (!FD_ISSET(t->paths[i].fd, &read_fds))
                     continue;
                 received = recv(t->paths[i].fd, dns_response,
                                 sizeof(dns_response), 0);
                 if (received <= 0)
                     continue;
 
-                /* Path health tracks received datagrams, not decoder success. */
+                /* Path health tracks datagrams from every persistent path. */
                 (void)sd_xq_path_note_response(&t->paths[i].state,
                                                sd_xq_now_ns());
-                if (received < 12)
+                if (sent_mask[i] == 0u || received < 12)
                     continue;
                 response_id = (uint16_t)(((uint16_t)dns_response[0] << 8) |
                                          (uint16_t)dns_response[1]);
@@ -760,7 +759,11 @@ static int sd_xq_exchange(sd_xq_tunnel *t, const uint8_t *xq_wire,
 
         FD_ZERO(&read_fds);
         for (i = 0u; i < t->path_count; ++i) {
-            if (sent_mask[i] != 0u && t->paths[i].fd >= 0) {
+            if (t->paths[i].fd >= 0) {
+                if (t->paths[i].fd >= FD_SETSIZE) {
+                    sd_xq_set_error(t, "resolver socket exceeds select() descriptor limit");
+                    return -1;
+                }
                 FD_SET(t->paths[i].fd, &read_fds);
                 if (t->paths[i].fd > max_fd)
                     max_fd = t->paths[i].fd;
@@ -802,7 +805,8 @@ static int sd_xq_exchange(sd_xq_tunnel *t, const uint8_t *xq_wire,
             size_t response_len;
             int processed;
 
-            if (sent_mask[i] == 0u || !FD_ISSET(t->paths[i].fd, &read_fds))
+            if (t->paths[i].fd < 0 ||
+                !FD_ISSET(t->paths[i].fd, &read_fds))
                 continue;
             received = recv(t->paths[i].fd, dns_response,
                             sizeof(dns_response), 0);
@@ -810,7 +814,7 @@ static int sd_xq_exchange(sd_xq_tunnel *t, const uint8_t *xq_wire,
                 continue;
             (void)sd_xq_path_note_response(&t->paths[i].state,
                                            sd_xq_now_ns());
-            if (received < 12)
+            if (sent_mask[i] == 0u || received < 12)
                 continue;
             response_len = (size_t)received;
             if ((((uint16_t)dns_response[0] << 8) |
