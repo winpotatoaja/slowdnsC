@@ -151,7 +151,31 @@ done:EVP_PKEY_CTX_free(c);EVP_PKEY_free(sk);EVP_PKEY_free(pk);return rc;
 }
 static int write_all(const sd_io*io,const uint8_t*p,size_t n){size_t o=0;while(o<n){ssize_t z=io->write(io->ctx,p+o,n-o);if(z<=0)return -1;o+=(size_t)z;}return 0;}
 static int read_all(const sd_io*io,uint8_t*p,size_t n){size_t o=0;while(o<n){ssize_t z=io->read(io->ctx,p+o,n-o);if(z<=0)return -1;o+=(size_t)z;}return 0;}
-static int write_msg(const sd_io*io,const uint8_t*p,size_t n){uint8_t h[2];if(n>UINT16_MAX)return -1;put_be16(h,(uint16_t)n);return write_all(io,h,2)||write_all(io,p,n)?-1:0;}
+static int write_msg(const sd_io *io, const uint8_t *p, size_t n) {
+    uint8_t *frame;
+    int result;
+
+    if (io == NULL || io->write == NULL || (p == NULL && n != 0u) ||
+        n > UINT16_MAX || n > SIZE_MAX - 2u)
+        return -1;
+
+    /*
+     * Keep the Noise length prefix and payload in one XQ stream write.
+     * The native Engine B client queues a complete framed Noise message;
+     * splitting these into two immediate DNS/XQ writes changes the first
+     * flight from one DATA chunk into two independently sequenced chunks.
+     */
+    frame = (uint8_t *)malloc(n + 2u);
+    if (frame == NULL)
+        return -1;
+    put_be16(frame, (uint16_t)n);
+    if (n != 0u)
+        memcpy(frame + 2u, p, n);
+
+    result = write_all(io, frame, n + 2u);
+    free(frame);
+    return result;
+}
 static int read_msg(const sd_io*io,uint8_t*p,size_t cap,size_t*n){uint8_t h[2];uint16_t z;if(read_all(io,h,2))return -1;z=get_be16(h);if(!z||z>cap||read_all(io,p,z))return -1;*n=z;return 0;}
 
 int sd_noise_client_handshake(sd_noise*n,const sd_io*io,const uint8_t server_pub[32]){
