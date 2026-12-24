@@ -1,6 +1,6 @@
 # Engine B XQ implementation status
 
-## Current snapshot (2026-12-24)
+## Current snapshot (2026-12-25)
 
 The following experimental host-side pieces are implemented and covered by the complete C regression suite:
 
@@ -27,9 +27,14 @@ Validation:
 - GitHub Actions Run #27: [full XQ QNAME regression suite](https://github.com/winpotatoaja/superlite_core/actions/runs/51592988665) — PASS in normal and ASan/UBSan runs; the QNAME fixture correction restored all existing C/XQ tests.
 - GitHub Actions Run #29: [Engine B DNS query packet model](https://github.com/winpotatoaja/superlite_core/actions/runs/51596020371) — PASS in normal and ASan/UBSan runs; exact query-byte checks and all existing regression targets passed.
 - GitHub Actions Run #34: [Engine B XQ DNS response decoder and complete C regression suite](https://github.com/winpotatoaja/superlite_core/actions/runs/51604812268) — PASS in normal and ASan/UBSan runs; corrected MX/SRV fixtures now assert all three decoded bytes (`01 02 03`).
+- `slowdnsC` Noise oracle Run #1: [C Noise NK vs flynn/noise v1.0.0](https://github.com/winpotatoaja/slowdnsC/actions/runs/51635856813) — PASS. The responder authenticated the 48-byte Noise message 1, sent a 48-byte message 2, authenticated an 11-byte client transport record, and completed the bidirectional record round-trip.
 - The test workflow is manual-only; the static-disassembly workflow is also restored to manual-only after its scoped artifact run is triggered.
 
 **Scope boundary:** all XQ C modules remain host-test-only. They are not linked into `build/slowdns`, the OpenWrt package, or production workflows. The legacy DNSTT/KCP path is unchanged. These results do not prove live Engine B server interoperability.
+
+## Noise NK interoperability oracle
+
+The isolated test environment in `tests/noise_server.go` and `tests/run_noise_interop.sh` uses `github.com/flynn/noise v1.0.0` only as a host-side reference. The CI log confirms `NOISE_M1`, `NOISE_M2`, `RECORD_TX`, `RECORD_RX`, and `ROUND_TRIP` all passed. The reference server prints only its public key; its private key remains in memory. The test uses a local TCP stream to isolate Noise from DNS/XQ, so its success does not identify why the previous live XQ attempt received REJECT after the final handshake bytes.
 
 ### Remaining reverse-engineering work
 
