@@ -1,4 +1,4 @@
-name: Engine B new account hyper DNS and Noise probe
+name: Engine B hyper XQ boundary and Noise IK discriminator
 
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   hyper-account-probe:
-    name: Verify hyper delegated DNS, XQ, Noise NK and SSH port
+    name: Probe NK byte boundary and a separate valid IK first flight
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -45,10 +45,7 @@ jobs:
           python3 .github/scripts/engineb_hyper_boundary_ik_probe.py \
             --domain "ns-hyper.sunekvpn.cc.cd" \
             --expected-ns "hyper.sunekvpn.cc.cd" \
-            --ssh-host "hyper.sunekvpn.cc.cd" \
-            --ssh-port 22 \
             --timeout 3 \
-            --expected-ns "hyper.sunekvpn.cc.cd" \
             --report engineb-hyper-boundary-ik-report.json \
             --capture-dir engineb-hyper-boundary-ik-captures
 
