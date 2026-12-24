@@ -232,7 +232,8 @@ static void test_a_aaaa_indexed_fragment_assembly(void) {
                      aaaa0, sizeof(aaaa0));
     assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
                                      28u, output, sizeof(output), &out_len) == 0);
-    assert(out_len == 16u);\n    for (i = 0u; i < 16u; ++i) assert(output[i] == (uint8_t)i);
+    assert(out_len == 16u);
+    for (i = 0u; i < 16u; ++i) assert(output[i] == (uint8_t)i);
 }
 
 static void test_rejects_question_rr_and_capacity_errors(void) {
