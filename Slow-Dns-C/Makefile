@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Wpedantic
 CPPFLAGS += -Ivendor/kcp
 .PHONY: test clean
-all: build/test_blake2s build/slowdns build/test_httpcustom build/test_autosc_carriers build/test_autosc_dns build/test_autosc_udp_interop build/test_autosc_go_udp_client build/autosc_reference_server build/test_autosc_calibration build/test_xq_packet build/test_xq_receiver build/test_xq_sender build/test_xq_endpoint build/test_xq_paths build/test_xq_upload_window build/test_xq_record_type build/test_xq_carrier build/test_xq_qname build/test_httpcustom_udp build/test_kcp build/test_kcp_interop build/test_kcp_tunnel build/test_noise_kcp build/test_noise build/test_smux build/test_smux_session
+all: build/test_blake2s build/slowdns build/test_httpcustom build/test_autosc_carriers build/test_autosc_dns build/test_autosc_udp_interop build/test_autosc_go_udp_client build/autosc_reference_server build/test_autosc_calibration build/test_xq_packet build/test_xq_receiver build/test_xq_sender build/test_xq_endpoint build/test_xq_paths build/test_xq_upload_window build/test_xq_record_type build/test_xq_carrier build/test_xq_qname build/test_xq_dns_query build/test_httpcustom_udp build/test_kcp build/test_kcp_interop build/test_kcp_tunnel build/test_noise_kcp build/test_noise build/test_smux build/test_smux_session
 
 test: all
 	./build/test_blake2s
@@ -22,6 +22,7 @@ test: all
 	./build/test_xq_record_type
 	./build/test_xq_carrier
 	./build/test_xq_qname
+	./build/test_xq_dns_query
 	./tests/run_httpcustom_udp.sh
 	./build/test_kcp
 	./tests/run_kcp_interop.sh
@@ -104,6 +105,10 @@ build/test_xq_carrier: src/xq_carrier.c tests/test_xq_carrier.c include/xq_carri
 # Experimental Engine B Base32-to-DNS-QNAME builder; host-only, not linked into slowdns.
 build/test_xq_qname: src/xq_qname.c tests/test_xq_qname.c include/xq_qname.h | build
 	$(CC) -Iinclude $(CFLAGS) -Werror src/xq_qname.c tests/test_xq_qname.c -o $@
+
+# Experimental Engine B XQ DNS packet builder; host-only, not linked into slowdns.
+build/test_xq_dns_query: src/xq_dns_query.c src/xq_qname.c src/xq_record_type.c tests/test_xq_dns_query.c include/xq_dns_query.h include/xq_qname.h include/xq_record_type.h | build
+	$(CC) -Iinclude $(CFLAGS) -Werror src/xq_dns_query.c src/xq_qname.c src/xq_record_type.c tests/test_xq_dns_query.c -o $@
 
 build/test_kcp_interop: vendor/kcp/ikcp.c vendor/kcp/ikcp.h tests/test_kcp_interop.c | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) vendor/kcp/ikcp.c tests/test_kcp_interop.c -o $@
