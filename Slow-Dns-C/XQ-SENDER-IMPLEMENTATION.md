@@ -31,6 +31,19 @@ Tail probe, in `tailProbe`:
 
 Client tick interval remains `clamp(3*SRTT, 500 ms, 3 s)`, with a 1 s base SRTT before the first sample.
 
+## Tunnel-level deadlines are not the sender RTO
+
+The outer `xqTunnel` lifecycle has a separate hard age check:
+
+- On each `tick`, when `Sender.base != Sender.end`, the client reads the last-send timestamp of the oldest outstanding slot.
+- If that slot's age is strictly greater than 60 seconds, `tick` calls tunnel `Close`.
+- This does not replace the per-slot RTO. The sender still computes normal loss retransmission using `SRTT + 4*RTTVAR` clamped to 300 ms–3 s, or 1 s before RTT initialization. The 60-second test is a higher-level close guard for an outstanding transfer.
+- The 16-bit per-slot transmission counter is incremented on retransmission but no fixed retry-attempt comparison was found in `nextWithLimit`. Consequently, the verified behavior is a time-based outer close guard, not a proven attempt-count limit.
+- `timerLoop` polls `tick` every 25 ms. Separately, tick's computed pacing interval is `clamp(3*SRTT, 500 ms, 3 s)`; do not confuse either scheduling value with the normal loss RTO.
+- Unsupported detection is another distinct startup path: before gate flag `+0x148` is set, three DNS NXDOMAIN responses or the 125-second gate deadline set `isUnsupported` and close the tunnel. This is not the connected-session 60-second outstanding-slot guard.
+
+The tunnel lifecycle behavior is statically recovered from `xqTunnel.tick`, `timerLoop`, and `handleAnswer`; the host C sender model does not yet model the enclosing tunnel supervisor.
+
 ## Host-test C model
 
 Files:
@@ -49,7 +62,7 @@ The experimental model includes:
 
 `sd_xq_sender_init` now uses the recovered native defaults: min 300 ms, max 3 s, and pre-RTT fallback 1 s. Callers can still override the three fields with `sd_xq_sender_set_retransmission_rto_bounds` for controlled tests.
 
-The delivery watermark uses sender offsets `0xe0` (timestamp), `0xe8` (sequence), and `0xea` (initialized flag); the separate tail-probe-pending flag is at `0x110`. The observed `nextWithLimit` branch increments a 16-bit transmission count but does not compare it to a fixed retry ceiling. This does not rule out a higher-level session timeout or termination policy. Higher-level retry/termination ceilings, full resolver pacing, concurrency, and complete congestion policy remain unresolved.
+The delivery watermark uses sender offsets `0xe0` (timestamp), `0xe8` (sequence), and `0xea` (initialized flag); the separate tail-probe-pending flag is at `0x110`. The observed `nextWithLimit` branch increments a 16-bit transmission count but does not compare it to a fixed attempt ceiling. The enclosing tunnel has a separate 60-second close guard measured from the last send time of the oldest outstanding slot; it does not cap the counter by attempt number. Concurrent ACK/timer behavior and complete congestion policy remain unresolved.
 
 ## Validation boundary
 
@@ -58,4 +71,4 @@ Tests cover cumulative/SACK state, wrap-safe sequence handling, FIFO queue order
 This sender model remains host-test-only. It is not linked into `build/slowdns` or OpenWrt packaging. No live Engine B/server exchange has yet validated interoperability.
 
 
-The timeout-boundary regression test uses nanosecond units consistently: 100 ms minimum, 500 ms maximum, and 600 ms pre-RTT default. This is a test-fixture correction; no sender timeout formula changed in this patch.
+The timeout-boundary regression test intentionally overrides the configuration with 100 ms minimum, 500 ms maximum, and 600 ms pre-RTT default. These are synthetic test inputs in nanoseconds, not the native defaults (300 ms, 3 s, and 1 s); the test exercises configurable bounds independently of the recovered production values.
