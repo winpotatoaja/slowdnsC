@@ -8,6 +8,43 @@ static int32_t serial_diff(uint16_t a, uint16_t b) {
     return raw <= 0x7fffu ? (int32_t)raw : (int32_t)raw - 65536;
 }
 
+static int append_loss_queue(sd_xq_sender *sender, uint16_t sequence) {
+    uint16_t *grown;
+    size_t capacity;
+
+    if (sender->loss_queue_length == sender->loss_queue_capacity) {
+        capacity = sender->loss_queue_capacity == 0u
+                       ? 8u : sender->loss_queue_capacity * 2u;
+        if (capacity < sender->loss_queue_capacity ||
+            capacity > (size_t)-1 / sizeof(*sender->loss_queue))
+            return -1;
+        grown = (uint16_t *)realloc(
+            sender->loss_queue, capacity * sizeof(*sender->loss_queue));
+        if (grown == NULL)
+            return -1;
+        sender->loss_queue = grown;
+        sender->loss_queue_capacity = capacity;
+    }
+
+    sender->loss_queue[sender->loss_queue_length++] = sequence;
+    return 0;
+}
+
+static void remove_loss_queue_sequence(sd_xq_sender *sender,
+                                       uint16_t sequence) {
+    size_t read_index;
+    size_t write_index = 0u;
+
+    for (read_index = 0u; read_index < sender->loss_queue_length;
+         ++read_index) {
+        uint16_t queued = sender->loss_queue[read_index];
+        if (queued == sequence)
+            continue;
+        sender->loss_queue[write_index++] = queued;
+    }
+    sender->loss_queue_length = write_index;
+}
+
 int sd_xq_sender_init(sd_xq_sender *sender, uint16_t initial_sequence,
                       size_t window_size) {
     if (sender == NULL || window_size < 16u ||
@@ -31,6 +68,7 @@ void sd_xq_sender_destroy(sd_xq_sender *sender) {
     if (sender == NULL)
         return;
     free(sender->slots);
+    free(sender->loss_queue);
     memset(sender, 0, sizeof(*sender));
 }
 
@@ -93,22 +131,25 @@ int sd_xq_sender_mark_retransmitted_at(sd_xq_sender *sender,
         now_ns < sender->last_send_at_ns)
         return -1;
 
-    if (slot->transmission_count != UINT32_MAX)
-        slot->transmission_count++;
+    slot->transmission_count = (uint16_t)(slot->transmission_count + 1u);
     slot->last_sent_at_ns = now_ns;
     sender->last_send_at_ns = now_ns;
     sender->retransmissions++;
     slot->flags &= (uint8_t)~SD_XQ_TX_FLAG_LOSS_CANDIDATE;
+    remove_loss_queue_sequence(sender, sequence);
     return 0;
 }
 
-int sd_xq_sender_next_retransmission(const sd_xq_sender *sender,
+int sd_xq_sender_next_retransmission(const sd_xq_sender *sender_const,
                                      uint64_t now_ns,
                                      size_t max_payload_bytes,
                                      uint16_t *sequence) {
+    sd_xq_sender *sender = (sd_xq_sender *)sender_const;
     uint64_t rto;
     int32_t outstanding;
-    int32_t i;
+    size_t read_index;
+    size_t write_index = 0u;
+    int selected = 0;
 
     if (sender == NULL || sequence == NULL || sender->slots == NULL)
         return -1;
@@ -123,26 +164,42 @@ int sd_xq_sender_next_retransmission(const sd_xq_sender *sender,
     if (outstanding < 0 || (size_t)outstanding > sender->window_size)
         return -1;
 
-    /* Native nextWithLimit requires the loss-candidate flag first, then
-       applies the per-slot RTO age check. A successful send clears that flag. */
-    for (i = 0; i < outstanding; ++i) {
-        uint16_t candidate = (uint16_t)(sender->base + (uint16_t)i);
-        size_t index = (size_t)candidate & sender->window_mask;
-        const sd_xq_tx_slot *slot = &sender->slots[index];
+    /*
+     * Native nextWithLimit walks the loss-sequence queue in FIFO order.
+     * Invalid/retired/SACKed entries are discarded. The first size- and
+     * age-eligible candidate is selected; candidates not yet eligible remain
+     * queued in their original order.
+     */
+    for (read_index = 0u; read_index < sender->loss_queue_length;
+         ++read_index) {
+        uint16_t candidate = sender->loss_queue[read_index];
+        int32_t distance = serial_diff(candidate, sender->base);
+        size_t index;
+        sd_xq_tx_slot *slot;
 
+        if (distance < 0 || distance >= outstanding)
+            continue;
+
+        index = (size_t)candidate & sender->window_mask;
+        slot = &sender->slots[index];
         if (!slot->occupied || slot->sequence != candidate ||
             (slot->flags & SD_XQ_TX_FLAG_SACKED) != 0u ||
             (slot->flags & SD_XQ_TX_FLAG_LOSS_CANDIDATE) == 0u)
             continue;
-        if (now_ns < slot->last_sent_at_ns ||
-            now_ns - slot->last_sent_at_ns < rto ||
-            slot->payload_length > max_payload_bytes)
-            continue;
 
-        *sequence = candidate;
-        return 1;
+        if (!selected && now_ns >= slot->last_sent_at_ns &&
+            now_ns - slot->last_sent_at_ns >= rto &&
+            slot->payload_length <= max_payload_bytes) {
+            *sequence = candidate;
+            selected = 1;
+            /* Keep the selected item queued until the send is recorded. */
+            sender->loss_queue[write_index++] = candidate;
+        } else {
+            sender->loss_queue[write_index++] = candidate;
+        }
     }
-    return 0;
+    sender->loss_queue_length = write_index;
+    return selected;
 }
 
 int sd_xq_sender_rtt_sample_for_ack(sd_xq_sender *sender,
@@ -332,6 +389,8 @@ int sd_xq_sender_on_ack(sd_xq_sender *sender,
             }
         } else if ((slot->flags & (SD_XQ_TX_FLAG_SACKED |
                                    SD_XQ_TX_FLAG_LOSS_CANDIDATE)) == 0u) {
+            if (append_loss_queue(sender, sequence) != 0)
+                return -1;
             slot->flags |= SD_XQ_TX_FLAG_LOSS_CANDIDATE;
             sender->loss_candidates++;
         }
@@ -342,7 +401,7 @@ int sd_xq_sender_on_ack(sd_xq_sender *sender,
 int sd_xq_sender_first_loss_candidate(const sd_xq_sender *sender,
                                       uint16_t *sequence) {
     int32_t outstanding;
-    int32_t i;
+    size_t i;
 
     if (sender == NULL || sequence == NULL || sender->slots == NULL)
         return -1;
@@ -351,10 +410,16 @@ int sd_xq_sender_first_loss_candidate(const sd_xq_sender *sender,
     if (outstanding < 0 || (size_t)outstanding > sender->window_size)
         return -1;
 
-    for (i = 0; i < outstanding; ++i) {
-        uint16_t candidate = (uint16_t)(sender->base + (uint16_t)i);
-        size_t index = (size_t)candidate & sender->window_mask;
-        const sd_xq_tx_slot *slot = &sender->slots[index];
+    for (i = 0u; i < sender->loss_queue_length; ++i) {
+        uint16_t candidate = sender->loss_queue[i];
+        int32_t distance = serial_diff(candidate, sender->base);
+        size_t index;
+        const sd_xq_tx_slot *slot;
+
+        if (distance < 0 || distance >= outstanding)
+            continue;
+        index = (size_t)candidate & sender->window_mask;
+        slot = &sender->slots[index];
         if (slot->occupied && slot->sequence == candidate &&
             (slot->flags & SD_XQ_TX_FLAG_LOSS_CANDIDATE) != 0u &&
             (slot->flags & SD_XQ_TX_FLAG_SACKED) == 0u) {
