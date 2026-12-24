@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Constants and word order match the native ARM64 xq.Mask path. */
 static uint64_t sd_xq_splitmix64_next(uint64_t *state) {
     uint64_t z;
 
