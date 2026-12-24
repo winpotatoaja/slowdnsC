@@ -58,14 +58,15 @@ static void test_sack_marks_received_and_missing_slots(void) {
     assert(tx.in_flight_count == 3u);
     assert(tx.in_flight_bytes == 10u + 30u + 50u);
     assert(tx.selectively_acked == 2u);
-    assert(tx.loss_candidates == 2u);
+    /* Seq200 is the implicit gap before sack_base; seq202/204 are bitmap holes. */
+    assert(tx.loss_candidates == 3u);
 
     assert(sd_xq_sender_first_loss_candidate(&tx, &candidate) == 1);
-    assert(candidate == 202u);
+    assert(candidate == 200u);
 
     /* Repeated reports are idempotent; SACKed slots are never loss candidates. */
     assert(sd_xq_sender_on_ack(&tx, 200u, 201u, bitmap, sizeof(bitmap)) == 0);
-    assert(tx.selectively_acked == 2u && tx.loss_candidates == 2u);
+    assert(tx.selectively_acked == 2u && tx.loss_candidates == 3u);
     sd_xq_sender_destroy(&tx);
 }
 
