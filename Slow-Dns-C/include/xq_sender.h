@@ -94,6 +94,7 @@ size_t sd_xq_sender_send_limit(const sd_xq_sender *sender,
 /* Check whether the recovered idle-tail probe conditions are met. */
 int sd_xq_sender_tail_probe_candidate(const sd_xq_sender *sender,
                                       uint64_t now_ns, int enabled,
+                                      size_t max_payload_bytes,
                                       uint16_t *sequence);
 
 /* Record that a tail-probe retransmission was actually emitted. */
