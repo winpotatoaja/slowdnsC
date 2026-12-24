@@ -1,5 +1,7 @@
 #include "xq_paths.h"
 
+/* Static native-path policy regression vectors. */
+
 #include <assert.h>
 #include <stdio.h>
 
