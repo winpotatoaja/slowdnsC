@@ -42,7 +42,7 @@ build:
 # Experimental Engine B end-to-end runtime probe. Kept out of all/production slowdns.
 engineb-xq-runtime: build/engineb-xq-probe
 
-build/engineb-xq-probe: src/engineb_xq_probe.c src/engineb_xq_session.c src/xq_tunnel.c src/xq_packet.c src/xq_receiver.c src/xq_sender.c src/xq_paths.c src/xq_upload_window.c src/xq_record_type.c src/xq_carrier.c src/xq_qname.c src/xq_dns_query.c src/xq_dns_response.c src/noise.c src/blake2s.c src/smux_session.c src/smux_v2.c src/noise_kcp.c src/kcp_tunnel.c src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c vendor/kcp/ikcp.c include/engineb_xq_session.h include/xq_tunnel.h include/smux_session.h
+build/engineb-xq-probe: src/engineb_xq_probe.c src/engineb_xq_session.c src/xq_tunnel.c src/xq_packet.c src/xq_receiver.c src/xq_sender.c src/xq_paths.c src/xq_upload_window.c src/xq_record_type.c src/xq_carrier.c src/xq_qname.c src/xq_dns_query.c src/xq_dns_response.c src/noise.c src/blake2s.c src/smux_session.c src/smux_v2.c src/noise_kcp.c src/kcp_tunnel.c src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c vendor/kcp/ikcp.c include/engineb_xq_session.h include/xq_tunnel.h include/smux_session.h | build
 	$(CC) -Iinclude -Ivendor/kcp $(CFLAGS) -Wno-unused-parameter -Werror src/engineb_xq_probe.c src/engineb_xq_session.c src/xq_tunnel.c src/xq_packet.c src/xq_receiver.c src/xq_sender.c src/xq_paths.c src/xq_upload_window.c src/xq_record_type.c src/xq_carrier.c src/xq_qname.c src/xq_dns_query.c src/xq_dns_response.c src/noise.c src/blake2s.c src/smux_session.c src/smux_v2.c src/noise_kcp.c src/kcp_tunnel.c src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c vendor/kcp/ikcp.c -lcrypto -lpthread -o $@
 
 build/test_blake2s: src/blake2s.c tests/test_blake2s.c include/blake2s.h | build
