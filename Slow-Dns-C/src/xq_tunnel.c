@@ -885,6 +885,8 @@ sd_xq_tunnel *sd_xq_tunnel_open(const char *resolvers_csv,
     return t;
 
 fail:
+    if (t->last_error[0] != 0)
+        fprintf(stderr, "Engine B XQ open: %s\n", t->last_error);
     sd_xq_tunnel_close(t);
     return NULL;
 }
