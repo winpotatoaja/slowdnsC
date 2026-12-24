@@ -157,11 +157,11 @@ static void test_mx_srv_prefix_and_svcb_https(void) {
     static const uint8_t suffix[] = {1u, '0', 3u, 'c','o','m', 0u};
     static const uint8_t owner[] = {0xc0u, 0x0cu};
     static const uint8_t mx[] = {
-        0u, 10u, 3u, 'A','E','B', 5u, 'd','n','s','t','t',
+        0u, 10u, 5u, 'A','E','B','A','G', 5u, 'd','n','s','t','t',
         7u, 'i','n','v','a','l','i','d', 0u
     };
     static const uint8_t srv[] = {
-        0u, 0u, 0u, 0u, 0u, 7u, 3u, 'A','E','B',
+        0u, 0u, 0u, 0u, 0u, 7u, 5u, 'A','E','B','A','G',
         5u, 'd','n','s','t','t', 7u, 'i','n','v','a','l','i','d', 0u
     };
     static const uint8_t ns_rdata[] = {
