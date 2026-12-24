@@ -149,7 +149,7 @@ def parse_dns(wire: bytes) -> dict:
                 info = int.from_bytes(value[:2], "big")
                 ede.append({
                     "info_code": info,
-                    "info_text": dns.edns.EDE_INFO_CODE.get(info, "UNKNOWN"),
+                    "info_text": getattr(dns.edns.EDECode(info), "name", "UNKNOWN"),
                     "extra_text": value[2:].decode("utf-8", errors="replace"),
                 })
 
