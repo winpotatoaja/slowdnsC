@@ -49,13 +49,7 @@ jobs:
           DNS_RESOLVERS: ${{ inputs.resolvers || '1.1.1.1,8.8.8.8' }}
         run: |
           echo "::add-mask::$SERVER_PUBKEY"
-          python3 .github/scripts/engineb_xq_initial_matrix.py \\
-            --domain "$DNS_DOMAIN" \\
-            --resolvers "$DNS_RESOLVERS" \\
-            --timeout 3.0 \\
-            --delay 0.2 \\
-            --capture-dir engineb-xq-matrix-captures \\
-            --report engineb-xq-initial-matrix.json
+          python3 .github/scripts/engineb_xq_initial_matrix.py --domain "$DNS_DOMAIN" --resolvers "$DNS_RESOLVERS" --timeout 3.0 --delay 0.2 --capture-dir engineb-xq-matrix-captures --report engineb-xq-initial-matrix.json
       - name: Install C runtime dependencies
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y build-essential libssl-dev
       - name: Build C Engine B XQ runtime (isolated target)
