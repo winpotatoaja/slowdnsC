@@ -82,6 +82,28 @@ static void test_sack_pages_large_gap(void) {
     sd_xq_receiver_destroy(&rx);
 }
 
+static void test_sack_cursor_at_highest_plus_one_resets(void) {
+    sd_xq_receiver rx;
+    uint16_t base = 0u;
+    uint8_t bitmap[1];
+    size_t bitmap_len = 0u;
+
+    assert(sd_xq_receiver_init(&rx, 10u, 4096u) == 0);
+    assert(sd_xq_receiver_on_chunk(&rx, 18u, (const uint8_t *)"x", 1u) ==
+           SD_XQ_RX_BUFFERED_OUT_OF_ORDER);
+
+    assert(sd_xq_receiver_append_sack(&rx, 1u, &base, bitmap,
+                                      sizeof(bitmap), &bitmap_len) == 1);
+    assert(base == 11u && bitmap_len == 1u && bitmap[0] == 0x80u);
+    assert(rx.sack_cursor == 19u);
+
+    /* Native logic resets when cursor is exactly highest_seen + 1. */
+    assert(sd_xq_receiver_append_sack(&rx, 1u, &base, bitmap,
+                                      sizeof(bitmap), &bitmap_len) == 1);
+    assert(base == 11u && bitmap_len == 1u && bitmap[0] == 0x80u);
+    sd_xq_receiver_destroy(&rx);
+}
+
 static void test_sequence_wrap(void) {
     sd_xq_receiver rx;
     uint16_t base;
@@ -125,6 +147,7 @@ int main(void) {
     test_old_and_duplicate_chunks();
     test_sack_lsb_first_and_base();
     test_sack_pages_large_gap();
+    test_sack_cursor_at_highest_plus_one_resets();
     test_sequence_wrap();
     test_growth_and_buffer_limit();
     puts("Engine B XQ receiver reliability tests: PASS");
