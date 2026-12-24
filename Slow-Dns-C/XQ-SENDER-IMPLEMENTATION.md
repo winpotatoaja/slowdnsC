@@ -18,3 +18,14 @@ Files:
 The host-only state model provides sequential send-slot registration, cumulative retirement, selective-ACK bookkeeping, loss-candidate lookup, wrap-safe sequence arithmetic, and bounded ring-window validation.
 
 The implementation intentionally stops before scheduling retransmissions. In particular, it does not claim the native RTO, retry budget, pacing, or multi-path policy has been replicated. It is not linked into `build/slowdns` or the OpenWrt package.
+
+
+## CI validation
+
+The module is wired into the host-only `make test` suite and passed GitHub Actions Run #4:
+
+- full C regression suite: success;
+- full AddressSanitizer + UndefinedBehaviorSanitizer suite: success;
+- `Engine B XQ sender ACK/SACK tests: PASS`.
+
+This validates the C implementation against its unit tests and sanitizer instrumentation. It does not validate an exchange with the live Engine B server and does not validate retransmission timing.
