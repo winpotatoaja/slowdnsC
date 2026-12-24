@@ -140,11 +140,10 @@ int sd_xq_sender_mark_retransmitted_at(sd_xq_sender *sender,
     return 0;
 }
 
-int sd_xq_sender_next_retransmission(const sd_xq_sender *sender_const,
+int sd_xq_sender_next_retransmission(sd_xq_sender *sender,
                                      uint64_t now_ns,
                                      size_t max_payload_bytes,
                                      uint16_t *sequence) {
-    sd_xq_sender *sender = (sd_xq_sender *)sender_const;
     uint64_t rto;
     int32_t outstanding;
     size_t read_index;
