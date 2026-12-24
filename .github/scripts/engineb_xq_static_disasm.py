@@ -15,6 +15,7 @@ EXPECTED_SHA256 = "518d5ff51d47542d7cb7f44f6ba9426aafcddcfb858ebb7954eec5c227214
 WINDOWS = {
     "xq-path-and-tunnel": (0x715800, 0x719C00),
     "xq-endpoint-and-mask": (0x6EA900, 0x6EC000),
+    "xq-sender-reliability": (0x6ECFE0, 0x6EDFC0),
     "noise-mode-and-boundaries": (0x6E8700, 0x6EA700),
 }
 
