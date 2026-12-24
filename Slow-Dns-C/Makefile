@@ -76,7 +76,11 @@ build/test_xq_receiver: src/xq_receiver.c tests/test_xq_receiver.c include/xq_re
 build/test_xq_sender: src/xq_sender.c tests/test_xq_sender.c include/xq_sender.h | build
 	$(CC) -Iinclude $(CFLAGS) -Werror src/xq_sender.c tests/test_xq_sender.c -o $@
 
-# Experimental Engine B XQ endpoint integration; host-only and not linked into slowdns/OpenWrt.\nbuild/test_xq_endpoint: src/xq_packet.c src/xq_receiver.c src/xq_sender.c tests/test_xq_endpoint.c include/xq_packet.h include/xq_receiver.h include/xq_sender.h | build\n\t$(CC) -Iinclude $(CFLAGS) -Werror src/xq_packet.c src/xq_receiver.c src/xq_sender.c tests/test_xq_endpoint.c -o $@\n\nbuild/test_kcp_interop: vendor/kcp/ikcp.c vendor/kcp/ikcp.h tests/test_kcp_interop.c | build
+# Experimental Engine B XQ endpoint integration; host-only and not linked into slowdns/OpenWrt.
+build/test_xq_endpoint: src/xq_packet.c src/xq_receiver.c src/xq_sender.c tests/test_xq_endpoint.c include/xq_packet.h include/xq_receiver.h include/xq_sender.h | build
+	$(CC) -Iinclude $(CFLAGS) -Werror src/xq_packet.c src/xq_receiver.c src/xq_sender.c tests/test_xq_endpoint.c -o $@
+
+build/test_kcp_interop: vendor/kcp/ikcp.c vendor/kcp/ikcp.h tests/test_kcp_interop.c | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) vendor/kcp/ikcp.c tests/test_kcp_interop.c -o $@
 
 build/test_httpcustom_udp: src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c tests/test_httpcustom_udp.c include/httpcustom.h include/carrier_registry.h include/httpcustom_udp.h | build
