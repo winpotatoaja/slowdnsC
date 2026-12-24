@@ -80,7 +80,7 @@ The host-only C runtime now accepts `AUTO` in `sd_xq_tunnel_open()`. It builds t
 
 The selector sends the discovery query over the currently initialized resolver paths and ignores responses with a different transaction ID or a DNS decode failure. A separate exact-question decoder mode validates the complete randomized QNAME; it does not change the suffix-matching mode used by ordinary XQ carrier responses. A successfully decoded AUTO probe is treated as QTYPE discovery only: its RDATA is not parsed as an XQ packet. The selected QTYPE is then used by the existing normal XQ query path.
 
-This is a source-level implementation of the recovered client behavior. It has **not** been rebuilt, run through regression/sanitizer CI, or confirmed against a live Engine B server in this phase. It must not be treated as proof of interoperability. The C implementation sends the initial discovery probe across its available UDP paths; the broader native per-path error/cooldown behavior remains a separate parity item.
+This is a source-level implementation of the recovered client behavior. It has **not** been rebuilt, run through regression/sanitizer CI, or confirmed against a live Engine B server in this phase. It must not be treated as proof of interoperability. The C implementation applies the recovered 1-based resolver-path planner: the first write fans out while no path is known healthy, then subsequent writes use recently responsive paths with ordered fallback. Any received datagram updates path health even when DNS decoding rejects it. Full native per-path error classification/cooldown behavior remains a separate parity item.
 
 Do not replace this chooser with a fixed TXT choice, a full QTYPE sweep, or a generic fallback policy.
 
