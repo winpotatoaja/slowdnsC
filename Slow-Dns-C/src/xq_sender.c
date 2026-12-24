@@ -325,8 +325,6 @@ static int retire_cumulative_slot(sd_xq_sender *sender, uint16_t sequence) {
     if (!slot->occupied || slot->sequence != sequence)
         return -1;
 
-    update_delivery_anchor(sender, slot);
-
     if ((slot->flags & SD_XQ_TX_FLAG_SACKED) == 0u) {
         if (sender->in_flight_count == 0u ||
             sender->in_flight_bytes < slot->payload_length)
@@ -338,6 +336,7 @@ static int retire_cumulative_slot(sd_xq_sender *sender, uint16_t sequence) {
         sender->outstanding_bytes < slot->payload_length)
         return -1;
 
+    update_delivery_anchor(sender, slot);
     sender->outstanding_count--;
     sender->outstanding_bytes -= slot->payload_length;
     sender->cumulatively_acked++;
