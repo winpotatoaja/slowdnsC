@@ -186,6 +186,109 @@ static void test_rtt_arithmetic_saturates(void) {
     sd_xq_sender_destroy(&tx);
 }
 
+
+static void test_timestamped_retransmission_deadline_and_payload_limit(void) {
+    sd_xq_sender tx;
+    uint16_t sequence = 0u;
+
+    assert(sd_xq_sender_init(&tx, 100u, 16u) == 0);
+    assert(sd_xq_sender_rtt_sample(&tx, 100000000u) == 0); /* RTO = 200 ms */
+    assert(sd_xq_sender_mark_sent_at(&tx, 100u, 20u, 1000000000u) == 0);
+    assert(sd_xq_sender_mark_sent_at(&tx, 101u, 30u, 1050000000u) == 0);
+
+    assert(sd_xq_sender_next_retransmission(
+               &tx, 1199999999u, 100u, &sequence) == 0);
+    assert(sd_xq_sender_next_retransmission(
+               &tx, 1200000000u, 100u, &sequence) == 1);
+    assert(sequence == 100u);
+
+    assert(sd_xq_sender_mark_retransmitted_at(&tx, 100u, 1200000000u) == 0);
+    assert(tx.retransmissions == 1u);
+    assert(tx.slots[100u & tx.window_mask].transmission_count == 2u);
+
+    /* The second slot is old enough at 1.25 s, but the caller cap applies. */
+    assert(sd_xq_sender_next_retransmission(
+               &tx, 1250000000u, 29u, &sequence) == 0);
+    assert(sd_xq_sender_next_retransmission(
+               &tx, 1250000000u, 30u, &sequence) == 1);
+    assert(sequence == 101u);
+
+    /* Retransmitting an already SACKed slot is invalid. */
+    assert(sd_xq_sender_on_ack(&tx, 100u, 101u,
+                               (const uint8_t[]){0x02}, 1u) == 0);
+    assert(sd_xq_sender_mark_retransmitted_at(&tx, 101u, 1300000000u) != 0);
+    sd_xq_sender_destroy(&tx);
+}
+
+static void test_rtt_sample_is_gated_by_transmission_count(void) {
+    sd_xq_sender tx;
+    uint64_t original_srtt;
+
+    assert(sd_xq_sender_init(&tx, 300u, 16u) == 0);
+    assert(sd_xq_sender_mark_sent_at(&tx, 300u, 8u, 1000000000u) == 0);
+    assert(sd_xq_sender_rtt_sample_for_ack(&tx, 300u, 1100000000u) == 1);
+    assert(tx.srtt_ns == 100000000u);
+    original_srtt = tx.srtt_ns;
+
+    assert(sd_xq_sender_mark_sent_at(&tx, 301u, 8u, 1200000000u) == 0);
+    assert(sd_xq_sender_mark_retransmitted_at(
+               &tx, 301u, 1250000000u) == 0);
+    assert(sd_xq_sender_rtt_sample_for_ack(&tx, 301u, 1300000000u) == 0);
+    assert(tx.srtt_ns == original_srtt);
+    sd_xq_sender_destroy(&tx);
+}
+
+static void test_tail_probe_idle_gate_and_latest_slot(void) {
+    sd_xq_sender tx;
+    uint16_t sequence = 0u;
+
+    assert(sd_xq_sender_init(&tx, 500u, 16u) == 0);
+    assert(sd_xq_sender_tail_probe_candidate(
+               &tx, 2000000000u, 1, &sequence) == 0);
+    assert(sd_xq_sender_rtt_sample(&tx, 100000000u) == 0); /* RTO = 200 ms */
+    assert(sd_xq_sender_mark_sent_at(&tx, 500u, 10u, 1000000000u) == 0);
+    assert(sd_xq_sender_mark_sent_at(&tx, 501u, 10u, 1050000000u) == 0);
+
+    assert(sd_xq_sender_tail_probe_candidate(
+               &tx, 1249999999u, 1, &sequence) == 0);
+    assert(sd_xq_sender_tail_probe_candidate(
+               &tx, 1250000000u, 1, &sequence) == 1);
+    assert(sequence == 501u);
+
+    assert(sd_xq_sender_note_tail_probe_sent(
+               &tx, 501u, 1250000000u) == 0);
+    assert(tx.retransmissions == 1u);
+    assert(sd_xq_sender_tail_probe_candidate(
+               &tx, 1450000000u, 1, &sequence) == 0);
+
+    /* A new tail sequence begins a new probe epoch. */
+    assert(sd_xq_sender_mark_sent_at(&tx, 502u, 10u, 1400000000u) == 0);
+    assert(sd_xq_sender_tail_probe_candidate(
+               &tx, 1600000000u, 1, &sequence) == 1);
+    assert(sequence == 502u);
+
+    /* Feature disabled or tail SACKed: no candidate. */
+    assert(sd_xq_sender_tail_probe_candidate(
+               &tx, 2000000000u, 0, &sequence) == 0);
+    assert(sd_xq_sender_on_ack(&tx, 500u, 501u,
+                               (const uint8_t[]){0x06}, 1u) == 0);
+    assert(sd_xq_sender_tail_probe_candidate(
+               &tx, 2000000000u, 1, &sequence) == 0);
+    sd_xq_sender_destroy(&tx);
+}
+
+static void test_send_limit_respects_queue_caller_and_window(void) {
+    sd_xq_sender tx;
+
+    assert(sd_xq_sender_init(&tx, 900u, 16u) == 0);
+    assert(sd_xq_sender_mark_sent_at(&tx, 900u, 20u, 1000000000u) == 0);
+    assert(sd_xq_sender_send_limit(&tx, 200u, 90u, 100u) == 80u);
+    assert(sd_xq_sender_send_limit(&tx, 30u, 90u, 100u) == 30u);
+    assert(sd_xq_sender_send_limit(&tx, 200u, 90u, 20u) == 0u);
+    assert(sd_xq_sender_send_limit(&tx, 0u, 90u, 100u) == 0u);
+    sd_xq_sender_destroy(&tx);
+}
+
 int main(void) {
     test_cumulative_ack_retires_to_exclusive_boundary();
     test_stale_and_out_of_window_ack();
@@ -196,6 +299,10 @@ int main(void) {
     test_rtt_estimator_and_native_rto();
     test_rtt_minimum_and_tick_clamps();
     test_rtt_arithmetic_saturates();
-    puts("Engine B XQ sender ACK/SACK tests: PASS");
+    test_timestamped_retransmission_deadline_and_payload_limit();
+    test_rtt_sample_is_gated_by_transmission_count();
+    test_tail_probe_idle_gate_and_latest_slot();
+    test_send_limit_respects_queue_caller_and_window();
+    puts("Engine B XQ sender reliability tests: PASS");
     return 0;
 }
