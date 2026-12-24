@@ -1,14 +1,12 @@
 #include "xq_upload_window.h"
 
-int sd_xq_upload_window_init(sd_xq_upload_window *state,
-                             size_t initial_window) {
-    if (state == NULL || initial_window > SD_XQ_UPLOAD_WINDOW_MAX)
+int sd_xq_upload_window_init(sd_xq_upload_window *state) {
+    if (state == NULL)
         return -1;
 
     state->batch_started_at_ns = 0u;
-    state->target_interval_ns = 0u;
     state->replies_in_batch = 0u;
-    state->window = initial_window;
+    state->window = 0u;
     state->batch_active = 0;
     return 0;
 }
@@ -22,14 +20,12 @@ int sd_xq_upload_window_reply(sd_xq_upload_window *state,
                               uint64_t target_interval_ns) {
     uint64_t elapsed;
     uint64_t fast_threshold;
-    uint64_t target_interval;
 
     if (state == NULL || now_ns == 0u || target_interval_ns == 0u)
         return -1;
 
     if (!state->batch_active) {
         state->batch_started_at_ns = now_ns;
-        state->target_interval_ns = target_interval_ns;
         state->replies_in_batch = 1u;
         state->batch_active = 1;
         return 0;
@@ -43,12 +39,10 @@ int sd_xq_upload_window_reply(sd_xq_upload_window *state,
         return 0;
 
     elapsed = now_ns - state->batch_started_at_ns;
-    target_interval = state->target_interval_ns;
-    fast_threshold = three_quarters(target_interval);
+    fast_threshold = three_quarters(target_interval_ns);
 
     state->replies_in_batch = 0u;
     state->batch_started_at_ns = 0u;
-    state->target_interval_ns = 0u;
     state->batch_active = 0;
 
     if (elapsed <= fast_threshold) {
@@ -62,7 +56,7 @@ int sd_xq_upload_window_reply(sd_xq_upload_window *state,
         return 0;
     }
 
-    if (elapsed > target_interval && state->window != 0u) {
+    if (elapsed > target_interval_ns && state->window != 0u) {
         state->window = state->window > SD_XQ_UPLOAD_WINDOW_STEP
                             ? state->window - SD_XQ_UPLOAD_WINDOW_STEP
                             : 0u;
