@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Wpedantic
 CPPFLAGS += -Ivendor/kcp
 .PHONY: test clean engineb-xq-runtime
-all: build/test_blake2s build/slowdns build/test_httpcustom build/test_autosc_carriers build/test_autosc_dns build/test_autosc_udp_interop build/test_autosc_go_udp_client build/autosc_reference_server build/test_autosc_calibration build/test_xq_packet build/test_xq_receiver build/test_xq_sender build/test_xq_endpoint build/test_xq_paths build/test_xq_upload_window build/test_xq_record_type build/test_xq_carrier build/test_xq_qname build/test_xq_dns_query build/test_xq_dns_response build/test_httpcustom_udp build/test_kcp build/test_kcp_interop build/test_kcp_tunnel build/test_noise_kcp build/test_noise build/test_smux build/test_smux_session
+all: build/test_blake2s build/slowdns build/test_httpcustom build/test_autosc_carriers build/test_autosc_dns build/test_autosc_udp_interop build/test_autosc_go_udp_client build/autosc_reference_server build/test_autosc_calibration build/test_xq_packet build/test_xq_receiver build/test_xq_sender build/test_xq_endpoint build/test_xq_paths build/test_xq_upload_window build/test_xq_record_type build/test_xq_carrier build/test_xq_qname build/test_xq_dns_query build/test_xq_dns_response build/test_httpcustom_udp build/test_kcp build/test_kcp_interop build/test_kcp_tunnel build/test_noise_kcp build/test_noise build/test_smux build/test_smux_session build/test_smux_keepalive
 
 test: all
 	./build/test_blake2s
@@ -32,6 +32,7 @@ test: all
 	./tests/run_noise_interop.sh
 	./tests/run_smux_interop.sh
 	sh ./tests/run_smux_session_interop.sh
+	./build/test_smux_keepalive
 	sh ./tests/run_slowdns_cli_interop.sh
 	sh ./tests/run_supervisor_retry_test.sh
 	sh ./tests/test_openwrt_integration.sh
@@ -141,6 +142,9 @@ build/test_smux: src/smux_v2.c tests/test_smux_v2.c include/smux_v2.h | build
 
 build/test_smux_session: src/blake2s.c src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c src/kcp_tunnel.c src/noise.c src/noise_kcp.c src/smux_session.c src/smux_v2.c vendor/kcp/ikcp.c tests/test_smux_session.c include/blake2s.h include/httpcustom.h include/carrier_registry.h include/httpcustom_udp.h include/kcp_tunnel.h include/noise.h include/noise_kcp.h include/smux_session.h include/smux_v2.h vendor/kcp/ikcp.h | build
 	$(CC) -Iinclude -Ivendor/kcp $(CFLAGS) -Wno-unused-parameter -Werror src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c src/kcp_tunnel.c src/blake2s.c src/noise.c src/noise_kcp.c src/smux_session.c src/smux_v2.c vendor/kcp/ikcp.c tests/test_smux_session.c -lcrypto -lpthread -o $@
+
+build/test_smux_keepalive: src/blake2s.c src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c src/kcp_tunnel.c src/noise.c src/noise_kcp.c src/smux_session.c src/smux_v2.c vendor/kcp/ikcp.c tests/test_smux_keepalive.c include/blake2s.h include/httpcustom.h include/carrier_registry.h include/httpcustom_udp.h include/kcp_tunnel.h include/noise.h include/noise_kcp.h include/smux_session.h include/smux_v2.h vendor/kcp/ikcp.h | build
+	$(CC) -Iinclude -Ivendor/kcp $(CFLAGS) -DSMUX_KEEPALIVE_INTERVAL_MS=40 -DSMUX_KEEPALIVE_TIMEOUT_MS=240 -Wno-unused-parameter -Werror src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c src/kcp_tunnel.c src/blake2s.c src/noise.c src/noise_kcp.c src/smux_session.c src/smux_v2.c vendor/kcp/ikcp.c tests/test_smux_keepalive.c -lcrypto -lpthread -o $@
 
 build/test_kcp: vendor/kcp/ikcp.c vendor/kcp/ikcp.h tests/test_kcp.c | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) vendor/kcp/ikcp.c tests/test_kcp.c -o $@
