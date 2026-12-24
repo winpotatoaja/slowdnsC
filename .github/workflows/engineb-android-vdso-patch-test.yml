@@ -1,6 +1,10 @@
 name: Engine B VDSO parser workaround experiment
 
 on:
+  push:
+    branches: [research/slowdns-carrier-analysis]
+    paths:
+      - ".github/workflows/engineb-android-vdso-patch-test.yml"
   workflow_dispatch:
 
 permissions:
@@ -10,7 +14,7 @@ jobs:
   vdso-workaround:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'RUN-ENGINEB-VDSO-PATCH:')
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 40
     steps:
       - name: Download and verify original APK
         env:
@@ -77,12 +81,16 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_5
+          avd-name: engineb-vdso-api35-x86_64
+          force-avd-creation: true
+          emulator-boot-timeout: 900
           cores: 2
-          ram-size: 4096M
+          ram-size: 3072M
           disk-size: 8G
           sdcard-path-or-size: 2048M
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none -camera-front none
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -no-snapshot-save -camera-back none -camera-front none -memory 3072
           disable-animations: true
+          disable-linux-hw-accel: auto
           script: |
             set -Eeuo pipefail
             OUT="$GITHUB_WORKSPACE/engineb-vdso-test"
