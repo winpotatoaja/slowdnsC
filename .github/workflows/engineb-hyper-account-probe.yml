@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/engineb-hyper-account-probe.yml"
+      - ".github/scripts/engineb_hyper_account_probe.py"
 
 permissions:
   contents: read
