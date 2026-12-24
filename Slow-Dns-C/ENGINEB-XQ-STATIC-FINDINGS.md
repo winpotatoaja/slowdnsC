@@ -23,6 +23,20 @@ Known flags: DATA `0x01`, SACK `0x02`, REJECT `0x04`, STATE `0x08`, COUNTER `0x1
 
 The packet codec committed in this branch matches this layout. Its tests establish encoder/parser consistency, not server interoperability.
 
+## Confirmed outbound DNS query envelope
+
+The native newXqTunnel and xqTunnel.sendLocked disassembly establishes the following client-side query structure:
+
+- DNS header: incremented transaction ID in network byte order, flags 0x0100 (RD=1), QDCOUNT=1, ANCOUNT=0, NSCOUNT=0, and ARCOUNT=1.
+- QNAME: Base32 carrier labels (each at most 63 octets), followed by an Engine B one-character label 0, then the configured domain suffix and its root terminator.
+- Question trailer: selected QTYPE in big-endian order and QCLASS=IN (0x0001).
+- Additional OPT RR: exactly 11 octets — root owner name, TYPE=41, CLASS=4096 (advertised UDP payload size), TTL=0, and RDLEN=0. No EDNS option bytes are appended in this constructor path.
+- The 255-octet expanded-name limit applies to the QNAME itself, not to the whole DNS message.
+
+The host-only xq_dns_query test target assembles this layout for each QTYPE in the recovered fourteen-value allow-list and checks an exact byte vector for TXT/QTYPE 16. This validates the modeled client-side query bytes; it does not prove that the Engine B server accepts the packet or establish its server-side response behavior.
+
+Relevant native code: newXqTunnel (0x7162b0–0x716870) prepares the 0 label, domain suffix, QTYPE/QCLASS and OPT bytes; xqTunnel.sendLocked (0x7170e0–0x7176d0) builds the header, appends the Base32 labels and precomputed suffix, and tracks the DNS transaction ID.
+
 ## Endpoint and receiver behavior visible in the binary
 
 - `xq.(*Endpoint).Build` builds a packet with a mandatory cumulative ACK, optional counter, optional DATA, and optional SACK section. It reads outbound bytes from a queue and advances the endpoint's DATA sequence when it emits DATA.
