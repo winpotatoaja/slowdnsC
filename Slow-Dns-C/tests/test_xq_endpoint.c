@@ -181,6 +181,7 @@ static void test_sequence_wrap_through_endpoint_path(void) {
     sd_xq_sender sender;
     sd_xq_receiver receiver;
     uint8_t wire[WIRE_CAPACITY];
+    uint8_t stream[2];
     sd_xq_packet packet;
     size_t wire_len;
 
@@ -211,6 +212,9 @@ static void test_sequence_wrap_through_endpoint_path(void) {
                                    packet.data, packet.data_len) ==
            SD_XQ_RX_ACCEPTED_IN_ORDER);
     assert(receiver.next_expected == 1u);
+    assert(sd_xq_receiver_read(&receiver, stream, sizeof(stream)) ==
+           sizeof(stream));
+    assert(stream[0] == a[0] && stream[1] == b[0]);
 
     assert(sd_xq_sender_on_ack(&sender, 1u, 0u, NULL, 0u) == 0);
     assert(sender.outstanding_count == 0u);
