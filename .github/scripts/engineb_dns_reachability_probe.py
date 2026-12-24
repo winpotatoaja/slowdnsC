@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import dns.edns
+import dns.exception
 import dns.flags
 import dns.message
 import dns.query
