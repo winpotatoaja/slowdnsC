@@ -325,7 +325,7 @@ static void test_compressed_name_rdata_and_section_skips(void) {
         1u, '0', 5u, 'd','n','s','t','t',
         7u, 'i','n','v','a','l','i','d', 0u
     };
-    static const uint8_t matching_owner[] = {0xc0u, 0x14u};
+    static const uint8_t matching_owner[] = {0xc0u, 0x0cu};
     static const uint8_t unrelated_owner[] = {
         1u, 'x', 1u, '0', 5u, 'd','n','s','t','t',
         7u, 'i','n','v','a','l','i','d', 0u
