@@ -33,6 +33,34 @@ The packet codec committed in this branch matches this layout. Its tests establi
 - `xq.AppendMasked` implements a SplitMix64-style word-mixing sequence and XORs the generated mask over full 8-byte words and the final partial word.
 - `main.(*xqTunnel).Write` enqueues stream bytes and triggers the pump. `sendLocked` creates XQ packets and the DNS QNAME carrier; `recvLoop` and `handleAnswer` process replies; `tick` performs periodic transport work. The client uses concurrent receive/timer loops rather than a simple stop-and-wait request/response loop.
 
+
+## Endpoint COUNTER, STATE, and REJECT control flags
+
+The ARM64 `Endpoint.Build` and `Endpoint.HandlePacket` paths distinguish the packet counter from the tunnel's DNS transaction ID:
+
+- When endpoint option bit 0 is enabled (endpoint byte offset `0x10`), `Build` sets COUNTER (`0x10`), increments a 16-bit endpoint counter at offset `0x12`, and serializes that value into the packet. DATA and SACK are independently added when their respective queues have content. The Build path does not set STATE (`0x08`).
+- `HandlePacket` receives and spills the parsed counter field, but the handler does not load or compare it. It therefore does not perform counter-based replay suppression, ordering, or ACK correlation in this client endpoint path. This does not establish what the Engine B server does with the field.
+- The tunnel uses a separate DNS transaction ID: `sendLocked` increments the 16-bit DNS ID at tunnel offset `0xf8` and stores a send timestamp in a pending map at offset `0xf0`, keyed by that DNS ID. `handleAnswer` extracts the response DNS ID and looks up the pending entry. This is the observed client-side request/response timing correlation; it is distinct from the XQ packet COUNTER field.
+- REJECT (`0x04`) is checked before normal packet processing. It increments the endpoint reject counter at offset `0x58` and returns an error immediately. It skips the normal handled-packet counter at offset `0x30`, `Sender.OnAck`, `Receiver.OnChunk`, and peer-state update.
+- For a non-REJECT packet, `HandlePacket` first applies cumulative ACK/SACK to the sender, then applies DATA to the receiver when present. If endpoint option bit 0 is enabled, it overwrites the peer-state boolean at offset `0x14` with whether STATE (`0x08`) is set on this packet. Thus a normal packet without STATE clears the stored boolean; REJECT exits before this assignment.
+- No read of the stored peer-state byte was found in the inspected endpoint Build/HandlePacket path. Its downstream effect in the full application is not yet established; do not assume it drives tunnel liveness or causes an outgoing STATE bit.
+
+Relevant control-flow addresses: `Endpoint.Build` `0x6eaea0` (counter increment/write around `0x6eb0ac–0x6eb0c0`); `Endpoint.Handle` `0x6eb180`; `Endpoint.HandlePacket` `0x6eb350–0x6eb438` (REJECT gate `0x6eb390`, ACK call `0x6eb3b8`, DATA call `0x6eb3e4`, STATE store `0x6eb400`).
+
+## Resolver socket pool and upload-window findings
+
+The XQ tunnel does not open one UDP socket per DNS request. Its resolver layer builds persistent UDP paths and wraps them in a `multiUDPConn`:
+
+- `xqPaths` resolves the configured resolver addresses and constructs the UDP path set; the existing static findings identify `SC_XQ_SOCKET` with a default of 8 and an accepted range of 1–16. `newMultiUDPConn` wraps the resulting paths and starts a shared receive loop. Each path retains its own `UDPConn`.
+- `multiUDPConn.ReadFrom` consumes replies from the path pool. `WriteTo` examines per-path state and dispatches through either `writeOne` or `writeAll`; `writeOne` iterates the path array in a rotating/modulo order and tries paths until a write succeeds. The complete eligibility/cooldown predicate and precise conditions selecting one-path versus fanout mode still need a line-by-line reconstruction.
+- `xqUploadWindow.reply` batches 256 replies before evaluating elapsed time and adjusting the upload window in 256-unit steps. The observed window is clamped between 0 and `0x600` (1536). The exact comparison thresholds and interaction with per-path RTT remain to be fully mapped.
+- Additional XQ environment names present in the binary include `SC_XQ_WINDOW`, `SC_XQ_MAXOUT`, `SC_XQ_DEBUG`, and `SC_XQ_ADDR_NAME_MAX`, alongside `SC_XQ_SOCKET`. Their defaults and all effects are not yet established.
+- The startup log format reports record type, bytes per query, resolver count, and UDP socket count, confirming that resolver count and socket-path count are distinct values.
+
+Relevant function entry points: `main.newMultiUDPConn` `0x713ad0`; `multiUDPConn.readLoop` `0x714140`; `ReadFrom` `0x714440`; `WriteTo` `0x714540`; `writeAll` `0x714850`; `writeOne` `0x714980`; `xqEnvInt` `0x7158a0`; `xqUpCapacity` `0x715930`; `xqPaths` `0x715a30`; `xqUploadWindow.reply` `0x716190`; `newXqTunnel` `0x7162b0`.
+
+---
+
 ## Sender ACK/SACK behavior visible in the binary
 
 - `xq.(*Sender).OnAck` validates the cumulative ACK against the outstanding `[base, end]` sequence span using signed 16-bit serial arithmetic. An ACK beyond `end` increments an out-of-window counter and is ignored. A forward cumulative ACK retires all send slots below the ACK and advances `base`; a stale ACK does not move `base`.
@@ -73,11 +101,11 @@ The packet codec committed in this branch matches this layout. Its tests establi
 
 The static inspection completed here does **not** yet establish:
 
-1. Counter duplicate/replay acceptance, counter wraparound, and how counters interact with concurrent DNS paths.
+1. Server-side meaning of the XQ packet counter. The inspected client increments and emits it but does not consume it in `HandlePacket`; DNS request correlation instead uses the separate DNS ID.
 2. Exact native minimum, maximum, and default values for normal retransmission timeout; whether higher layers impose a retry ceiling; exact full semantics of the delivery watermark's relation to concurrent ACK paths; and complete congestion/window adaptation. The two timeout formulas, watermark ordering, and tail-probe lifecycle are now partially recovered.
 3. Full sender slot lifecycle, including every transition between queued, sent, selectively acknowledged, marked-missing, and retransmitted states; the host C model currently covers a conservative subset.
-4. DNS path scheduling, upload-window reply handling, and failover policy.
-5. All state transitions for STATE and REJECT packets.
+4. The exact per-path eligibility/cooldown predicate, when `multiUDPConn.WriteTo` chooses one-path versus fanout writes, upload-window comparison thresholds, and failover policy.
+5. The downstream effect of the stored peer-state boolean, and how an Endpoint REJECT error is handled by the enclosing tunnel/session.
 
 These still need recovery before claiming a compatible XQ reliability state machine. Do not treat the host-test scheduler model as Engine B-compatible until the remaining rules are confirmed.
 
