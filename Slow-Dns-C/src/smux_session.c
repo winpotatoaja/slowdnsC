@@ -43,7 +43,8 @@ struct sd_smux_stream {
 };
 
 struct sd_smux_session {
-    sd_noise_kcp *transport;
+    void *transport_ctx;
+    sd_smux_transport_ops transport_ops;
     pthread_mutex_t lock;
     pthread_mutex_t tx_lock;
     pthread_cond_t tx_changed;
@@ -104,7 +105,7 @@ static int noise_read_exact(sd_smux_session *s, uint8_t *buf, size_t len) {
     size_t off = 0;
     while (off < len) {
         size_t n = 0;
-        if (sd_noise_kcp_read(s->transport, buf + off, len - off, &n) || n == 0)
+        if (s->transport_ops.read(s->transport_ctx, buf + off, len - off, &n) || n == 0)
             return -1;
         off += n;
     }
@@ -176,7 +177,7 @@ static int send_frame(sd_smux_session *s, uint8_t command, uint32_t sid,
     s->tx_active = 1;
     pthread_mutex_unlock(&s->tx_lock);
 
-    rc = sd_noise_kcp_write(s->transport, wire, SD_SMUX_HEADER_SIZE + len);
+    rc = s->transport_ops.write(s->transport_ctx, wire, SD_SMUX_HEADER_SIZE + len);
 
     pthread_mutex_lock(&s->tx_lock);
     if (is_data) {
@@ -459,21 +460,47 @@ static void *keepalive_worker(void *arg) {
     return NULL;
 }
 
-sd_smux_session *sd_smux_session_open_cancellable_qtype(
-    const char *resolver, const char *domain, const uint8_t pubkey[32],
-    uint32_t conv, uint16_t qtype, int kcp_window,
-    uint64_t handshake_timeout_ms,
-    const volatile sig_atomic_t *stop_flag) {
-    sd_smux_session *s = calloc(1, sizeof(*s));
+static int noise_kcp_transport_read(void *ctx, void *buffer,
+                                     size_t capacity, size_t *read_len) {
+    return sd_noise_kcp_read((sd_noise_kcp *)ctx, buffer, capacity, read_len);
+}
+static int noise_kcp_transport_write(void *ctx, const void *buffer,
+                                     size_t length) {
+    return sd_noise_kcp_write((sd_noise_kcp *)ctx, buffer, length);
+}
+static void noise_kcp_transport_shutdown(void *ctx) {
+    sd_noise_kcp_shutdown((sd_noise_kcp *)ctx);
+}
+static void noise_kcp_transport_close(void *ctx) {
+    sd_noise_kcp_close((sd_noise_kcp *)ctx);
+}
+
+sd_smux_session *sd_smux_session_open_transport(
+    void *transport_ctx, const sd_smux_transport_ops *transport_ops,
+    uint32_t transport_id) {
+    sd_smux_session *s;
     int rc;
-    if (!s) return NULL;
+
+    if (transport_ctx == NULL || transport_ops == NULL ||
+        transport_ops->read == NULL || transport_ops->write == NULL) {
+        if (transport_ctx != NULL && transport_ops != NULL &&
+            transport_ops->close != NULL)
+            transport_ops->close(transport_ctx);
+        return NULL;
+    }
+
+    s = (sd_smux_session *)calloc(1, sizeof(*s));
+    if (!s) {
+        if (transport_ops->close != NULL)
+            transport_ops->close(transport_ctx);
+        return NULL;
+    }
     atomic_init(&s->stop, 0);
     s->next_client_stream_id = 1;
-    s->transport = sd_noise_kcp_open_cancellable_qtype(
-        resolver, domain, pubkey, conv, qtype, kcp_window,
-        handshake_timeout_ms, stop_flag);
-    if (!s->transport) goto fail;
-    s->conv = sd_noise_kcp_conv(s->transport);
+    s->transport_ctx = transport_ctx;
+    s->transport_ops = *transport_ops;
+    s->conv = transport_id;
+
     if (pthread_mutex_init(&s->lock, NULL)) goto fail;
     s->lock_ready = 1;
     if (pthread_mutex_init(&s->tx_lock, NULL)) goto fail;
@@ -489,6 +516,7 @@ sd_smux_session *sd_smux_session_open_cancellable_qtype(
     if (rc) goto fail;
     s->keepalive_started = 1;
     return s;
+
 fail:
     atomic_store(&s->stop, 1);
     if (s->lock_ready) {
@@ -496,16 +524,37 @@ fail:
         if (s->cond_ready) pthread_cond_broadcast(&s->changed);
         pthread_mutex_unlock(&s->lock);
     }
-    if (s->transport) sd_noise_kcp_shutdown(s->transport);
+    if (s->transport_ctx != NULL && s->transport_ops.shutdown != NULL)
+        s->transport_ops.shutdown(s->transport_ctx);
     if (s->rx_started) pthread_join(s->rx_thread, NULL);
     if (s->keepalive_started) pthread_join(s->keepalive_thread, NULL);
-    if (s->transport) sd_noise_kcp_close(s->transport);
+    if (s->transport_ctx != NULL && s->transport_ops.close != NULL)
+        s->transport_ops.close(s->transport_ctx);
     if (s->cond_ready) pthread_cond_destroy(&s->changed);
     if (s->tx_cond_ready) pthread_cond_destroy(&s->tx_changed);
     if (s->tx_ready) pthread_mutex_destroy(&s->tx_lock);
     if (s->lock_ready) pthread_mutex_destroy(&s->lock);
     free(s);
     return NULL;
+}
+
+sd_smux_session *sd_smux_session_open_cancellable_qtype(
+    const char *resolver, const char *domain, const uint8_t pubkey[32],
+    uint32_t conv, uint16_t qtype, int kcp_window,
+    uint64_t handshake_timeout_ms,
+    const volatile sig_atomic_t *stop_flag) {
+    static const sd_smux_transport_ops ops = {
+        noise_kcp_transport_read,
+        noise_kcp_transport_write,
+        noise_kcp_transport_shutdown,
+        noise_kcp_transport_close
+    };
+    sd_noise_kcp *transport = sd_noise_kcp_open_cancellable_qtype(
+        resolver, domain, pubkey, conv, qtype, kcp_window,
+        handshake_timeout_ms, stop_flag);
+    if (transport == NULL) return NULL;
+    return sd_smux_session_open_transport(
+        transport, &ops, sd_noise_kcp_conv(transport));
 }
 
 sd_smux_session *sd_smux_session_open_cancellable(
@@ -946,7 +995,8 @@ void sd_smux_session_shutdown(sd_smux_session *s) {
         pthread_cond_broadcast(&s->tx_changed);
         pthread_mutex_unlock(&s->tx_lock);
     }
-    if (s->transport) sd_noise_kcp_shutdown(s->transport);
+    if (s->transport_ctx != NULL && s->transport_ops.shutdown != NULL)
+        s->transport_ops.shutdown(s->transport_ctx);
 }
 
 void sd_smux_session_close(sd_smux_session *s) {
@@ -955,7 +1005,9 @@ void sd_smux_session_close(sd_smux_session *s) {
     sd_smux_session_shutdown(s);
     if (s->rx_started) pthread_join(s->rx_thread, NULL);
     if (s->keepalive_started) pthread_join(s->keepalive_thread, NULL);
-    if (s->transport) sd_noise_kcp_close(s->transport);
+    if (s->transport_ctx != NULL && s->transport_ops.close != NULL)
+        s->transport_ops.close(s->transport_ctx);
+    s->transport_ctx = NULL;
     for (st = s->streams; st; st = next) {
         next = st->next;
         free(st->buffer);
