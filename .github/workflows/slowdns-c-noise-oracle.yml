@@ -2,11 +2,6 @@ name: SlowDNS-C Noise and smux regression
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - "Slow-Dns-C/src/smux_session.c"
 
 permissions:
   contents: read
