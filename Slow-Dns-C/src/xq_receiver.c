@@ -227,7 +227,7 @@ sd_xq_rx_result sd_xq_receiver_on_chunk(sd_xq_receiver *receiver,
     }
     if (data_len > (size_t)-1 - receiver->out_of_order_bytes) {
         receiver->dropped_buffer_limit++;
-        return SD_XQ_RX_RX_DROPPED_BUFFER_LIMIT;
+        return SD_XQ_RX_DROPPED_BUFFER_LIMIT;
     }
 
     slot->data = NULL;
