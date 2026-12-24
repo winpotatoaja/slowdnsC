@@ -186,3 +186,6 @@ The sender's `deliver` path maintains three related fields: a timestamp, a 16-bi
 The host C sender now tracks this delivery watermark, advances it on cumulative retirement and newly SACKed delivery, and requires a loss candidate to be older before selection. Tests cover the no-watermark gate, later anchor initialization, and preservation of a newer anchor when an older delayed SACK arrives.
 
 This is a separate sender guard from the tail-probe-pending flag. The model remains experimental and host-test-only.
+
+
+The watermark and tail-probe fields were resolved from the sender assembly layout: delivery timestamp at offset `0xe0`, delivery sequence at `0xe8`, watermark-initialized flag at `0xea`, and tail-probe-pending flag at `0x110`. The delivery helper is called for a newly cumulatively delivered unsacked slot or a newly SACK-delivered slot. A slot already marked SACKed is not delivered a second time when the cumulative ACK later advances over it; consequently that retirement must not clear a subsequently pending tail probe or update the watermark again. The C tests cover this distinction.
