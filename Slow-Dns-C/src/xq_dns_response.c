@@ -522,8 +522,8 @@ int sd_xq_dns_response_decode(const uint8_t *wire, size_t wire_len,
         found = 1;
     }
 
-    if (sd_xq_skip_rrs(wire, wire_len, &offset,
-                       (uint16_t)(nscount + arcount)) != 0 ||
+    if (sd_xq_skip_rrs(wire, wire_len, &offset, nscount) != 0 ||
+        sd_xq_skip_rrs(wire, wire_len, &offset, arcount) != 0 ||
         offset != wire_len) {
         return -1;
     }
