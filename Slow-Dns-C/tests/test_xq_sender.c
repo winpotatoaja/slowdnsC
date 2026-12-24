@@ -58,8 +58,7 @@ static void test_sack_marks_received_and_missing_slots(void) {
     assert(tx.in_flight_count == 3u);
     assert(tx.in_flight_bytes == 10u + 30u + 50u);
     assert(tx.selectively_acked == 2u);
-    /* Engine B's SACK page starts after the implicit cumulative-ACK gap. */
-    /* Seq200 is that gap; seq202/204 are bitmap holes. */
+    /* Native OnAck queues the cumulative-ACK edge (200), then bitmap holes. */
     assert(tx.loss_candidates == 3u);
 
     assert(sd_xq_sender_first_loss_candidate(&tx, &candidate) == 1);
@@ -71,7 +70,7 @@ static void test_sack_marks_received_and_missing_slots(void) {
     sd_xq_sender_destroy(&tx);
 }
 
-static void test_sack_ignores_bits_below_cumulative_boundary(void) {
+static void test_sack_page_below_boundary_keeps_ack_edge_candidate(void) {
     sd_xq_sender tx;
     static const uint8_t bitmap[] = {0xff};
 
@@ -84,7 +83,11 @@ static void test_sack_ignores_bits_below_cumulative_boundary(void) {
     assert(tx.outstanding_count == 1u);
     assert(tx.in_flight_count == 1u);
     assert(tx.selectively_acked == 0u);
-    assert(tx.loss_candidates == 0u);
+    /* A non-empty SACK still identifies cumulative_ack=102 as the edge gap;
+       only the bitmap page below that boundary is ignored. */
+    assert(tx.loss_candidates == 1u);
+    assert(sd_xq_sender_first_loss_candidate(&tx, &candidate) == 1);
+    assert(candidate == 102u);
     sd_xq_sender_destroy(&tx);
 }
 
@@ -103,13 +106,17 @@ static void test_sack_and_cumulative_ack_wrap(void) {
     assert(sd_xq_sender_on_ack(&tx, 65534u, 65535u, bitmap, sizeof(bitmap)) == 0);
     assert(tx.base == 65534u);
     assert(tx.in_flight_count == 3u);
+    /* The implicit gap at the cumulative-ACK edge precedes bitmap holes. */
     assert(sd_xq_sender_first_loss_candidate(&tx, &candidate) == 1);
-    assert(candidate == 0u);
+    assert(candidate == 65534u);
 
     assert(sd_xq_sender_on_ack(&tx, 0u, 1u, NULL, 0u) == 0);
     assert(tx.base == 0u);
     assert(tx.outstanding_count == 3u);
     assert(tx.in_flight_count == 2u);
+    /* Retiring 65534/65535 discards that stale FIFO entry; seq0 remains. */
+    assert(sd_xq_sender_first_loss_candidate(&tx, &candidate) == 1);
+    assert(candidate == 0u);
     sd_xq_sender_destroy(&tx);
 }
 
@@ -349,26 +356,29 @@ static void test_loss_queue_fifo_and_not_yet_ready_retention(void) {
     assert(sd_xq_sender_mark_sent_at(&tx, 104u, 10u, 1200000000u) == 0);
     assert(sd_xq_sender_mark_sent_at(&tx, 105u, 10u, 1300000000u) == 0);
 
-    /* First page queues 104 and delivers 103/105, advancing the watermark
-       to 1.3 s / seq105. Second page appends 101/102 behind 104. */
+    /* First page queues ACK-edge 100 then bitmap hole 104, and delivers
+       103/105 (watermark 1.3 s / seq105). Second page appends 101/102. */
     assert(sd_xq_sender_on_ack(&tx, 100u, 103u,
                                (const uint8_t[]){0x05}, 1u) == 0);
     assert(sd_xq_sender_on_ack(&tx, 100u, 101u,
                                (const uint8_t[]){0x10}, 1u) == 0);
-    assert(tx.loss_queue_length == 3u);
+    assert(tx.loss_queue_length == 4u);
+    assert(tx.loss_queue[0] == 100u && tx.loss_queue[1] == 104u);
+    assert(tx.loss_queue[2] == 101u && tx.loss_queue[3] == 102u);
     assert(tx.delivery_anchor_at_ns == 1300000000u);
     assert(tx.delivery_anchor_sequence == 105u);
     assert(sd_xq_sender_first_loss_candidate(&tx, &candidate) == 1);
-    assert(candidate == 104u);
+    assert(candidate == 100u);
 
-    /* Head 104 is too young and newer than the watermark; seq101 is eligible. */
+    /* ACK-edge seq100 is older than the watermark and has passed its RTO. */
     assert(sd_xq_sender_next_retransmission(
                &tx, 1400000000u, 10u, &candidate) == 1);
-    assert(candidate == 101u);
+    assert(candidate == 100u);
     assert(sd_xq_sender_mark_retransmitted_at(
-               &tx, 101u, 1400000000u) == 0);
-    assert(tx.loss_queue_length == 2u);
-    assert(tx.loss_queue[0] == 104u && tx.loss_queue[1] == 102u);
+               &tx, 100u, 1400000000u) == 0);
+    assert(tx.loss_queue_length == 3u);
+    assert(tx.loss_queue[0] == 104u && tx.loss_queue[1] == 101u &&
+           tx.loss_queue[2] == 102u);
 
     /* At 1.5 s, seq104 has aged 300 ms and is now older than the watermark. */
     assert(sd_xq_sender_next_retransmission(
@@ -376,7 +386,8 @@ static void test_loss_queue_fifo_and_not_yet_ready_retention(void) {
     assert(candidate == 104u);
     assert(sd_xq_sender_mark_retransmitted_at(
                &tx, 104u, 1500000000u) == 0);
-    assert(tx.loss_queue_length == 1u && tx.loss_queue[0] == 102u);
+    assert(tx.loss_queue_length == 2u && tx.loss_queue[0] == 101u &&
+           tx.loss_queue[1] == 102u);
     sd_xq_sender_destroy(&tx);
 }
 
@@ -507,7 +518,7 @@ int main(void) {
     test_cumulative_ack_retires_to_exclusive_boundary();
     test_stale_and_out_of_window_ack();
     test_sack_marks_received_and_missing_slots();
-    test_sack_ignores_bits_below_cumulative_boundary();
+    test_sack_page_below_boundary_keeps_ack_edge_candidate();
     test_sack_and_cumulative_ack_wrap();
     test_window_capacity_and_input_validation();
     test_rtt_estimator_and_native_rto();
