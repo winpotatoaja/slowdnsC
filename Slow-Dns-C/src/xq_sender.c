@@ -42,7 +42,7 @@ int sd_xq_sender_mark_sent_at(sd_xq_sender *sender, uint16_t sequence,
 
     if (sender == NULL || sender->slots == NULL ||
         sequence != sender->next_sequence ||
-        (sender->outstanding_count != 0u && now_ns < sender->last_send_at_ns))
+        (sender->last_send_at_ns != 0u && now_ns < sender->last_send_at_ns))
         return -1;
     if (payload_length > (size_t)-1 - sender->outstanding_bytes ||
         payload_length > (size_t)-1 - sender->in_flight_bytes)
@@ -106,7 +106,6 @@ int sd_xq_sender_next_retransmission(const sd_xq_sender *sender,
                                      size_t max_payload_bytes,
                                      uint16_t *sequence) {
     uint64_t rto;
-    uint64_t cutoff;
     int32_t outstanding;
     int32_t i;
 
@@ -116,9 +115,8 @@ int sd_xq_sender_next_retransmission(const sd_xq_sender *sender,
         return 0;
 
     rto = sd_xq_sender_rto_ns(sender);
-    if (rto == 0u || now_ns < rto)
+    if (rto == 0u)
         return 0;
-    cutoff = now_ns - rto;
 
     outstanding = serial_diff(sender->next_sequence, sender->base);
     if (outstanding < 0 || (size_t)outstanding > sender->window_size)
@@ -135,7 +133,8 @@ int sd_xq_sender_next_retransmission(const sd_xq_sender *sender,
             (slot->flags & SD_XQ_TX_FLAG_SACKED) != 0u)
             continue;
         if (slot->last_sent_at_ns == 0u ||
-            slot->last_sent_at_ns > cutoff ||
+            now_ns < slot->last_sent_at_ns ||
+            now_ns - slot->last_sent_at_ns < rto ||
             slot->payload_length > max_payload_bytes)
             continue;
 
@@ -191,7 +190,6 @@ int sd_xq_sender_tail_probe_candidate(const sd_xq_sender *sender,
                                       uint64_t now_ns, int enabled,
                                       uint16_t *sequence) {
     uint64_t rto;
-    uint64_t cutoff;
     uint16_t candidate;
     int32_t outstanding;
     size_t index;
@@ -204,11 +202,10 @@ int sd_xq_sender_tail_probe_candidate(const sd_xq_sender *sender,
         return 0;
 
     rto = sd_xq_sender_rto_ns(sender);
-    if (rto == 0u || now_ns < rto ||
+    if (rto == 0u ||
         now_ns < sender->last_send_at_ns ||
         now_ns - sender->last_send_at_ns < rto)
         return 0;
-    cutoff = now_ns - rto;
 
     outstanding = serial_diff(sender->next_sequence, sender->base);
     if (outstanding <= 0 || (size_t)outstanding > sender->window_size)
@@ -220,7 +217,8 @@ int sd_xq_sender_tail_probe_candidate(const sd_xq_sender *sender,
     if (!slot->occupied || slot->sequence != candidate ||
         (slot->flags & SD_XQ_TX_FLAG_SACKED) != 0u ||
         slot->last_sent_at_ns == 0u ||
-        slot->last_sent_at_ns > cutoff)
+        now_ns < slot->last_sent_at_ns ||
+        now_ns - slot->last_sent_at_ns < rto)
         return 0;
 
     /* Avoid re-probing the same tail slot until a newer tail/send epoch
