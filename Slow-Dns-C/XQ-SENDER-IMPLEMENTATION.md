@@ -32,7 +32,7 @@ Files:
 
 Each host-test slot tracks first-send time, most recent send time, and transmission count. The model provides:
 
-- timestamped initial send and retransmission recording;
+- timestamped initial send and retransmission recording, with retransmission candidates rearmed by SACK rather than timeouts alone;
 - an RTO-age scan that requires the native SACK loss-candidate flag, skips SACKed slots, and returns the earliest outstanding sequence whose most recent send is at least one RTO old, subject to a caller payload cap; retransmitting the slot clears its loss-candidate flag;
 - RTT sample eligibility tied to a one-transmission slot;
 - a conservative byte limit equal to the minimum of queued bytes, caller cap, and remaining in-flight byte budget.
