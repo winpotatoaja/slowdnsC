@@ -1,10 +1,6 @@
 name: Engine B VDSO parser workaround experiment
 
 on:
-  push:
-    branches: [research/slowdns-carrier-analysis]
-    paths:
-      - ".github/workflows/engineb-android-vdso-patch-test.yml"
   workflow_dispatch:
 
 permissions:
