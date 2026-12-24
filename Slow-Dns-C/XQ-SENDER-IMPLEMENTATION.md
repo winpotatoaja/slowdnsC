@@ -40,11 +40,11 @@ Files:
 
 The experimental model includes:
 - per-slot first-send and last-send timestamps and a 16-bit transmission count;
-- FIFO SACK-loss queue with stale/SACKed filtering, preservation of not-yet-eligible entries, and removal after retransmission recording;
+- FIFO SACK-loss queue with stale/SACKed filtering, preservation of not-yet-eligible entries, delivery-watermark ordering, and removal after retransmission recording;
 - separate ordinary retransmission RTO and tail-probe timeout APIs;
 - configurable min/max/default ordinary retransmission timeouts;
 - RTT sample eligibility tied to a single-transmission slot;
-- tail-probe pending lifecycle and caller payload-size check;
+- delivery watermark (lexicographically latest ACK-delivered `lastSentAt, sequence` pair), tail-probe pending lifecycle, and caller payload-size check;
 - conservative caller/window byte cap helper.
 
 The initial 1 s default in `sd_xq_sender_init` is only a provisional host-test fallback, not a recovered Engine B default. Callers can override the min/max/default values with `sd_xq_sender_set_retransmission_rto_bounds`.
@@ -53,6 +53,6 @@ The observed `nextWithLimit` branch increments a 16-bit transmission count but d
 
 ## Validation boundary
 
-Tests cover cumulative/SACK state, wrap-safe sequence handling, FIFO queue order and retention, ordinary retransmission RTO formula and config clamps, pre-RTT default timeout, separate tail-probe threshold, tail-probe pending/ACK reset, caller size limits, retransmission counter wrap, and RTT sampling suppression after retransmission.
+Tests cover cumulative/SACK state, wrap-safe sequence handling, FIFO queue order and retention, no retransmission before the delivery watermark exists, lexicographic watermark advancement, ordinary retransmission RTO formula and config clamps, pre-RTT default timeout, separate tail-probe threshold, tail-probe pending/ACK reset, caller size limits for loss and tail probe, retransmission counter wrap, and RTT sampling suppression after retransmission.
 
 This sender model remains host-test-only. It is not linked into `build/slowdns` or OpenWrt packaging. No live Engine B/server exchange has yet validated interoperability.
