@@ -449,11 +449,6 @@ static int sd_xq_exchange(sd_xq_tunnel *t, const uint8_t *xq_wire,
     }
 
     ++t->write_count;
-    if (sd_xq_paths_plan(&t->paths[0].state, 0u, 0u, 0u,
-                         NULL, 0u, NULL, NULL) == 0) {
-        /* Unreachable compatibility guard: path records are not contiguous. */
-    }
-
     /* Build the path plan over a compact state array (the path structs also
        carry file descriptors and therefore are not passed as a flat array). */
     {
@@ -624,12 +619,13 @@ static int sd_xq_build_control_packet(sd_xq_tunnel *t,
     return sd_xq_packet_build(&packet, wire, capacity, wire_len);
 }
 
-static int sd_xq_exchange_control(sd_xq_tunnel *t) {
+static int sd_xq_exchange_control(sd_xq_tunnel *t,
+                                  unsigned int timeout_ms) {
     uint8_t wire[SD_XQ_RUNTIME_PACKET_MAX];
     size_t wire_len = 0u;
     if (sd_xq_build_control_packet(t, wire, sizeof(wire), &wire_len) != 0)
         return -1;
-    return sd_xq_exchange(t, wire, wire_len, 0, 0u, t->timeout_ms);
+    return sd_xq_exchange(t, wire, wire_len, 0, 0u, timeout_ms);
 }
 
 static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
@@ -736,23 +732,29 @@ static ssize_t sd_xq_tunnel_read_bytes(sd_xq_tunnel *t,
     if (t == NULL || output == NULL || capacity == 0u)
         return -1;
 
-    pthread_mutex_lock(&t->io_lock);
     for (;;) {
         size_t available;
         int result;
         uint64_t now_ns;
 
-        if (atomic_load(&t->stopped)) {
-            pthread_mutex_unlock(&t->io_lock);
+        if (atomic_load(&t->stopped))
             return -1;
-        }
+
+        pthread_mutex_lock(&t->io_lock);
         available = sd_xq_receiver_read(&t->receiver, output, capacity);
         if (available != 0u) {
             pthread_mutex_unlock(&t->io_lock);
             return (ssize_t)available;
         }
 
-        result = sd_xq_exchange_control(t);
+        /*
+         * Do not monopolize the shared XQ state lock while smux's receive
+         * worker waits. A short DNS poll gives concurrent smux writes a
+         * chance to acquire the same lock and put new Noise data on wire.
+         * This is a simple serialized first runtime, not the native
+         * multi-goroutine pump/scheduler.
+         */
+        result = sd_xq_exchange_control(t, 150u);
         if (result < 0) {
             pthread_mutex_unlock(&t->io_lock);
             return -1;
@@ -768,18 +770,28 @@ static ssize_t sd_xq_tunnel_read_bytes(sd_xq_tunnel *t,
             return -1;
         }
         if (t->sender.outstanding_count != 0u &&
-            t->last_answer_at_ns != 0u &&
-            now_ns >= t->last_answer_at_ns &&
-            now_ns - t->last_answer_at_ns > UINT64_C(60000000000)) {
-            sd_xq_set_error(t, "oldest outstanding XQ DATA exceeded 60 seconds");
-            atomic_store(&t->stopped, 1);
-            pthread_mutex_unlock(&t->io_lock);
-            return -1;
+            t->sender.base != t->sender.next_sequence) {
+            size_t oldest_index =
+                (size_t)t->sender.base & t->sender.window_mask;
+            const sd_xq_tx_slot *oldest =
+                &t->sender.slots[oldest_index];
+            if (oldest->occupied &&
+                now_ns >= oldest->last_sent_at_ns &&
+                now_ns - oldest->last_sent_at_ns >
+                    UINT64_C(60000000000)) {
+                sd_xq_set_error(t, "oldest outstanding XQ DATA exceeded 60 seconds");
+                atomic_store(&t->stopped, 1);
+                pthread_mutex_unlock(&t->io_lock);
+                return -1;
+            }
         }
-        if (result == 0) {
+        pthread_mutex_unlock(&t->io_lock);
+
+        /* Avoid a tight poll loop after valid but empty ACK-only answers. */
+        if (result > 0) {
             struct timespec pause_time;
             pause_time.tv_sec = 0;
-            pause_time.tv_nsec = 50000000L;
+            pause_time.tv_nsec = 25000000L;
             nanosleep(&pause_time, NULL);
         }
     }
