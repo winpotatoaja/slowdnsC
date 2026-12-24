@@ -16,7 +16,12 @@
 #define SMUX_STREAM_BUFFER_MAX SD_SMUX_DEFAULT_STREAM_WINDOW
 #define SMUX_SESSION_BUFFER_MAX (4u * 1024u * 1024u)
 #define SMUX_MAX_STREAMS 128u
+#ifndef SMUX_KEEPALIVE_INTERVAL_MS
 #define SMUX_KEEPALIVE_INTERVAL_MS 10000
+#endif
+#ifndef SMUX_KEEPALIVE_TIMEOUT_MS
+#define SMUX_KEEPALIVE_TIMEOUT_MS 120000
+#endif
 
 struct sd_smux_stream {
     struct sd_smux_stream *next;
@@ -58,6 +63,7 @@ struct sd_smux_session {
     int rx_started;
     int keepalive_started;
     atomic_int stop;
+    atomic_int data_ready;
     int failed;
     uint32_t conv;
     uint32_t next_client_stream_id;
@@ -111,6 +117,14 @@ static int noise_read_exact(sd_smux_session *s, uint8_t *buf, size_t len) {
     }
     return 0;
 }
+static uint64_t monotonic_millis(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+        return 0u;
+    return (uint64_t)ts.tv_sec * UINT64_C(1000) +
+           (uint64_t)ts.tv_nsec / UINT64_C(1000000);
+}
+
 static void mark_failed(sd_smux_session *s) {
     pthread_mutex_lock(&s->lock);
     s->failed = 1;
@@ -385,6 +399,7 @@ static void *rx_worker(void *arg) {
             }
             break;
         }
+        atomic_store(&s->data_ready, 1);
         if (h[0] != SD_SMUX_VERSION) {
             fprintf(stderr, "smux rx: invalid version=%u\n", (unsigned)h[0]);
             mark_failed(s);
@@ -431,6 +446,9 @@ static void *rx_worker(void *arg) {
 
 static void *keepalive_worker(void *arg) {
     sd_smux_session *s = arg;
+    uint64_t next_timeout_ms =
+        monotonic_millis() + (uint64_t)SMUX_KEEPALIVE_TIMEOUT_MS;
+
     while (!atomic_load(&s->stop)) {
         struct timespec deadline;
         int rc = 0;
@@ -450,11 +468,43 @@ static void *keepalive_worker(void *arg) {
             break;
         }
         pthread_mutex_unlock(&s->lock);
+
         if (send_nop && send_frame(s, SD_SMUX_CMD_NOP, 0, NULL, 0))
             break;
         if (rc != 0 && rc != ETIMEDOUT) {
             mark_failed(s);
             break;
+        }
+
+        /*
+         * Match smux v1.5.24's periodic idle check. Any received frame marks
+         * data_ready; each timeout tick consumes that flag. When no frame was
+         * received during the interval, close only if receive-buffer capacity
+         * remains. A full receive bucket can temporarily stall recvLoop and
+         * must not be mistaken for a dead peer.
+         */
+        {
+            uint64_t now_ms = monotonic_millis();
+            if (now_ms >= next_timeout_ms) {
+                int received = atomic_exchange(&s->data_ready, 0);
+                int receive_capacity = 0;
+
+                do {
+                    next_timeout_ms += (uint64_t)SMUX_KEEPALIVE_TIMEOUT_MS;
+                } while (next_timeout_ms <= now_ms);
+
+                if (!received) {
+                    pthread_mutex_lock(&s->lock);
+                    receive_capacity =
+                        s->buffered_bytes < SMUX_SESSION_BUFFER_MAX;
+                    pthread_mutex_unlock(&s->lock);
+
+                    if (receive_capacity) {
+                        sd_smux_session_shutdown(s);
+                        break;
+                    }
+                }
+            }
         }
     }
     return NULL;
@@ -496,6 +546,7 @@ sd_smux_session *sd_smux_session_open_transport(
         return NULL;
     }
     atomic_init(&s->stop, 0);
+    atomic_init(&s->data_ready, 0);
     s->next_client_stream_id = 1;
     s->transport_ctx = transport_ctx;
     s->transport_ops = *transport_ops;
