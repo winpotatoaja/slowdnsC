@@ -75,6 +75,34 @@ Relevant function entry points: `main.newMultiUDPConn` `0x713ad0`; `multiUDPConn
 - After a tail probe is emitted, the sender-level pending flag at offset `0x110` is set. The delivery helper clears this flag only when a slot is newly delivered; this prevents repeated tail probes without intervening progress. The same delivery path advances the separate retransmission watermark.
 - The per-client timer uses `3*SRTT` clamped to 500 ms–3 s, with a 1 s default SRTT before samples.
 
+
+## Adaptive upload-window feedback and separate tuning controls
+
+The ARM64 `xqUploadWindow.reply` body (entry wrapper `0x716190`, implementation body `0x716290`) maintains a reply batch and an additive upload-window allowance:
+
+- The first reply in a batch stores a monotonic start time and the target interval supplied by the caller. Each reply increments the batch count; no adjustment happens before 256 replies.
+- On reply 256, the code computes elapsed time from the first reply. If elapsed is at most 75% of the stored target interval, it adds 256 to the upload window. If elapsed is greater than the full target interval, it subtracts 256. The middle band `(75%, 100%]` holds the current value.
+- The upload-window field is clamped to `[0, 0x600]` (0–1536), and the batch count/start fields are reset after evaluation.
+- In `pumpLocked`, the client compares queued outbound bytes against `SC_XQ_MAXOUT + current_upload_window` before triggering a send. A separate pending-flush path also compares queued bytes against `SC_XQ_MAXOUT`.
+
+The constructor resolves two distinct environment controls:
+
+- `SC_XQ_WINDOW`: default 2048, range 16–8192. This value is passed to `xq.NewEndpoint` as the XQ sender/receiver sequence-window capacity.
+- `SC_XQ_MAXOUT`: default 512, range 1–4096. This is stored as the tunnel's outbound queue threshold and is added to the adaptive upload-window allowance in `pumpLocked`; it is not the endpoint sequence-window size.
+- `SC_XQ_ADDR_NAME_MAX`: for A/AAAA, default 240 and range 64–255; other QTYPEs use 255 in the inspected branch.
+
+The host-only model in `include/xq_upload_window.h`, `src/xq_upload_window.c`, and `tests/test_xq_upload_window.c` models the 256-reply batch, 75%/100% thresholds, 256-unit step, and 0–1536 clamp. It accepts the initial window and target interval as parameters because their runtime initial values/derivation are not fully recovered. It does not reproduce the complete pump/send state machine.
+
+## REJECT and STATE across endpoint and tunnel
+
+- `Endpoint.Build` conditionally emits COUNTER when endpoint option bit 0 is enabled. Its outgoing flag construction adds DATA and SACK as appropriate; no outgoing STATE bit is set in the inspected Build path.
+- On a non-REJECT packet, `Endpoint.HandlePacket` applies cumulative ACK/SACK to the sender, applies DATA to the receiver when present, then—if endpoint option bit 0 is enabled—overwrites the stored peer-state boolean with the packet's STATE bit. A normal packet without STATE therefore clears that boolean.
+- When REJECT (`0x04`) is present, `Endpoint.HandlePacket` increments the reject counter at endpoint offset `0x58` and returns a static error before the handled-packet counter, ACK, DATA, or peer-state update.
+- The enclosing `xqTunnel.handleAnswer` independently checks the decoded packet's REJECT flag and invokes `xqTunnel.Close` before the normal endpoint handling completes. The endpoint then returns its REJECT error; the tunnel answer handler follows its error path rather than treating it as a normal ACK/DATA reply.
+- No read of the stored peer-state boolean was found in the inspected Build/HandlePacket/tunnel send path. Its downstream meaning remains unresolved; do not infer that STATE is a liveness ping or that a peer STATE bit is echoed.
+
+---
+
 ## Relevant function entry points
 
 | Function | Address |
@@ -106,8 +134,8 @@ The static inspection completed here does **not** yet establish:
 1. Server-side meaning of the XQ packet counter. The inspected client increments and emits it but does not consume it in `HandlePacket`; DNS request correlation instead uses the separate DNS ID.
 2. Exact native minimum, maximum, and default values for normal retransmission timeout; whether higher layers impose a retry ceiling; exact full semantics of the delivery watermark's relation to concurrent ACK paths; and complete congestion/window adaptation. The two timeout formulas, watermark ordering, and tail-probe lifecycle are now partially recovered.
 3. Full sender slot lifecycle, including every transition between queued, sent, selectively acknowledged, marked-missing, and retransmitted states; the host C model currently covers a conservative subset.
-4. The exact per-path eligibility/cooldown predicate, when `multiUDPConn.WriteTo` chooses one-path versus fanout writes, upload-window comparison thresholds, and failover policy.
-5. The downstream effect of the stored peer-state boolean, and how an Endpoint REJECT error is handled by the enclosing tunnel/session.
+4. The full path failover policy and per-path error cooldowns, plus the exact derivation of the upload-window target interval and its interaction with the per-client timer.
+5. The downstream effect of the stored peer-state boolean, and whether any server-side STATE/REJECT semantics differ from this client implementation.
 
 These still need recovery before claiming a compatible XQ reliability state machine. Do not treat the host-test scheduler model as Engine B-compatible until the remaining rules are confirmed.
 
