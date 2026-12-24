@@ -108,10 +108,13 @@ int sd_xq_sender_note_tail_probe_sent(sd_xq_sender *sender,
 /*
  * Apply cumulative ACK and SACK report.
  * - ACK beyond next_sequence is rejected and counted.
- * - stale cumulative ACK does not move base, but a valid SACK may still apply.
+ * - stale cumulative ACK does not move base, but a non-empty SACK still
+ *   checks the exact cumulative-ACK slot as an implicit loss candidate.
  * - SACK bit zero is the LSB of bitmap[0] and refers to sack_base.
  * - set bits mark selectively acknowledged slots; zero-bit holes are marked
  *   as loss candidates while they remain in the outstanding send window.
+ * - only the cumulative-ACK edge is implicit; the full gap to sack_base is
+ *   not inferred as lost (SACK paging may move sack_base farther ahead).
  *
  * Returns 0 for a structurally valid report, -1 for invalid/out-of-window
  * reports or inconsistent internal state.
