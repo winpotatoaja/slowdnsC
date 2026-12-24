@@ -30,6 +30,7 @@ static void transmit_data(sd_xq_sender *sender, sd_xq_receiver *receiver,
     sd_xq_packet outgoing;
     sd_xq_packet incoming;
     size_t wire_len;
+    uint16_t expected_before;
 
     memset(&outgoing, 0, sizeof(outgoing));
     outgoing.flags = SD_XQ_FLAG_DATA | SD_XQ_FLAG_COUNTER;
@@ -50,11 +51,12 @@ static void transmit_data(sd_xq_sender *sender, sd_xq_receiver *receiver,
     assert(memcmp(incoming.data, payload, payload_len) == 0);
 
     if (!drop_on_network) {
-        sd_xq_rx_result result = sd_xq_receiver_on_chunk(
+        sd_xq_rx_result result;
+        expected_before = receiver->next_expected;
+        result = sd_xq_receiver_on_chunk(
             receiver, incoming.data_sequence, incoming.data,
             incoming.data_len);
-        if (sequence == receiver->next_expected ||
-            (uint16_t)(sequence - receiver->next_expected) == 0u)
+        if (sequence == expected_before)
             assert(result == SD_XQ_RX_ACCEPTED_IN_ORDER);
         else
             assert(result == SD_XQ_RX_BUFFERED_OUT_OF_ORDER);
