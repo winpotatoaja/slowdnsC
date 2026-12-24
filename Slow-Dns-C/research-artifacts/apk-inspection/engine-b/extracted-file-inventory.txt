@@ -1,0 +1,25 @@
+# Engine B extraction summary
+# Source package: user-supplied standalone APK.
+# Detailed file listing was generated during inspection; original binary files are not committed.
+
+Extracted entries: 659
+Total uncompressed bytes: 98466876
+
+DEX files:
+- classes.dex — 3013688 bytes
+- classes2.dex — 197160 bytes
+
+Relevant native libraries:
+- arm64-v8a/libdnstt.so — 9348760 bytes
+- armeabi-v7a/libdnstt.so — 9389060 bytes
+- arm64-v8a/libhev-socks5-tunnel.so — 344528 bytes
+- armeabi-v7a/libhev-socks5-tunnel.so — 235000 bytes
+- arm64-v8a/libxray.so — 36231192 bytes
+- armeabi-v7a/libxray.so — 35935244 bytes
+- arm64-v8a/liboneftunnel-security.so — 942800 bytes
+- armeabi-v7a/liboneftunnel-security.so — 598856 bytes
+
+Notices:
+- assets/licenses/slowdns.txt — 65956 bytes
+
+The complete temporary extraction contained 659 entries. This repository preserves derived metadata and selected text evidence, not the unpacked APK/DEX/native binary payloads.

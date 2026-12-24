@@ -1,0 +1,6 @@
+# Engine B bundled SlowDNS notice manifest
+Extracted relative path: assets/licenses/slowdns.txt
+Byte size: 65956
+SHA-256: 231c51607e5bb646a1b306f135650d2c774199d0b1f2b14347c0a6f2ad5919f7
+First line: 1FTunnel SlowDNS engine: DNSTT v1.20260501.0 plus AutoSC record extensions.
+The original notice text is not duplicated in this repository; this manifest records its provenance and fingerprint.

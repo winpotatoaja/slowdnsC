@@ -1,0 +1,99 @@
+name: Engine B XQ live interoperability (correct QNAME)
+
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  live-xq-noise:
+    name: Probe all 14 QTYPEs with Engine B QNAME label 0
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout feature branch
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install cryptography
+        run: python -m pip install --disable-pip-version-check cryptography
+      - name: Run live Engine B XQ + Noise NK probe
+        env:
+          SERVER_PUBKEY: ${{ inputs.server_pubkey || '0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12' }}
+          DNS_DOMAIN: ${{ inputs.domain || 'ns-sgt.vipreem.my.id' }}
+          DNS_RESOLVERS: ${{ inputs.resolvers || '1.1.1.1,8.8.8.8' }}
+          DNS_ATTEMPTS: ${{ inputs.attempts || '5' }}
+          DNS_TIMEOUT: ${{ inputs.timeout || '3.0' }}
+        run: |
+          echo "::add-mask::$SERVER_PUBKEY"
+          python3 .github/scripts/engineb_live_noise_poll_probe.py \
+            --domain "$DNS_DOMAIN" \
+            --resolvers "$DNS_RESOLVERS" \
+            --attempts "$DNS_ATTEMPTS" \
+            --timeout "$DNS_TIMEOUT" \
+            --delay 0.25 \
+            --capture-dir engineb-xq-live-captures \
+            --report engineb-xq-live-report.json
+      - name: Run focused XQ initial-packet acceptance matrix
+        env:
+          SERVER_PUBKEY: ${{ inputs.server_pubkey || '0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12' }}
+          DNS_DOMAIN: ${{ inputs.domain || 'ns-sgt.vipreem.my.id' }}
+          DNS_RESOLVERS: ${{ inputs.resolvers || '1.1.1.1,8.8.8.8' }}
+        run: |
+          echo "::add-mask::$SERVER_PUBKEY"
+          python3 .github/scripts/engineb_xq_initial_matrix.py --domain "$DNS_DOMAIN" --resolvers "$DNS_RESOLVERS" --timeout 3.0 --delay 0.2 --capture-dir engineb-xq-matrix-captures --report engineb-xq-initial-matrix.json
+      - name: Install C runtime dependencies
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y build-essential libssl-dev
+      - name: Build C Engine B XQ runtime (isolated target)
+        run: make -C Slow-Dns-C engineb-xq-runtime
+      - name: Run C XQ + Noise NK + smux + SSH banner probe
+        env:
+          SERVER_PUBKEY: ${{ inputs.server_pubkey || '0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12' }}
+          DNS_DOMAIN: ${{ inputs.domain || 'ns-sgt.vipreem.my.id' }}
+          DNS_RESOLVERS: ${{ inputs.resolvers || '1.1.1.1,8.8.8.8' }}
+        run: |
+          echo "::add-mask::$SERVER_PUBKEY"
+          set -o pipefail
+          timeout --signal=TERM --kill-after=10s 240s \
+            Slow-Dns-C/build/engineb-xq-probe \
+            "$DNS_RESOLVERS" "$DNS_DOMAIN" "$SERVER_PUBKEY" "1FT5" 8 3000 \
+            2>&1 | tee engineb-xq-c-runtime.log
+      - name: Publish live result
+        if: always()
+        run: |
+          if [ -f engineb-xq-live-report.json ]; then
+            python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          r=json.loads(Path("engineb-xq-live-report.json").read_text())
+          print("## Engine B live XQ + Noise NK")
+          print()
+          print(f"- Domain: {r['domain']}")
+          print(f"- Resolvers: {', '.join(r['resolvers'])}")
+          print(f"- QNAME carrier layout: Base32 labels + literal 0 + profile suffix")
+          print(f"- Summary: {r['summary']}")
+          print()
+          print("| Resolver | QTYPE | Attempts | Peer ACK | Noise NK authenticated | Statuses |")
+          print("|---|---|---:|---:|---|---|")
+          for s in r["sessions"]:
+              ack=max((a.get("peer_ack",0) or 0 for a in s["attempts"]),default=0)
+              print(f"| {s['resolver']} | {s['qtype']} ({s['qtype_code']}) | {s['attempt_count']} | {ack} | {s['noise_nk_authenticated']} | {s['summary']} |")
+          print()
+          print("> Python sweep checks all selectable carriers. The isolated C runtime then attempts Noise NK, smux v2 stream creation, and an SSH server identification banner.")
+          PY
+          fi
+      - name: Upload live DNS captures and report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: engineb-xq-live-correct-qname
+          path: |
+            engineb-xq-live-report.json
+            engineb-xq-c-runtime.log
+            engineb-xq-initial-matrix.json
+            engineb-xq-matrix-captures/
+            engineb-xq-live-captures/
+          if-no-files-found: warn
+          retention-days: 7

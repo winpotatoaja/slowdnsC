@@ -1,0 +1,43 @@
+#ifndef SLOWDNS_XQ_TUNNEL_H
+#define SLOWDNS_XQ_TUNNEL_H
+
+#include "noise.h"
+
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+typedef struct sd_xq_tunnel sd_xq_tunnel;
+
+/*
+ * Open the Engine B DNS/XQ transport.
+ *
+ * resolvers_csv is a comma-separated list of numeric or resolvable DNS
+ * resolver addresses. paths_per_resolver defaults to SC_SOCKETS (8) and is
+ * bounded so the total number of persistent UDP paths is at most 16.
+ * qtype_label is one of the exact Engine B labels (for example "1FT5").
+ * AUTO is intentionally rejected until its asynchronous probe selection
+ * policy is recovered.
+ *
+ * This runtime remains experimental and is not linked into build/slowdns.
+ */
+sd_xq_tunnel *sd_xq_tunnel_open(const char *resolvers_csv,
+                                const char *domain_suffix,
+                                const char *qtype_label,
+                                unsigned int paths_per_resolver,
+                                unsigned int dns_timeout_ms);
+
+/* Build sd_io callbacks for sd_noise_client_handshake()/sd_noise_read/write(). */
+sd_io sd_xq_tunnel_io(sd_xq_tunnel *tunnel);
+
+/* Stop blocking I/O. Safe to call before close from a different thread. */
+void sd_xq_tunnel_shutdown(sd_xq_tunnel *tunnel);
+void sd_xq_tunnel_close(sd_xq_tunnel *tunnel);
+
+/* Runtime diagnostics. */
+uint16_t sd_xq_tunnel_qtype(const sd_xq_tunnel *tunnel);
+size_t sd_xq_tunnel_path_count(const sd_xq_tunnel *tunnel);
+size_t sd_xq_tunnel_max_payload(const sd_xq_tunnel *tunnel);
+const char *sd_xq_tunnel_last_error(const sd_xq_tunnel *tunnel);
+
+#endif /* SLOWDNS_XQ_TUNNEL_H */

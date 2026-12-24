@@ -1,0 +1,123 @@
+
+FILE extracted/engine-a/base/classes.dex strings 26916 types 8905 methods 28957 fields 27109
+STR 4564 'LC'
+STR 7359 'Ldev/epro/httpcustom/protocol/shared/slowdns/SlowDns;'
+STR 13125 'Ldev/epro/slowdns/DestinationObserver;'
+STR 13126 'Ldev/epro/slowdns/SocketProtector;'
+STR 13841 'NULL'
+
+-- CLASS dev/epro/slowdns/Slowdns
+
+-- CLASS dev/epro/httpcustom/protocol/shared/slowdns/SlowDns
+METHOD Ldev/epro/httpcustom/protocol/shared/slowdns/SlowDns; <clinit> (  )-> V
+METHOD Ldev/epro/httpcustom/protocol/shared/slowdns/SlowDns; <init> (  )-> V
+METHOD Ldev/epro/httpcustom/protocol/shared/slowdns/SlowDns; cfdbeutqksrr ( [Ljava/lang/Object; )-> I
+METHOD Ldev/epro/httpcustom/protocol/shared/slowdns/SlowDns; dnzqoopkwipq (  )-> V
+METHOD Ldev/epro/httpcustom/protocol/shared/slowdns/SlowDns; isAuthenticationPending$app ( Ljava/lang/String; )-> Z
+METHOD Ldev/epro/httpcustom/protocol/shared/slowdns/SlowDns; isReady ( Ljava/lang/String; )-> Z
+METHOD Ldev/epro/httpcustom/protocol/shared/slowdns/SlowDns; start ( Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,I,I,Ljava/lang/String; )-> I
+METHOD Ldev/epro/httpcustom/protocol/shared/slowdns/SlowDns; startConfiguredObserved$app ( Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,I,I,Ljava/lang/String;,Ldev/epro/slowdns/DestinationObserver;,Ljava/lang/String;,Ljava/lang/String;,I,Z,I,I,Z,Ldev/epro/r0/J17319597206776929160; )-> I
+METHOD Ldev/epro/httpcustom/protocol/shared/slowdns/SlowDns; startConfiguredObserved$app$default ( Ldev/epro/httpcustom/protocol/shared/slowdns/SlowDns;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,I,I,Ljava/lang/String;,Ldev/epro/slowdns/DestinationObserver;,Ljava/lang/String;,Ljava/lang/String;,I,Z,I,I,Z,Ldev/epro/r0/J17319597206776929160;,I,Ljava/lang/Object; )-> I
+METHOD Ldev/epro/httpcustom/protocol/shared/slowdns/SlowDns; startObserved$app ( Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,I,I,Ljava/lang/String;,Ldev/epro/slowdns/DestinationObserver; )-> I
+METHOD Ldev/epro/httpcustom/protocol/shared/slowdns/SlowDns; stop (  )-> V
+METHOD Ldev/epro/httpcustom/protocol/shared/slowdns/SlowDns; stopByListen ( Ljava/lang/String; )-> V
+METHOD Ldev/epro/httpcustom/protocol/shared/slowdns/SlowDns; stopListeners$app ( Ljava/util/List; )-> V
+METHOD Ldev/epro/httpcustom/protocol/shared/slowdns/SlowDns; takeStartupTimeout$app ( Ljava/lang/String;,Ljava/lang/String; )-> Z
+FIELD Ldev/epro/httpcustom/protocol/shared/slowdns/SlowDns; $stable I
+FIELD Ldev/epro/httpcustom/protocol/shared/slowdns/SlowDns; INSTANCE Ldev/epro/httpcustom/protocol/shared/slowdns/SlowDns;
+
+FILE extracted/engine-a/base/classes2.dex strings 20895 types 9341 methods 31695 fields 20867
+STR 2024 'LC'
+STR 11008 'Ldev/epro/slowdns/SocketProtector;'
+STR 11525 'NULL'
+STR 16243 'getPrivateDnsServerName'
+STR 16996 'isPrivateDnsActive'
+STR 18820 'qvlcspqnamez'
+
+-- CLASS dev/epro/slowdns/Slowdns
+
+-- CLASS dev/epro/httpcustom/protocol/shared/slowdns/SlowDns
+
+FILE extracted/engine-a/base/classes3.dex strings 20514 types 9224 methods 31510 fields 20373
+STR 2099 'LC'
+STR 11062 'Ldev/epro/slowdns/DestinationObserver;'
+STR 11581 'NULL'
+
+-- CLASS dev/epro/slowdns/Slowdns
+
+-- CLASS dev/epro/httpcustom/protocol/shared/slowdns/SlowDns
+
+FILE extracted/engine-a/base/classes4.dex strings 6031 types 2332 methods 5705 fields 3145
+STR 791 'LC'
+STR 2856 'Ldev/epro/slowdns/DNSPacketConn;'
+STR 2857 'Ldev/epro/slowdns/DestinationObserver;'
+STR 2858 'Ldev/epro/slowdns/HTTPPacketConn;'
+STR 2859 'Ldev/epro/slowdns/Slowdns$proxyDestinationObserver;'
+STR 2860 'Ldev/epro/slowdns/Slowdns$proxySocketProtector;'
+STR 2861 'Ldev/epro/slowdns/Slowdns;'
+STR 2862 'Ldev/epro/slowdns/SocketProtector;'
+STR 2863 'Ldev/epro/slowdns/TLSPacketConn;'
+STR 3241 'NULL'
+STR 4848 'isCalibrationPending'
+STR 5739 'startCalibratedLimitedSessionsWithSocketProtector'
+STR 5740 'startCalibratedSessionsWithSocketProtector'
+
+-- CLASS dev/epro/slowdns/Slowdns
+METHOD Ldev/epro/slowdns/Slowdns$proxyDestinationObserver; <init> ( I )-> V
+METHOD Ldev/epro/slowdns/Slowdns$proxyDestinationObserver; canReportDestination (  )-> Z
+METHOD Ldev/epro/slowdns/Slowdns$proxyDestinationObserver; incRefnum (  )-> I
+METHOD Ldev/epro/slowdns/Slowdns$proxyDestinationObserver; onDestination ( Ljava/lang/String;,I )-> V
+METHOD Ldev/epro/slowdns/Slowdns$proxySocketProtector; <init> ( I )-> V
+METHOD Ldev/epro/slowdns/Slowdns$proxySocketProtector; incRefnum (  )-> I
+METHOD Ldev/epro/slowdns/Slowdns$proxySocketProtector; protect ( J )-> Z
+METHOD Ldev/epro/slowdns/Slowdns; <clinit> (  )-> V
+METHOD Ldev/epro/slowdns/Slowdns; <init> (  )-> V
+METHOD Ldev/epro/slowdns/Slowdns; _init (  )-> V
+METHOD Ldev/epro/slowdns/Slowdns; isCalibrationPending ( Ljava/lang/String; )-> Z
+METHOD Ldev/epro/slowdns/Slowdns; isReady ( Ljava/lang/String; )-> Z
+METHOD Ldev/epro/slowdns/Slowdns; start ( Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,J,Z,Ljava/lang/String; )-> V
+METHOD Ldev/epro/slowdns/Slowdns; startAutomaticWithSocketProtector ( Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,J,Z,Ljava/lang/String;,Ldev/epro/slowdns/DestinationObserver;,Ldev/epro/slowdns/SocketProtector;,Ljava/lang/String; )-> V
+METHOD Ldev/epro/slowdns/Slowdns; startBondedSessionsWithSocketProtector ( Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,J,Z,Ljava/lang/String;,Ldev/epro/slowdns/DestinationObserver;,Ldev/epro/slowdns/SocketProtector;,Ljava/lang/String;,Ljava/lang/String;,J )-> V
+METHOD Ldev/epro/slowdns/Slowdns; startCalibratedLimitedSessionsWithSocketProtector ( Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,J,Z,Ljava/lang/String;,Ldev/epro/slowdns/DestinationObserver;,Ldev/epro/slowdns/SocketProtector;,Ljava/lang/String;,Ljava/lang/String;,J,Z,J,J )-> V
+METHOD Ldev/epro/slowdns/Slowdns; startCalibratedSessionsWithSocketProtector ( Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,J,Z,Ljava/lang/String;,Ldev/epro/slowdns/DestinationObserver;,Ldev/epro/slowdns/SocketProtector;,Ljava/lang/String;,Ljava/lang/String;,J,Z )-> V
+METHOD Ldev/epro/slowdns/Slowdns; startConfiguredSessionsWithSocketProtector ( Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,J,Z,Ljava/lang/String;,Ldev/epro/slowdns/DestinationObserver;,Ldev/epro/slowdns/SocketProtector;,Ljava/lang/String;,Ljava/lang/String;,J )-> V
+METHOD Ldev/epro/slowdns/Slowdns; startConfiguredWithSocketProtector ( Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,J,Z,Ljava/lang/String;,Ldev/epro/slowdns/DestinationObserver;,Ldev/epro/slowdns/SocketProtector;,Ljava/lang/String;,Ljava/lang/String; )-> V
+METHOD Ldev/epro/slowdns/Slowdns; startLimitedSessionsWithSocketProtector ( Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,J,Z,Ljava/lang/String;,Ldev/epro/slowdns/DestinationObserver;,Ldev/epro/slowdns/SocketProtector;,Ljava/lang/String;,Ljava/lang/String;,J,Z,J,J )-> V
+METHOD Ldev/epro/slowdns/Slowdns; startResolverSelectedSessionsWithSocketProtector ( Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,J,Z,Ljava/lang/String;,Ldev/epro/slowdns/DestinationObserver;,Ldev/epro/slowdns/SocketProtector;,Ljava/lang/String;,Ljava/lang/String;,J,Z,J,J,Z,Ljava/lang/String; )-> V
+METHOD Ldev/epro/slowdns/Slowdns; startWithDestinationObserver ( Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,J,Z,Ljava/lang/String;,Ldev/epro/slowdns/DestinationObserver; )-> V
+METHOD Ldev/epro/slowdns/Slowdns; startWithSocketProtector ( Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,Ljava/lang/String;,J,Z,Ljava/lang/String;,Ldev/epro/slowdns/DestinationObserver;,Ldev/epro/slowdns/SocketProtector; )-> V
+METHOD Ldev/epro/slowdns/Slowdns; stop (  )-> V
+METHOD Ldev/epro/slowdns/Slowdns; stopByListen ( Ljava/lang/String; )-> V
+METHOD Ldev/epro/slowdns/Slowdns; stopListeners ( Ljava/lang/String; )-> V
+METHOD Ldev/epro/slowdns/Slowdns; takeStartupTimeout ( Ljava/lang/String;,Ljava/lang/String; )-> Z
+METHOD Ldev/epro/slowdns/Slowdns; touch (  )-> V
+FIELD Ldev/epro/slowdns/Slowdns$proxyDestinationObserver; refnum I
+FIELD Ldev/epro/slowdns/Slowdns$proxySocketProtector; refnum I
+
+-- CLASS dev/epro/httpcustom/protocol/shared/slowdns/SlowDns
+
+FILE extracted/engine-a/base/classes5.dex strings 2973 types 934 methods 2809 fields 1229
+STR 191 'AUTO'
+STR 371 'HTTPS'
+STR 445 'LC'
+STR 513 'Landroid/net/http/DnsOptions$StaleDnsOptions$Builder;'
+STR 514 'Landroid/net/http/DnsOptions$StaleDnsOptions;'
+STR 1289 'Lorg/chromium/net/DnsOptions$StaleDnsOptions$Builder;'
+STR 1290 'Lorg/chromium/net/DnsOptions$StaleDnsOptions;'
+STR 1512 'StaleDNS'
+STR 1513 'StaleDnsOptions'
+STR 2020 'enableStaleDns'
+STR 2170 'getEnableStaleDns'
+STR 2253 'getPreestablishConnectionsToStaleDnsResults'
+STR 2301 'getStaleDnsOptions'
+STR 2474 'mEnableStaleDns'
+STR 2500 'mPreestablishConnectionsToStaleDnsResults'
+STR 2507 'mStaleDnsOptions'
+STR 2638 'preestablishConnectionsToStaleDnsResults'
+STR 2765 'setPreestablishConnectionsToStaleDnsResults'
+STR 2783 'setStaleDns'
+STR 2784 'setStaleDnsOptions'
+
+-- CLASS dev/epro/slowdns/Slowdns
+
+-- CLASS dev/epro/httpcustom/protocol/shared/slowdns/SlowDns

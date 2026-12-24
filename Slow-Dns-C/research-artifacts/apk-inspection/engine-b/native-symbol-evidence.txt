@@ -1,0 +1,8 @@
+# Engine B native symbol/string evidence
+# Source: extracted arm64 native library; filtered printable strings.
+# These entries identify code paths, not a complete source-level implementation.
+main.chooseRecordType
+www.bamsoftware.com/git/dnstt.git/dns/sc_records.go
+sc-slowdns-device-v1
+unsupported DNS record type
+XQ session %08x: record type %d, %d bytes per query, %d resolver(s), %d UDP socket(s)

@@ -1,0 +1,79 @@
+# Engine A native symbol/string evidence
+# Source: extracted arm64 native library; filtered printable strings.
+# These names indicate compiled symbols/strings; they do not reveal full implementation logic.
+"*slowdns.unverifiedExtendedSTError
+*[1]*slowdns.automaticSession
+*[]*slowdns.automaticSession
+*slowdns.DNSPacketConn
+*slowdns.HTTPPacketConn
+*slowdns.TLSPacketConn
+*slowdns.automaticSession
+*slowdns.calibrationQuality
+0*struct { F uintptr; X0 *slowdns.TLSPacketConn }
+1*struct { F uintptr; X0 *slowdns.HTTPPacketConn }
+3*struct { F uintptr; X0 *slowdns.automaticSession }
+5*struct { F uintptr; X0 []*slowdns.automaticSession }
+W*struct { F uintptr; X0 func(*slowdns.automaticSession); X1 *slowdns.automaticSession }
+dev/epro/slowdns/DNSPacketConn
+dev/epro/slowdns/HTTPPacketConn
+dev/epro/slowdns/TLSPacketConn
+observeSTQueryReply
+q*struct { F uintptr; X0 *sync.WaitGroup; X1 *net.TCPConn; X2 *slowdns.sessionPool; X3 *slowdns.automaticSession }
+shortTXTCalibrationProof
+type:.eq.www.bamsoftware.com/git/dnstt.git/slowdns.calibrationQuality
+writeExtendedSTQuery
+writeSTWire
+www.bamsoftware.com/git/dnstt.git/slowdns.(*DNSPacketConn).observeSTQueryReply
+www.bamsoftware.com/git/dnstt.git/slowdns.(*DNSPacketConn).startAuthenticatedShortTXTPolling
+www.bamsoftware.com/git/dnstt.git/slowdns.(*DNSPacketConn).writeExtendedSTQuery
+www.bamsoftware.com/git/dnstt.git/slowdns.(*DNSPacketConn).writeSTWire
+www.bamsoftware.com/git/dnstt.git/slowdns.(*automaticSession).shortTXTCalibrationProof
+www.bamsoftware.com/git/dnstt.git/slowdns.(*automaticSession).shortTXTCalibrationProof.deferwrap1
+www.bamsoftware.com/git/dnstt.git/slowdns.(*calibrationSearch).improveEDNS
+www.bamsoftware.com/git/dnstt.git/slowdns.(*calibrationSearch).improveQName
+www.bamsoftware.com/git/dnstt.git/slowdns.DNSPacketConn.Close
+www.bamsoftware.com/git/dnstt.git/slowdns.DNSPacketConn.LocalAddr
+www.bamsoftware.com/git/dnstt.git/slowdns.DNSPacketConn.OutgoingQueue
+www.bamsoftware.com/git/dnstt.git/slowdns.DNSPacketConn.QueueIncoming
+www.bamsoftware.com/git/dnstt.git/slowdns.DNSPacketConn.ReadFrom
+www.bamsoftware.com/git/dnstt.git/slowdns.DNSPacketConn.ResponseQueues
+www.bamsoftware.com/git/dnstt.git/slowdns.DNSPacketConn.SetDeadline
+www.bamsoftware.com/git/dnstt.git/slowdns.DNSPacketConn.SetReadDeadline
+www.bamsoftware.com/git/dnstt.git/slowdns.DNSPacketConn.SetWriteDeadline
+www.bamsoftware.com/git/dnstt.git/slowdns.DNSPacketConn.Stash
+www.bamsoftware.com/git/dnstt.git/slowdns.DNSPacketConn.Unstash
+www.bamsoftware.com/git/dnstt.git/slowdns.DNSPacketConn.WriteTo
+www.bamsoftware.com/git/dnstt.git/slowdns.HTTPPacketConn.LocalAddr
+www.bamsoftware.com/git/dnstt.git/slowdns.HTTPPacketConn.OutgoingQueue
+www.bamsoftware.com/git/dnstt.git/slowdns.HTTPPacketConn.QueueIncoming
+www.bamsoftware.com/git/dnstt.git/slowdns.HTTPPacketConn.ReadFrom
+www.bamsoftware.com/git/dnstt.git/slowdns.HTTPPacketConn.ResponseQueues
+www.bamsoftware.com/git/dnstt.git/slowdns.HTTPPacketConn.SetDeadline
+www.bamsoftware.com/git/dnstt.git/slowdns.HTTPPacketConn.SetReadDeadline
+www.bamsoftware.com/git/dnstt.git/slowdns.HTTPPacketConn.SetWriteDeadline
+www.bamsoftware.com/git/dnstt.git/slowdns.HTTPPacketConn.Stash
+www.bamsoftware.com/git/dnstt.git/slowdns.HTTPPacketConn.Unstash
+www.bamsoftware.com/git/dnstt.git/slowdns.HTTPPacketConn.WriteTo
+www.bamsoftware.com/git/dnstt.git/slowdns.StartBondedSessionsWithSocketProtector
+www.bamsoftware.com/git/dnstt.git/slowdns.StartCalibratedLimitedSessionsWithSocketProtector
+www.bamsoftware.com/git/dnstt.git/slowdns.StartCalibratedSessionsWithSocketProtector
+www.bamsoftware.com/git/dnstt.git/slowdns.StartConfiguredSessionsWithSocketProtector
+www.bamsoftware.com/git/dnstt.git/slowdns.StartLimitedSessionsWithSocketProtector
+www.bamsoftware.com/git/dnstt.git/slowdns.StartResolverSelectedSessionsWithSocketProtector
+www.bamsoftware.com/git/dnstt.git/slowdns.TLSPacketConn.LocalAddr
+www.bamsoftware.com/git/dnstt.git/slowdns.TLSPacketConn.OutgoingQueue
+www.bamsoftware.com/git/dnstt.git/slowdns.TLSPacketConn.QueueIncoming
+www.bamsoftware.com/git/dnstt.git/slowdns.TLSPacketConn.ReadFrom
+www.bamsoftware.com/git/dnstt.git/slowdns.TLSPacketConn.ResponseQueues
+www.bamsoftware.com/git/dnstt.git/slowdns.TLSPacketConn.SetDeadline
+www.bamsoftware.com/git/dnstt.git/slowdns.TLSPacketConn.SetReadDeadline
+www.bamsoftware.com/git/dnstt.git/slowdns.TLSPacketConn.WriteTo
+www.bamsoftware.com/git/dnstt.git/slowdns.calibrateLimits
+www.bamsoftware.com/git/dnstt.git/slowdns.calibrateShortRecordPair
+www.bamsoftware.com/git/dnstt.git/slowdns.calibrationEDNSCandidates
+www.bamsoftware.com/git/dnstt.git/slowdns.calibrationQuality.goodput
+www.bamsoftware.com/git/dnstt.git/slowdns.calibrationQuality.improves
+www.bamsoftware.com/git/dnstt.git/slowdns.calibrationQuality.stable
+www.bamsoftware.com/git/dnstt.git/slowdns.calibrationResponseTier
+www.bamsoftware.com/git/dnstt.git/slowdns.unverifiedExtendedSTError.Error
+www.bamsoftware.com/git/dnstt.git/slowdns.unverifiedExtendedSTError.Unwrap

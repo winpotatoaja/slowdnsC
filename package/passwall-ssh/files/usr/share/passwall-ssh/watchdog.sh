@@ -1,0 +1,268 @@
+#!/bin/sh
+
+LOG="/tmp/etc/passwall-ssh.log"
+ENV_FILE="/usr/share/passwall-ssh/passwall-ssh.env"
+PAYLOAD_FILE="/usr/share/passwall-ssh/passwall-ssh.payload"
+CORE_BIN="/usr/bin/passwall-ssh-core"
+CORE_PID_FILE="/var/run/passwall-ssh-core.pid"
+TUN_ENGINE_PID="/var/run/passwall-ssh-tun2socks.pid"
+RETRY_FILE="/tmp/etc/passwall-ssh.retry"
+STATE_FILE="/tmp/etc/passwall-ssh.state"
+AUTH_FAILED_FILE="/tmp/etc/passwall-ssh.auth_failed"
+KEX_FAILED_FILE="/tmp/etc/passwall-ssh.kex_failed"
+NEED_RESTART_FILE="/tmp/etc/passwall-ssh.need_restart"
+
+write_state() {
+    printf '%s\n' "$1" > "$STATE_FILE.tmp"
+    mv "$STATE_FILE.tmp" "$STATE_FILE"
+}
+
+get_upstream_route4() {
+    ip -4 route show default 2>/dev/null | awk '$0 !~ /dev tun0/ { print; exit }'
+}
+
+get_upstream_route6() {
+    ip -6 route show default 2>/dev/null | awk '$0 !~ /dev tun0/ { print; exit }'
+}
+
+get_upstream_default() {
+    _route=$(get_upstream_route4)
+    [ -n "$_route" ] || _route=$(get_upstream_route6)
+    printf '%s\n' "$_route"
+}
+
+get_upstream_if() {
+    get_upstream_default | awk '{
+        for (i = 1; i <= NF; i++) if ($i == "dev") { print $(i + 1); exit }
+    }'
+}
+
+get_gateway_ip() {
+    _gw=$(get_upstream_default | awk '{
+        for (i = 1; i <= NF; i++) if ($i == "via") { print $(i + 1); exit }
+    }')
+    [ -n "$_gw" ] || _gw="on-link"
+    printf '%s\n' "$_gw"
+}
+
+pid_is_running() {
+    local PID="$1"
+    local PID_STATE
+    case "$PID" in
+        ""|*[!0-9]*) return 1 ;;
+    esac
+    [ -r "/proc/$PID/stat" ] || return 1
+    PID_STATE="$(awk '{print $3}' "/proc/$PID/stat" 2>/dev/null)"
+    [ -n "$PID_STATE" ] && [ "$PID_STATE" != "Z" ] && [ "$PID_STATE" != "X" ]
+}
+
+log() {
+    echo "<span color=\"#3C86AB\">[$(date '+%Y-%m-%d %H:%M:%S')] $*</span>" >> "$LOG"
+}
+
+trigger_stop() {
+    [ "$1" = "quiet" ] || log "Service stopped by Watchdog."
+    rm -f "$RETRY_FILE"
+    /etc/init.d/passwall-ssh stop &
+    exit 0
+}
+
+wait_for_upstream() {
+    local UPSTREAM_IF
+    local GW_IP
+    UPSTREAM_IF="$(get_upstream_if)"
+    GW_IP="$(get_gateway_ip)"
+
+    if [ -z "$UPSTREAM_IF" ] || [ -z "$GW_IP" ]; then
+        log "Waiting for Upstream interface & Gateway to be ready..."
+        local i=0
+        while true; do
+            UPSTREAM_IF="$(get_upstream_if)"
+            GW_IP="$(get_gateway_ip)"
+            if [ -n "$UPSTREAM_IF" ] && [ -n "$GW_IP" ]; then
+                log "Upstream recovered on interface ($UPSTREAM_IF) with Gateway ($GW_IP)."
+                sleep 2
+                return 0
+            fi
+            sleep 2
+            i=$((i + 2))
+            if [ "$i" -ge 30 ]; then
+                log "Timeout waiting for Upstream interface to reconnect (30s)!"
+                return 1
+            fi
+        done
+    fi
+    return 0
+}
+
+trigger_restart() {
+    local REASON="$1"
+    local ENABLE
+    ENABLE="$(uci -q get passwall-ssh.main.enabled 2>/dev/null)"
+
+    if [ "$ENABLE" = "1" ]; then
+        local RETRY_COUNT=0
+        [ -f "$RETRY_FILE" ] && RETRY_COUNT="$(cat "$RETRY_FILE")"
+        case "$RETRY_COUNT" in
+            ""|*[!0-9]*) RETRY_COUNT=0 ;;
+        esac
+
+        if [ "$RETRY_COUNT" -ge 30 ]; then
+            log "$REASON"
+            echo "<font color=\"#FFA500\">[$(date '+%Y-%m-%d %H:%M:%S')] WARNING: Service has been forcefully stopped to prevent excessive CPU and RAM usage.</font>" >> "$LOG"
+            echo "<font color=\"#FFA500\">[$(date '+%Y-%m-%d %H:%M:%S')] Please check your network connection, upstream connectivity, server availability, and VPN/SSH configuration before restarting the service.</font>" >> "$LOG"
+            rm -f "$RETRY_FILE"
+            trigger_stop
+        fi
+
+        RETRY_COUNT=$((RETRY_COUNT + 1))
+        echo "$RETRY_COUNT" > "$RETRY_FILE"
+        log "$REASON"
+        log "Preparing Restart (Attempt $RETRY_COUNT/30)"
+        write_state "STARTING"
+        touch /tmp/etc/passwall-ssh.is_retry
+
+        /etc/init.d/passwall-ssh restart &
+    else
+        log "$REASON"
+        log "Service Disabled | Stopping Service"
+        write_state "STOPPING"
+        rm -f "$RETRY_FILE"
+        /etc/init.d/passwall-ssh stop &
+    fi
+    exit 0
+}
+
+handle_startup_events() {
+    if [ -f "$NEED_RESTART_FILE" ]; then
+        local DETAIL
+        DETAIL="$(head -n 1 "$NEED_RESTART_FILE" 2>/dev/null)"
+        if [ "$DETAIL" = "TLS certificate verification failed" ]; then
+            rm -f "$NEED_RESTART_FILE"
+            trigger_stop quiet
+        fi
+        [ -n "$DETAIL" ] && echo "<font color=\"#FFFF00\">[$(date '+%Y-%m-%d %H:%M:%S')] [FAILURE] $DETAIL</font>" >> "$LOG"
+        rm -f "$NEED_RESTART_FILE"
+        trigger_restart "Restarting Service..."
+    fi
+
+    if [ -f "$AUTH_FAILED_FILE" ]; then
+        echo "<font color=\"#FFA500\">[$(date '+%Y-%m-%d %H:%M:%S')] [FAILED] Check Username/Password</font>" >> "$LOG"
+        rm -f "$AUTH_FAILED_FILE"
+        trigger_stop
+    fi
+
+    if [ -f "$KEX_FAILED_FILE" ]; then
+        local SRV_LOG
+        SRV_LOG="$(head -n 1 "$KEX_FAILED_FILE" 2>/dev/null)"
+        [ -n "$SRV_LOG" ] && log "[SERVER LOG] $SRV_LOG"
+        rm -f "$KEX_FAILED_FILE"
+        trigger_restart "Connection closed by server (KEX Failed) during initialization!"
+    fi
+}
+
+# IPv6 is a supported client-side address family. Do not stop the service
+# merely because the WAN has a global IPv6 address or default route.
+
+wait_port() {
+    local PORT="$1"
+    local TIMEOUT="$2"
+    local i=0
+
+    while true; do
+        handle_startup_events
+
+        if netstat -tln 2>/dev/null | grep -q ":$PORT "; then
+            return 0
+        fi
+
+        CORE_PID="$(cat "$CORE_PID_FILE" 2>/dev/null)"
+        if ! pid_is_running "$CORE_PID"; then
+            trigger_restart "passwall-ssh-core stopped before SOCKS5 became ready."
+        fi
+
+        sleep 1
+        i=$((i + 1))
+        if [ "$i" -ge "$TIMEOUT" ]; then
+            trigger_restart "Port $PORT Timeout / Failed to Open!"
+        fi
+    done
+}
+
+log "Checking upstream IPv4/IPv6 route..."
+write_state "STARTING"
+wait_for_upstream || trigger_restart "Upstream/Gateway not ready at startup!"
+INITIAL_UPSTREAM_ROUTE4="$(get_upstream_route4)"
+INITIAL_UPSTREAM_ROUTE6="$(get_upstream_route6)"
+
+if [ ! -x "$CORE_BIN" ]; then
+    trigger_restart "passwall-ssh-core binary was not found."
+fi
+if [ ! -r "$ENV_FILE" ] || [ ! -r "$PAYLOAD_FILE" ]; then
+    trigger_restart "passwall-ssh-core runtime configuration files are unavailable."
+fi
+
+rm -f "$AUTH_FAILED_FILE" "$KEX_FAILED_FILE" "$NEED_RESTART_FILE"
+"$CORE_BIN" -env "$ENV_FILE" -payload-file "$PAYLOAD_FILE" -log "$LOG" >/dev/null 2>>"$LOG" &
+CORE_PID=$!
+echo "$CORE_PID" > "$CORE_PID_FILE"
+
+sleep 1
+wait_port 1080 60
+
+/usr/share/passwall-ssh/passwall-ssh.sh start &
+
+LOOP_COUNTER=0
+STABLE_RESET_DONE=0
+while true; do
+    sleep 2
+    LOOP_COUNTER=$((LOOP_COUNTER + 1))
+
+    if [ "$STABLE_RESET_DONE" = "0" ] &&
+       [ "$(cat "$STATE_FILE" 2>/dev/null)" = "CONNECTED" ]; then
+        rm -f "$RETRY_FILE"
+        STABLE_RESET_DONE=1
+    fi
+
+    handle_startup_events
+
+    CURRENT_UPSTREAM_ROUTE4="$(get_upstream_route4)"
+    CURRENT_UPSTREAM_ROUTE6="$(get_upstream_route6)"
+
+    if [ -z "$CURRENT_UPSTREAM_ROUTE4" ] && [ -z "$CURRENT_UPSTREAM_ROUTE6" ]; then
+        trigger_restart "Upstream IPv4/IPv6 default route disconnected!"
+    fi
+    if [ "$CURRENT_UPSTREAM_ROUTE4" != "$INITIAL_UPSTREAM_ROUTE4" ]; then
+        trigger_restart "Upstream IPv4 route changed ($INITIAL_UPSTREAM_ROUTE4 -> $CURRENT_UPSTREAM_ROUTE4)!"
+    fi
+    if [ "$CURRENT_UPSTREAM_ROUTE6" != "$INITIAL_UPSTREAM_ROUTE6" ]; then
+        trigger_restart "Upstream IPv6 route changed ($INITIAL_UPSTREAM_ROUTE6 -> $CURRENT_UPSTREAM_ROUTE6)!"
+    fi
+
+    if [ -f "$CORE_PID_FILE" ]; then
+        CORE_PID="$(cat "$CORE_PID_FILE" 2>/dev/null)"
+        if ! pid_is_running "$CORE_PID"; then
+            trigger_restart "[FATAL] passwall-ssh-core crashed or died!"
+        fi
+    else
+        trigger_restart "[FATAL] passwall-ssh-core PID file disappeared!"
+    fi
+
+    if [ -f "$TUN_ENGINE_PID" ]; then
+        TUN_PID="$(cat "$TUN_ENGINE_PID" 2>/dev/null)"
+        if ! pid_is_running "$TUN_PID"; then
+            trigger_restart "[FATAL] HEV TUN engine crashed or died!"
+        fi
+    fi
+
+
+    if [ "$LOOP_COUNTER" -ge 150 ]; then
+        TEMP_LOG="$(mktemp)"
+        if [ -f "$LOG" ]; then
+            tail -n 100 "$LOG" > "$TEMP_LOG"
+            cat "$TEMP_LOG" > "$LOG"
+        fi
+        rm -f "$TEMP_LOG"
+        LOOP_COUNTER=0
+    fi
+done

@@ -1,0 +1,907 @@
+name: Engine B Android Emulator Runtime Inspection
+
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: Direct HTTPS download URL for the exact Engine-B.apk (not a landing page)
+        required: true
+        default: https://dev.1forcrkuota.com/downloads/1FTunnel-v0.7.26-build152.apk?v=518d5ff51d47
+        type: string
+      apk_sha256:
+        description: SHA-256 of the APK to install
+        required: true
+        default: 518d5ff51d47542d7cb7f44f6ba9426aafcddcfb858ebb7954eec5c227214819
+        type: string
+      test_adoptable_storage:
+        description: Also try moving the app to emulator adoptable storage (/mnt/expand)
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  engineb-android-runtime:
+    name: Install Engine B on Android 15 emulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Prepare output directory
+        run: mkdir -p engineb-android-runtime
+
+      - name: Download and verify Engine B APK
+        env:
+          APK_URL: ${{ inputs.apk_url || 'https://dev.1forcrkuota.com/downloads/1FTunnel-v0.7.26-build152.apk?v=518d5ff51d47' }}
+          APK_SHA256: ${{ inputs.apk_sha256 || '518d5ff51d47542d7cb7f44f6ba9426aafcddcfb858ebb7954eec5c227214819' }}
+          APK_PATH: ${{ runner.temp }}/Engine-B.apk
+        run: |
+          set -Eeuo pipefail
+          [[ "$APK_URL" == https://* ]]
+          [[ "$APK_SHA256" =~ ^[A-Fa-f0-9]{64}$ ]]
+          curl --fail --location --silent --show-error --retry 3 --max-filesize 80000000 \
+            --output "$APK_PATH" "$APK_URL"
+          printf '%s  %s\n' "$APK_SHA256" "$APK_PATH" | sha256sum --check --strict
+          unzip -Z1 "$APK_PATH" | grep -E '^lib/(arm64-v8a|armeabi-v7a)/' \
+            > engineb-android-runtime/apk-native-abis.txt
+          printf 'APK SHA-256 verified: %s\n' "$APK_SHA256" \
+            > engineb-android-runtime/apk-verification.txt
+
+      - name: Enable KVM permissions
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Prepare emulator inspection script
+        env:
+          EMULATOR_SCRIPT: |
+            set -eu
+            OUT="$GITHUB_WORKSPACE/engineb-android-runtime"
+            PACKAGE="com.oneftunnel.app"
+            mkdir -p "$OUT"
+            
+            adb wait-for-device
+            BOOTED=""
+            for ATTEMPT in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+              BOOTED="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+              if [ "$BOOTED" = "1" ]; then
+                break
+              fi
+              sleep 3
+            done
+            if [ "$BOOTED" != "1" ]; then
+              echo "Android emulator did not report boot completion"
+              adb devices -l > "$OUT/adb-devices.txt" 2>&1 || true
+              false
+            fi
+            
+            ABI_LIST="$(adb shell getprop ro.product.cpu.abilist | tr -d '\r')"
+            ABI_LIST64="$(adb shell getprop ro.product.cpu.abilist64 | tr -d '\r')"
+            NATIVE_BRIDGE="$(adb shell getprop ro.dalvik.vm.native.bridge | tr -d '\r')"
+            {
+              printf 'Android API: '; adb shell getprop ro.build.version.sdk
+              printf 'Android release: '; adb shell getprop ro.build.version.release
+              printf 'ABI list: %s\n' "$ABI_LIST"
+              printf '64-bit ABI list: %s\n' "$ABI_LIST64"
+              printf 'Native bridge: %s\n' "$NATIVE_BRIDGE"
+            } | tee "$OUT/emulator-runtime.txt"
+            
+            case "$ABI_LIST" in
+              *arm64-v8a*) ;;
+              *)
+                echo "Emulator ABI list does not advertise arm64-v8a: $ABI_LIST" | tee "$OUT/abi-error.txt"
+                false
+                ;;
+            esac
+            
+            if adb install --abi arm64-v8a "$APK_PATH" > "$OUT/install-internal.log" 2>&1; then
+              INSTALL_OK="true"
+              cat "$OUT/install-internal.log"
+            else
+              INSTALL_OK="false"
+              cat "$OUT/install-internal.log"
+            fi
+            
+            INITIAL_PATH=""
+            if [ "$INSTALL_OK" = "true" ]; then
+              adb shell pm path "$PACKAGE" | tr -d '\r' | tee "$OUT/installed-path-internal.txt"
+              INITIAL_PATH="$(adb shell pm path "$PACKAGE" | tr -d '\r' | head -n 1 | sed 's/^package://')"
+              adb shell pm list packages -U "$PACKAGE" | tr -d '\r' | tee "$OUT/package-uid-internal.txt"
+              adb shell dumpsys package "$PACKAGE" \
+                | grep -E 'versionName=|versionCode=|userId=|installLocation=|volumeUuid=|primaryCpuAbi=|secondaryCpuAbi=|codePath=|nativeLibraryDir=' \
+                | head -n 30 > "$OUT/package-details-internal.txt" || true
+            
+              adb shell monkey -p "$PACKAGE" 1 > "$OUT/launch-internal.log" 2>&1 || true
+              sleep 5
+              adb logcat -d -v time \
+                | grep -Ei 'com\.oneftunnel\.app|libdnstt|liboneftunnel-security|UnsatisfiedLinkError|linker.*(error|failed)|AndroidRuntime' \
+                | tail -n 250 > "$OUT/logcat-internal-filtered.txt" || true
+            fi
+            
+            AAPT_TOOL="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -type f -name aapt 2>/dev/null | sort | tail -n 1 || true)"
+            if [ -n "$AAPT_TOOL" ]; then
+              "$AAPT_TOOL" dump badging "$APK_PATH" > "$OUT/apk-badging.txt" 2>&1 || true
+              "$AAPT_TOOL" dump xmltree "$APK_PATH" AndroidManifest.xml \
+                | grep -i 'installLocation' > "$OUT/apk-install-location-attribute.txt" || true
+              if [ ! -s "$OUT/apk-install-location-attribute.txt" ]; then
+                echo "android:installLocation attribute absent; Android default is internalOnly" \
+                  > "$OUT/apk-install-location-attribute.txt"
+              fi
+            fi
+            adb shell pm get-install-location > "$OUT/default-install-location.txt" 2>&1 || true
+
+            ADOPTABLE_RESULT="not requested"
+            PM_MOVE_APK_STATUS="not tested"
+            PM_MOVE_APK_OWNER=""
+            EXTERNAL_INSTALL_RESULT="not requested"
+            FINAL_PATH="$INITIAL_PATH"
+            if [ "$INSTALL_OK" = "true" ] && [ "$TEST_ADOPTABLE" = "true" ]; then
+              ADOPTABLE_RESULT="not available"
+              EXTERNAL_INSTALL_RESULT="not attempted"
+              adb shell sm set-force-adoptable true > "$OUT/adoptable-force.log" 2>&1 || true
+              DISK="$(adb shell sm list-disks adoptable 2>/dev/null | tr -d '\r' | awk 'NF {print $1; exit}' || true)"
+              if [ -n "$DISK" ]; then
+                if adb shell sm partition "$DISK" private > "$OUT/adoptable-partition.log" 2>&1; then
+                  UUID=""
+                  for ATTEMPT in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+                    UUID="$(adb shell sm list-volumes all | tr -d '\r' \
+                      | awk '$1 ~ /^private:/ && $2 == "mounted" && $3 != "null" {print $3; exit}' || true)"
+                    if [ -n "$UUID" ]; then
+                      break
+                    fi
+                    sleep 1
+                  done
+                  if [ -n "$UUID" ]; then
+                    echo "$UUID" > "$OUT/adoptable-volume-uuid.txt"
+                    if adb shell pm move-package "$PACKAGE" "$UUID" > "$OUT/adoptable-move.log" 2>&1; then
+                      ADOPTABLE_RESULT="pm move-package returned Success"
+                    else
+                      ADOPTABLE_RESULT="pm move-package failed; see adoptable-move.log"
+                    fi
+
+                    adb shell pm path "$PACKAGE" | tr -d '\r' | tee "$OUT/installed-path-pm-move.txt"
+                    PM_MOVE_PATH="$(adb shell pm path "$PACKAGE" | tr -d '\r' | head -n 1 | sed 's/^package://')"
+                    # The adopted app directory is not readable by the unprivileged shell.
+                    # Switch adbd to root BEFORE checking the APK; otherwise EACCES looks like ENOENT.
+                    adb root > "$OUT/pm-move-adb-root.txt" 2>&1 || true
+                    adb wait-for-device >/dev/null 2>&1 || true
+                    adb shell id > "$OUT/pm-move-shell-identity.txt" 2>&1 || true
+                    adb shell ls -ldn "/mnt/expand/$UUID" "/mnt/expand/$UUID/app" \
+                      > "$OUT/pm-move-adoptable-directory-permissions.txt" 2>&1 || true
+                    adb shell "ls -ln '$PM_MOVE_PATH'" \
+                      > "$OUT/pm-move-apk-ls-root.txt" 2>&1 || true
+                    adb shell "stat -c '%F %s %u %g %a %n' '$PM_MOVE_PATH'" \
+                      > "$OUT/pm-move-apk-stat-root.txt" 2>&1 || true
+                    adb shell "find '/mnt/expand/$UUID/app' -maxdepth 4 -name base.apk -print" \
+                      > "$OUT/pm-move-find-base-apk-root.txt" 2>&1 || true
+                    APP_UID_PM_MOVE="$(adb shell pm list packages -U "$PACKAGE" 2>/dev/null | sed -n 's/.*uid://p' | tr -d '\r' | head -n 1 || true)"
+                    printf '%s\n' "$APP_UID_PM_MOVE" > "$OUT/pm-move-app-uid.txt"
+                    PM_MOVE_CODE_DIR="${PM_MOVE_PATH%/base.apk}"
+                    PM_MOVE_DNSTT_PATH="$(adb shell "find '$PM_MOVE_CODE_DIR' -maxdepth 6 -type f -name libdnstt.so -print" 2>/dev/null | tr -d '\r' | head -n 1 || true)"
+                    if [ -n "$PM_MOVE_DNSTT_PATH" ]; then
+                      PM_MOVE_NATIVE_LIB_DIR="${PM_MOVE_DNSTT_PATH%/libdnstt.so}"
+                    else
+                      PM_MOVE_NATIVE_LIB_DIR="$PM_MOVE_CODE_DIR/lib/arm64"
+                    fi
+                    printf '%s\n' "$PM_MOVE_CODE_DIR" > "$OUT/pm-move-code-dir.txt"
+                    printf '%s\n' "$PM_MOVE_NATIVE_LIB_DIR" > "$OUT/pm-move-native-library-dir.txt"
+                    adb shell "stat -c '%F %s %u %g %a %n' '$PM_MOVE_PATH'" \
+                      > "$OUT/pm-move-apk-stat-before-chown.txt" 2>&1 || true
+                    if adb shell test -d "$PM_MOVE_NATIVE_LIB_DIR"; then
+                      adb shell ls -ln "$PM_MOVE_NATIVE_LIB_DIR" \
+                        > "$OUT/pm-move-native-library-files-before-chown.txt" 2>&1 || true
+                      for LIB in libdnstt.so liboneftunnel-security.so libhev-socks5-tunnel.so; do
+                        adb shell "stat -c '%F %s %u %g %a %n' '$PM_MOVE_NATIVE_LIB_DIR/$LIB'" \
+                          > "$OUT/pm-move-$LIB-stat-before-chown.txt" 2>&1 || true
+                      done
+                    else
+                      printf 'Native library directory not found: %s\n' "$PM_MOVE_NATIVE_LIB_DIR" \
+                        > "$OUT/pm-move-native-library-files-before-chown.txt"
+                    fi
+                    PM_MOVE_APK_STATUS="path not under adopted storage"
+                    case "$PM_MOVE_PATH" in
+                      /mnt/expand/*)
+                        PM_MOVE_APK_STATUS="path reported under adopted storage"
+                        APK_PRESENT="false"
+                        for ATTEMPT in 1 2 3 4 5 6 7 8 9 10; do
+                          if adb shell test -s "$PM_MOVE_PATH"; then
+                            APK_PRESENT="true"
+                            break
+                          fi
+                          sleep 2
+                        done
+                        if [ "$APK_PRESENT" = "true" ]; then
+                          PM_MOVE_APK_STATUS="base.apk exists and is non-empty"
+                          PM_MOVE_APK_OWNER="$(adb shell stat -c %u "$PM_MOVE_PATH" 2>/dev/null | tr -d '\r' || true)"
+                        else
+                          PM_MOVE_APK_STATUS="pm reported adopted path, but base.apk is missing/unreadable"
+                        fi
+                        ;;
+                    esac
+
+                    # Controlled, emulator-only ownership experiment:
+                    # record PackageManager's system ownership, then change only base.apk UID
+                    # to the app UID (retain group/mode/content) and verify the result.
+                    PM_MOVE_APK_OWNER_BEFORE="$(adb shell stat -c %u "$PM_MOVE_PATH" 2>/dev/null | tr -d '\r' || true)"
+                    PM_MOVE_APK_GROUP_BEFORE="$(adb shell stat -c %g "$PM_MOVE_PATH" 2>/dev/null | tr -d '\r' || true)"
+                    PM_MOVE_APK_MODE_BEFORE="$(adb shell stat -c %a "$PM_MOVE_PATH" 2>/dev/null | tr -d '\r' || true)"
+                    PM_MOVE_APK_CHOWN_RESULT="not attempted"
+                    PM_MOVE_APK_OWNER_AFTER="$PM_MOVE_APK_OWNER_BEFORE"
+                    if [ "$PM_MOVE_APK_STATUS" = "base.apk exists and is non-empty" ] && [ -n "$APP_UID_PM_MOVE" ]; then
+                      if adb shell chown "$APP_UID_PM_MOVE" "$PM_MOVE_PATH" > "$OUT/pm-move-apk-chown.log" 2>&1; then
+                        PM_MOVE_APK_CHOWN_RESULT="chown command succeeded"
+                      else
+                        PM_MOVE_APK_CHOWN_RESULT="chown command failed"
+                      fi
+                      PM_MOVE_APK_OWNER_AFTER="$(adb shell stat -c %u "$PM_MOVE_PATH" 2>/dev/null | tr -d '\r' || true)"
+                      adb shell stat -c '%F %s %u %g %a %n' "$PM_MOVE_PATH" \
+                        > "$OUT/pm-move-apk-stat-after-chown.txt" 2>&1 || true
+                      adb shell ls -ln "$PM_MOVE_PATH" \
+                        > "$OUT/pm-move-apk-ls-after-chown.txt" 2>&1 || true
+                    fi
+                    {
+                      printf 'app_uid=%s\n' "$APP_UID_PM_MOVE"
+                      printf 'apk_owner_uid_before=%s\n' "$PM_MOVE_APK_OWNER_BEFORE"
+                      printf 'apk_group_gid_before=%s\n' "$PM_MOVE_APK_GROUP_BEFORE"
+                      printf 'apk_mode_before=%s\n' "$PM_MOVE_APK_MODE_BEFORE"
+                      printf 'chown_result=%s\n' "$PM_MOVE_APK_CHOWN_RESULT"
+                      printf 'apk_owner_uid_after=%s\n' "$PM_MOVE_APK_OWNER_AFTER"
+                      if [ -n "$APP_UID_PM_MOVE" ] && [ "$APP_UID_PM_MOVE" = "$PM_MOVE_APK_OWNER_AFTER" ]; then
+                        printf 'ownership_gate_metadata=APK owner now matches app UID; native keypair/runtime selection still unconfirmed\n'
+                      else
+                        printf 'ownership_gate_metadata=APK owner still does not match app UID\n'
+                      fi
+                    } > "$OUT/pm-move-ownership-experiment.txt"
+                    PM_MOVE_APK_OWNER="$PM_MOVE_APK_OWNER_AFTER"
+                    printf '%s\n' "$PM_MOVE_APK_STATUS" > "$OUT/pm-move-apk-status.txt"
+                    printf '%s\n' "$PM_MOVE_APK_OWNER" > "$OUT/pm-move-apk-owner-uid.txt"
+                    adb shell dumpsys package "$PACKAGE" \
+                      | grep -E 'versionName=|versionCode=|userId=|installLocation=|volumeUuid=|primaryCpuAbi=|secondaryCpuAbi=|codePath=|nativeLibraryDir=' \
+                      | head -n 40 > "$OUT/package-details-pm-move.txt" || true
+                    adb shell sm list-volumes all | tr -d '\r' > "$OUT/adoptable-volumes-after-move.txt" || true
+                    adb shell "ls -la '/mnt/expand/$UUID/app'" \
+                      > "$OUT/adoptable-app-directory-after-move.txt" 2>&1 || true
+                    adb logcat -d -v time -b all \
+                      | grep -Ei 'PackageManager|PackageInstaller|installd|vold|StorageManager|com\.oneftunnel\.app|INSTALL_FAILED|Failed to move|movePackage|incfs' \
+                      | tail -n 700 > "$OUT/logcat-pm-move.txt" || true
+
+                    # Inspect the app while it is still installed on adopted storage.
+                    # This preserves the PM-moved path long enough to test launch/native loading.
+                    if [ "$PM_MOVE_APK_STATUS" = "base.apk exists and is non-empty" ]; then
+                      adb shell dumpsys package "$PACKAGE" > "$OUT/package-dumpsys-pm-move-full.txt" 2>&1 || true
+                      # PM move's code path is known from pm path; derive the extracted native dir
+                      # directly because dumpsys formatting may omit nativeLibraryDir on this build.
+                      PM_MOVE_NATIVE_LIB_DIR="${PM_MOVE_NATIVE_LIB_DIR:-$PM_MOVE_CODE_DIR/lib/arm64}"
+                      printf '%s\n' "$PM_MOVE_NATIVE_LIB_DIR" > "$OUT/pm-move-native-library-dir.txt"
+                      if [ -n "$PM_MOVE_NATIVE_LIB_DIR" ]; then
+                        adb shell ls -ln "$PM_MOVE_NATIVE_LIB_DIR" \
+                          > "$OUT/pm-move-native-library-files.txt" 2>&1 || true
+                        for LIB in libdnstt.so liboneftunnel-security.so libhev-socks5-tunnel.so; do
+                          adb shell stat -c %u "$PM_MOVE_NATIVE_LIB_DIR/$LIB" \
+                            > "$OUT/pm-move-$LIB-owner-uid.txt" 2>&1 || true
+                        done
+                      fi
+
+                      adb shell pm grant "$PACKAGE" android.permission.POST_NOTIFICATIONS \
+                        > "$OUT/pm-move-notification-grant.txt" 2>&1 || true
+                      adb logcat -c 2>/dev/null || true
+                      adb shell monkey -p "$PACKAGE" 1 \
+                        > "$OUT/pm-move-launch.log" 2>&1 || true
+                      sleep 6
+                      adb shell uiautomator dump /sdcard/engineb-adopted-first.xml \
+                        > "$OUT/pm-move-ui-first-dump.log" 2>&1 || true
+                      adb shell cat /sdcard/engineb-adopted-first.xml \
+                        > "$OUT/pm-move-ui-first.xml" 2>&1 || true
+                      if grep -q 'languageIndonesianButton' "$OUT/pm-move-ui-first.xml"; then
+                        adb shell input tap 540 1265 || true
+                        sleep 5
+                      fi
+                      adb shell dumpsys activity activities \
+                        | grep -Ei 'topResumedActivity|mResumedActivity|com[.]oneftunnel[.]app' \
+                        | tail -n 40 > "$OUT/pm-move-activity-state.txt" || true
+                      adb shell uiautomator dump /sdcard/engineb-adopted-home.xml \
+                        > "$OUT/pm-move-home-dump.log" 2>&1 || true
+                      adb shell cat /sdcard/engineb-adopted-home.xml \
+                        > "$OUT/pm-move-home.xml" 2>&1 || true
+                      adb exec-out screencap -p > "$OUT/pm-move-home.png" 2>/dev/null || true
+
+                      if grep -q 'topResumedActivity=.*com[.]oneftunnel[.]app' "$OUT/pm-move-activity-state.txt" \
+                        && ! grep -q 'languageIndonesianButton' "$OUT/pm-move-home.xml"; then
+                        adb shell input tap 770 2160 || true
+                        sleep 4
+                        adb shell uiautomator dump /sdcard/engineb-adopted-config.xml \
+                          > "$OUT/pm-move-config-dump.log" 2>&1 || true
+                        adb shell cat /sdcard/engineb-adopted-config.xml \
+                          > "$OUT/pm-move-config.xml" 2>&1 || true
+                        adb exec-out screencap -p > "$OUT/pm-move-config.png" 2>/dev/null || true
+
+                        # The app does not resolve ssh:// intents. Inspect its own Config actions menu.
+                        # Derive the button center from the actual UIAutomator bounds to avoid status-bar inset drift.
+                        CONFIG_ACTIONS_NODE="$(tr '>' '\\n' < "$OUT/pm-move-config.xml" \
+                          | grep -m 1 'resource-id="com.oneftunnel.app:id/configActionsToggleButton"' || true)"
+                        CONFIG_ACTIONS_BOUNDS="$(printf '%s\\n' "$CONFIG_ACTIONS_NODE" \
+                          | sed -n 's/.*bounds="\\[\\([0-9][0-9]*\\),\\([0-9][0-9]*\\)\\]\\[\\([0-9][0-9]*\\),\\([0-9][0-9]*\\)\\]".*/\\1 \\2 \\3 \\4/p')"
+                        if [ -n "$CONFIG_ACTIONS_BOUNDS" ]; then
+                          set -- $CONFIG_ACTIONS_BOUNDS
+                          CONFIG_ACTIONS_X=$((($1 + $3) / 2))
+                          CONFIG_ACTIONS_Y=$((($2 + $4) / 2))
+                          printf 'tap_x=%s tap_y=%s bounds=%s\\n' "$CONFIG_ACTIONS_X" "$CONFIG_ACTIONS_Y" "$CONFIG_ACTIONS_BOUNDS" \
+                            > "$OUT/config-actions-tap-coordinate.txt"
+                          adb shell input tap "$CONFIG_ACTIONS_X" "$CONFIG_ACTIONS_Y" || true
+                          sleep 2
+                        else
+                          echo "Could not derive Aksi Config button bounds from UIAutomator XML." \
+                            > "$OUT/config-actions-tap-coordinate.txt"
+                        fi
+                        adb shell uiautomator dump /sdcard/engineb-config-actions.xml \
+                          > "$OUT/config-actions-dump.log" 2>&1 || true
+                        adb shell cat /sdcard/engineb-config-actions.xml \
+                          > "$OUT/config-actions.xml" 2>&1 || true
+                        adb exec-out screencap -p > "$OUT/config-actions.png" 2>/dev/null || true
+
+                        # Exercise the real Engine-B SSH URI importer with non-working placeholder
+                        # SSH credentials. The goal is to initialize SlowDNS/XQ/Noise only;
+                        # no real account password is stored in this workflow.
+                        SLOWDNS_TEST_URI='ssh://engineb-probe:invalid@sgt.vipreem.my.id:22?slowdns=ns-sgt.vipreem.my.id&slowdnskey=0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12'
+                        adb shell "cmd package query-activities --brief -a android.intent.action.VIEW -d '$SLOWDNS_TEST_URI'" \
+                          > "$OUT/slowdns-uri-handler-query.txt" 2>&1 || true
+                        adb shell "am start -W -a android.intent.action.VIEW -d '$SLOWDNS_TEST_URI'" \
+                          > "$OUT/slowdns-uri-import-start.txt" 2>&1 || true
+                        sleep 5
+                        adb shell uiautomator dump /sdcard/engineb-slowdns-import.xml \
+                          > "$OUT/slowdns-uri-import-dump.log" 2>&1 || true
+                        adb shell cat /sdcard/engineb-slowdns-import.xml \
+                          > "$OUT/slowdns-uri-import.xml" 2>&1 || true
+                        adb exec-out screencap -p > "$OUT/slowdns-uri-import.png" 2>/dev/null || true
+
+                        if grep -q 'sgt.vipreem.my.id' "$OUT/slowdns-uri-import.xml"; then
+                          echo "SSH URI import produced a UI containing the requested SlowDNS host." \
+                            > "$OUT/slowdns-uri-import-assessment.txt"
+                          adb shell input tap 310 2175 || true
+                          sleep 3
+                          adb shell uiautomator dump /sdcard/engineb-slowdns-home.xml \
+                            > "$OUT/slowdns-home-before-connect-dump.log" 2>&1 || true
+                          adb shell cat /sdcard/engineb-slowdns-home.xml \
+                            > "$OUT/slowdns-home-before-connect.xml" 2>&1 || true
+                          if grep -q 'sgt.vipreem.my.id' "$OUT/slowdns-home-before-connect.xml" \
+                            && ! grep -q 'Belum ada config' "$OUT/slowdns-home-before-connect.xml"; then
+                            adb logcat -c 2>/dev/null || true
+                            adb shell input tap 535 530 || true
+                            sleep 4
+                            adb shell uiautomator dump /sdcard/engineb-slowdns-connect-dialog.xml \
+                              > "$OUT/slowdns-connect-dialog-dump.log" 2>&1 || true
+                            adb shell cat /sdcard/engineb-slowdns-connect-dialog.xml \
+                              > "$OUT/slowdns-connect-dialog.xml" 2>&1 || true
+                            adb exec-out screencap -p > "$OUT/slowdns-connect-dialog.png" 2>/dev/null || true
+                            if grep -qi 'connection request' "$OUT/slowdns-connect-dialog.xml"; then
+                              VPN_TAP="$(python3 - "$OUT/slowdns-connect-dialog.xml" <<'PY'
+            import re, sys, xml.etree.ElementTree as ET
+            root = ET.parse(sys.argv[1]).getroot()
+            for node in root.iter("node"):
+                label = " ".join((node.attrib.get("text",""), node.attrib.get("content-desc",""))).strip().lower()
+                if label in {"ok", "allow", "izin", "izinkan", "start"} or label.endswith(" allow"):
+                    bounds = node.attrib.get("bounds","")
+                    m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", bounds)
+                    if m:
+                        x1,y1,x2,y2 = map(int,m.groups())
+                        print((x1+x2)//2, (y1+y2)//2)
+                        break
+            PY
+            )"
+                              if [ -n "$VPN_TAP" ]; then
+                                adb shell input tap $VPN_TAP || true
+                              fi
+                            fi
+                            sleep 15
+                            adb shell dumpsys activity activities \
+                              | grep -Ei 'topResumedActivity|mResumedActivity|com[.]oneftunnel[.]app|vpndialog' \
+                              | tail -n 50 > "$OUT/slowdns-activity-after-connect.txt" || true
+                            adb shell uiautomator dump /sdcard/engineb-slowdns-after-connect.xml \
+                              > "$OUT/slowdns-after-connect-dump.log" 2>&1 || true
+                            adb shell cat /sdcard/engineb-slowdns-after-connect.xml \
+                              > "$OUT/slowdns-after-connect.xml" 2>&1 || true
+                            adb exec-out screencap -p > "$OUT/slowdns-after-connect.png" 2>/dev/null || true
+                            adb shell pidof "$PACKAGE" | tr -d '\r' > "$OUT/slowdns-app-pid-after-connect.txt" || true
+                            SLOWDNS_PID="$(adb shell pidof "$PACKAGE" 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)"
+                            if [ -n "$SLOWDNS_PID" ]; then
+                              adb shell "grep -Ei 'libdnstt|liboneftunnel|libhev|libndk_translation|linker' /proc/$SLOWDNS_PID/maps" \
+                                > "$OUT/slowdns-process-native-maps.txt" 2>&1 || true
+                            fi
+                            adb logcat -d -v time -b all \
+                              | grep -Ei 'com[.]oneftunnel[.]app|libdnstt|liboneftunnel-security|libhev|Noise|XQ|dnstt|slowdns|VPNService|UnsatisfiedLinkError|linker|NativeBridge|FATAL EXCEPTION|GoLog' \
+                              | tail -n 1600 > "$OUT/slowdns-connect-logcat.txt" || true
+                            adb shell dumpsys connectivity > "$OUT/slowdns-connectivity.txt" 2>&1 || true
+                            adb shell dumpsys vpn > "$OUT/slowdns-vpn-state.txt" 2>&1 || true
+                          else
+                            echo "URI did not create a selectable config on the Home screen." \
+                              > "$OUT/slowdns-uri-import-assessment.txt"
+                          fi
+                        else
+                          echo "No SlowDNS host detected in URI import screen; no connection attempt was made." \
+                            > "$OUT/slowdns-uri-import-assessment.txt"
+                        fi
+                      else
+                        echo "Skipped Config tab: app was not at home or language dialog remained visible." \
+                          > "$OUT/pm-move-config-skipped.txt"
+                      fi
+
+                      adb shell pidof "$PACKAGE" | tr -d '\r' > "$OUT/pm-move-app-pid.txt" || true
+                      adb logcat -d -v time -b all \
+                        | grep -Ei 'com[.]oneftunnel[.]app|libdnstt|liboneftunnel-security|libhev|UnsatisfiedLinkError|linker|NativeBridge|ndk_translation|FATAL EXCEPTION|GoLog|dnstt|VPNService' \
+                        | tail -n 900 > "$OUT/pm-move-logcat-native.txt" || true
+                      adb root > "$OUT/pm-move-adb-root.txt" 2>&1 || true
+                      adb wait-for-device >/dev/null 2>&1 || true
+                      PM_MOVE_PID="$(adb shell pidof "$PACKAGE" 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)"
+                      if [ -n "$PM_MOVE_PID" ]; then
+                        adb shell "grep -Ei 'libdnstt|liboneftunnel|libhev|libndk_translation|linker' /proc/$PM_MOVE_PID/maps" \
+                          > "$OUT/pm-move-process-native-maps.txt" 2>&1 || true
+                      else
+                        echo "No app process remained alive after adopted-storage launch." \
+                          > "$OUT/pm-move-process-native-maps.txt"
+                      fi
+                    fi
+
+                    # Try direct external installation using the Android 15-supported install-location option.
+                    # Do not infer success from adb's exit code: verify the final file and path.
+                    adb uninstall "$PACKAGE" > "$OUT/uninstall-before-direct-external.log" 2>&1 || true
+                    adb shell pm set-install-location 2 > "$OUT/set-install-location-external.log" 2>&1 || true
+                    adb shell pm get-install-location > "$OUT/forced-install-location.txt" 2>&1 || true
+                    if adb install --install-location 2 --abi arm64-v8a "$APK_PATH" > "$OUT/install-direct-external.log" 2>&1; then
+                      adb shell pm path "$PACKAGE" | tr -d '\r' | tee "$OUT/installed-path-direct-external.txt"
+                      DIRECT_PATH="$(adb shell pm path "$PACKAGE" | tr -d '\r' | head -n 1 | sed 's/^package://')"
+                      case "$DIRECT_PATH" in
+                        /mnt/expand/*)
+                          if adb shell test -s "$DIRECT_PATH"; then
+                            EXTERNAL_INSTALL_RESULT="adb install --install-location 2 succeeded; adopted base.apk exists"
+                            FINAL_PATH="$DIRECT_PATH"
+                            DIRECT_OWNER="$(adb shell stat -c %u "$DIRECT_PATH" 2>/dev/null | tr -d '\r' || true)"
+                            printf '%s\n' "$DIRECT_OWNER" > "$OUT/direct-external-apk-owner-uid.txt"
+                          else
+                            EXTERNAL_INSTALL_RESULT="adb install --install-location 2 succeeded but adopted base.apk is missing/unreadable"
+                          fi
+                          ;;
+                        *)
+                          EXTERNAL_INSTALL_RESULT="adb install --install-location 2 succeeded but package path is not /mnt/expand"
+                          ;;
+                      esac
+                    else
+                      EXTERNAL_INSTALL_RESULT="adb install --install-location 2 failed; see install-direct-external.log"
+                    fi
+
+                    case "$EXTERNAL_INSTALL_RESULT" in
+                      "adb install --install-location 2 succeeded; adopted base.apk exists")
+                        ;;
+                      *)
+                        adb uninstall "$PACKAGE" > "$OUT/uninstall-after-direct-external.log" 2>&1 || true
+                        adb install --abi arm64-v8a "$APK_PATH" > "$OUT/restore-internal-install.log" 2>&1 || true
+                        adb shell pm path "$PACKAGE" | tr -d '\r' | tee "$OUT/installed-path-restored.txt" || true
+                        FINAL_PATH="$(adb shell pm path "$PACKAGE" | tr -d '\r' | head -n 1 | sed 's/^package://' || true)"
+                        ;;
+                    esac
+                    adb shell dumpsys package "$PACKAGE" \
+                      | grep -E 'versionName=|versionCode=|userId=|installLocation=|volumeUuid=|primaryCpuAbi=|secondaryCpuAbi=|codePath=|nativeLibraryDir=' \
+                      | head -n 40 > "$OUT/package-details-final.txt" || true
+                  else
+                    ADOPTABLE_RESULT="partition created but no mounted private-volume UUID was found"
+                  fi
+                else
+                  ADOPTABLE_RESULT="partition command failed; see adoptable-partition.log"
+                fi
+              fi
+              adb shell sm list-volumes all | tr -d '\r' > "$OUT/adoptable-volumes.txt" || true
+              adb shell sm list-disks adoptable | tr -d '\r' > "$OUT/adoptable-disks.txt" || true
+              printf '%s\n' "$EXTERNAL_INSTALL_RESULT" > "$OUT/forced-external-result.txt"
+            fi
+
+            APP_UID="$(adb shell pm list packages -U "$PACKAGE" 2>/dev/null | sed -n 's/.*uid://p' | tr -d '\r' | head -n 1 || true)"
+            APK_PRESENT_FINAL="false"
+            APK_OWNER=""
+            if [ -n "$FINAL_PATH" ] && adb shell test -s "$FINAL_PATH"; then
+              APK_PRESENT_FINAL="true"
+              APK_OWNER="$(adb shell stat -c %u "$FINAL_PATH" 2>/dev/null | tr -d '\r' || true)"
+            fi
+
+            case "$FINAL_PATH" in
+              /mnt/expand/*)
+                if [ "$APK_PRESENT_FINAL" != "true" ]; then
+                  MODE_ASSESSMENT="Adoptable path is listed, but base.apk is missing/unreadable; IK is not assessable."
+                elif [ -n "$APP_UID" ] && [ "$APP_UID" = "$APK_OWNER" ]; then
+                  MODE_ASSESSMENT="Adoptable APK exists and APK owner matches app UID; path/owner IK gates appear satisfied, but runtime key reconstruction is unconfirmed."
+                else
+                  MODE_ASSESSMENT="Adoptable APK exists, but APK owner does not match app UID; IK ownership gate is not satisfied."
+                fi
+                ;;
+              *)
+                if [ "$APK_PRESENT_FINAL" = "true" ]; then
+                  MODE_ASSESSMENT="Final APK remains in internal storage; NK is expected from the inspected path gate."
+                else
+                  MODE_ASSESSMENT="Final APK path is not under adopted storage and is not readable; Noise mode is not assessable."
+                fi
+                ;;
+            esac
+
+            printf '%s\n' "$APP_UID" > "$OUT/app-uid-final.txt"
+            printf '%s\n' "$APK_OWNER" > "$OUT/apk-owner-uid-final.txt"
+            printf '%s\n' "$APK_PRESENT_FINAL" > "$OUT/apk-present-final.txt"
+            printf '%s\n' "$MODE_ASSESSMENT" > "$OUT/noise-mode-assessment.txt"
+            if [ -n "$FINAL_PATH" ]; then
+              adb shell stat -c %u "$FINAL_PATH" > "$OUT/apk-file-owner-uid-final.txt" 2>&1 || true
+              adb shell stat -c %g "$FINAL_PATH" > "$OUT/apk-file-group-uid-final.txt" 2>&1 || true
+              adb shell ls -ln "$FINAL_PATH" > "$OUT/apk-file-ls-final.txt" 2>&1 || true
+            fi
+            adb shell dumpsys package "$PACKAGE" | grep -E 'codePath=|userId=|volumeUuid=|primaryCpuAbi=|secondaryCpuAbi=|nativeLibraryDir=' | head -n 40 > "$OUT/package-runtime-details-final.txt" || true
+
+            PACKAGE_CODE_DIR="${FINAL_PATH%/base.apk}"
+            NATIVE_LIB_DIR="$PACKAGE_CODE_DIR/lib/arm64"
+            printf '%s\n' "$NATIVE_LIB_DIR" > "$OUT/native-library-dir-final.txt"
+            if adb shell test -d "$NATIVE_LIB_DIR"; then
+              adb shell ls -ln "$NATIVE_LIB_DIR" > "$OUT/native-library-file-owners-final.txt" 2>&1 || true
+              for LIB in libdnstt.so liboneftunnel-security.so libhev-socks5-tunnel.so; do
+                adb shell stat -c %u "$NATIVE_LIB_DIR/$LIB" > "$OUT/$LIB-owner-uid.txt" 2>&1 || true
+                adb shell stat -c %g "$NATIVE_LIB_DIR/$LIB" > "$OUT/$LIB-group-uid.txt" 2>&1 || true
+              done
+            else
+              echo "Native library directory is missing or inaccessible: $NATIVE_LIB_DIR" > "$OUT/native-library-file-owners-final.txt"
+            fi
+            adb shell run-as "$PACKAGE" id > "$OUT/run-as-identity-final.txt" 2>&1 || true
+
+            if [ "$APK_PRESENT_FINAL" = "true" ]; then
+              adb shell pm grant "$PACKAGE" android.permission.POST_NOTIFICATIONS > "$OUT/notification-permission-grant.txt" 2>&1 || true
+              adb shell am force-stop "$PACKAGE" || true
+              adb logcat -c 2>/dev/null || true
+              adb shell am start -W -n "$PACKAGE/.MainActivity" > "$OUT/activity-start-final.txt" 2>&1 || true
+              sleep 6
+              adb shell dumpsys activity activities | grep -Ei 'mResumedActivity|topResumedActivity|com[.]oneftunnel[.]app' | tail -n 40 > "$OUT/activity-state-final.txt" || true
+              if grep -q 'topResumedActivity=.*com[.]oneftunnel[.]app' "$OUT/activity-state-final.txt"; then
+                # Use live UIAutomator bounds; first clear the first-launch language dialog.
+                tap_ui_node() {
+                  local xml_file="$1"
+                  local match_kind="$2"
+                  local match_value="$3"
+                  local coords
+                  coords="$(python3 -c 'import sys,re,xml.etree.ElementTree as ET; f,k,w=sys.argv[1:4]; root=ET.parse(f).getroot(); p=lambda n: ((n.get("resource-id","")==w or n.get("resource-id","").endswith("/"+w)) if k=="id" else (n.get("text","").strip().casefold()==w.casefold()) if k=="text" else (w.casefold() in " ".join((n.get("resource-id",""),n.get("text",""),n.get("content-desc",""))).casefold()) if k=="contains" else False); n=next((n for n in root.iter("node") if n.get("enabled","true")=="true" and p(n)),None); m=re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]",n.get("bounds","")) if n is not None else None; a=list(map(int,m.groups())) if m else None; print("%d %d" % ((a[0]+a[2])//2,(a[1]+a[3])//2)) if a else sys.exit(1)' "$xml_file" "$match_kind" "$match_value" 2>/dev/null || true)"
+                  if [ -n "$coords" ]; then
+                    set -- $coords
+                    adb shell input tap "$1" "$2" || true
+                    printf 'kind=%s target=%s x=%s y=%s\\n' "$match_kind" "$match_value" "$1" "$2" >> "$OUT/ui-tap-audit.txt"
+                    return 0
+                  fi
+                  printf 'NOT_FOUND kind=%s target=%s\\n' "$match_kind" "$match_value" >> "$OUT/ui-tap-audit.txt"
+                  return 1
+                }
+
+                # Recover a system ANR overlay before attempting Engine B UI automation.
+                # The previous run was blocked by the Pixel Launcher ANR dialog, not by Engine B.
+                recover_system_anr() {
+                  local attempt
+                  for attempt in 1 2 3; do
+                    adb shell uiautomator dump /sdcard/engineb-system-recovery.xml \
+                      > "$OUT/system-recovery-dump.log" 2>&1 || true
+                    adb shell cat /sdcard/engineb-system-recovery.xml \
+                      > "$OUT/system-recovery.xml" 2>/dev/null || true
+                    if grep -q 'android:id/aerr_wait' "$OUT/system-recovery.xml"; then
+                      if [ "$attempt" -eq 1 ]; then
+                        tap_ui_node "$OUT/system-recovery.xml" id android:id/aerr_wait || true
+                        printf 'Recovery attempt %s: tapped system ANR Wait.\\n' "$attempt" >> "$OUT/system-recovery-audit.txt"
+                      else
+                        tap_ui_node "$OUT/system-recovery.xml" id android:id/aerr_close || true
+                        printf 'Recovery attempt %s: closed unresponsive Pixel Launcher.\\n' "$attempt" >> "$OUT/system-recovery-audit.txt"
+                      fi
+                      sleep 6
+                      continue
+                    fi
+                    if grep -q 'android:id/aerr_close' "$OUT/system-recovery.xml"; then
+                      tap_ui_node "$OUT/system-recovery.xml" id android:id/aerr_close || true
+                      printf 'Recovery attempt %s: closed unresponsive Pixel Launcher.\\n' "$attempt" >> "$OUT/system-recovery-audit.txt"
+                      sleep 6
+                      continue
+                    fi
+                    printf 'Recovery attempt %s: no system ANR overlay.\\n' "$attempt" >> "$OUT/system-recovery-audit.txt"
+                    return 0
+                  done
+                  adb shell uiautomator dump /sdcard/engineb-system-recovery-final.xml \
+                    > "$OUT/system-recovery-final-dump.log" 2>&1 || true
+                  adb shell cat /sdcard/engineb-system-recovery-final.xml \
+                    > "$OUT/system-recovery-final.xml" 2>/dev/null || true
+                  if grep -q 'android:id/aerr_' "$OUT/system-recovery-final.xml"; then
+                    echo 'System ANR overlay remained after recovery attempts.' >> "$OUT/system-recovery-audit.txt"
+                    return 1
+                  fi
+                  return 0
+                }
+
+                recover_system_anr || true
+                adb shell am start -W -n "$PACKAGE/.MainActivity" > "$OUT/activity-start-after-recovery.txt" 2>&1 || true
+                sleep 5
+                recover_system_anr || true
+
+                adb shell uiautomator dump /sdcard/engineb-ui-before-navigation.xml \
+                  > "$OUT/ui-before-navigation-dump.log" 2>&1 || true
+                adb shell cat /sdcard/engineb-ui-before-navigation.xml \
+                  > "$OUT/ui-before-navigation.xml" 2>&1 || true
+                if grep -q 'languageIndonesianButton' "$OUT/ui-before-navigation.xml"; then
+                  tap_ui_node "$OUT/ui-before-navigation.xml" id languageIndonesianButton || true
+                  sleep 4
+                fi
+
+                adb shell uiautomator dump /sdcard/engineb-home-final.xml > "$OUT/uiautomator-home-dump.log" 2>&1 || true
+                adb shell cat /sdcard/engineb-home-final.xml > "$OUT/uiautomator-home-final.xml" 2>&1 || true
+                adb exec-out screencap -p > "$OUT/engineb-home-final.png" 2>/dev/null || true
+
+                tap_ui_node "$OUT/uiautomator-home-final.xml" text Config || true
+                sleep 3
+                adb shell uiautomator dump /sdcard/engineb-config-final.xml > "$OUT/uiautomator-config-dump.log" 2>&1 || true
+                adb shell cat /sdcard/engineb-config-final.xml > "$OUT/uiautomator-config-final.xml" 2>&1 || true
+                adb exec-out screencap -p > "$OUT/engineb-config-final.png" 2>/dev/null || true
+
+                tap_ui_node "$OUT/uiautomator-config-final.xml" text "Aksi Config" || true
+                sleep 2
+                adb shell uiautomator dump /sdcard/engineb-config-actions-final.xml \
+                  > "$OUT/config-actions-final-dump.log" 2>&1 || true
+                adb shell cat /sdcard/engineb-config-actions-final.xml \
+                  > "$OUT/config-actions-final.xml" 2>&1 || true
+                adb exec-out screencap -p > "$OUT/config-actions-final.png" 2>/dev/null || true
+
+                tap_ui_node "$OUT/config-actions-final.xml" id importLinkButton || true
+                sleep 3
+                adb shell uiautomator dump /sdcard/engineb-import-link-final.xml \
+                  > "$OUT/import-link-final-dump.log" 2>&1 || true
+                adb shell cat /sdcard/engineb-import-link-final.xml \
+                  > "$OUT/import-link-final.xml" 2>&1 || true
+                adb exec-out screencap -p > "$OUT/import-link-final.png" 2>/dev/null || true
+
+                # Test the actual ssh:// SlowDNS link parser through the Import Link dialog.
+                # The SSH-paste dialog is a separate legacy host:port@username:password parser.
+                SSH_URI='ssh://engineb-probe:invalid@sgt.vipreem.my.id:22?slowdns=ns-sgt.vipreem.my.id&slowdnskey=0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12'
+                tap_ui_node "$OUT/import-link-final.xml" id dialogInput || true
+                sleep 1
+
+                # Feed the URI in short quoted chunks. This avoids adb input-text truncation
+                # around shell metacharacters and lets the next XML verify the full exact value.
+                type_uri_chunk() {
+                  local chunk="$1"
+                  adb shell "input text '$chunk'" || true
+                  sleep 0.4
+                }
+                type_uri_chunk 'ssh://engineb-probe:invalid'
+                type_uri_chunk '@'
+                type_uri_chunk 'sgt.vipreem.my.id:22'
+                type_uri_chunk '?slowdns=ns-sgt.vipreem.my.id'
+                type_uri_chunk '&slowdnskey=0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12'
+                sleep 1
+
+                adb shell uiautomator dump /sdcard/engineb-import-link-filled.xml \
+                  > "$OUT/import-link-filled-dump.log" 2>&1 || true
+                adb shell cat /sdcard/engineb-import-link-filled.xml \
+                  > "$OUT/import-link-filled.xml" 2>&1 || true
+                adb exec-out screencap -p > "$OUT/import-link-filled.png" 2>/dev/null || true
+                python3 -c 'import sys,xml.etree.ElementTree as ET; root=ET.parse(sys.argv[1]).getroot(); n=next((n for n in root.iter("node") if n.get("resource-id","").endswith("/dialogInput")),None); value=n.get("text","") if n is not None else ""; expected=sys.argv[2]; print("IMPORT_URI_EXACT_MATCH="+str(value==expected)); print("IMPORT_URI_INPUT="+value.replace("engineb-probe:invalid","[credentials-redacted]").replace("0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12","[key-redacted]")); sys.exit(0 if value==expected else 2)' "$OUT/import-link-filled.xml" "$SSH_URI" > "$OUT/import-uri-input-verification.txt" 2>&1 || true
+
+                if grep -q 'IMPORT_URI_EXACT_MATCH=True' "$OUT/import-uri-input-verification.txt"; then
+                  tap_ui_node "$OUT/import-link-filled.xml" id android:id/button1 || true
+                  sleep 5
+                else
+                  echo 'Import was not submitted because the emulator field did not contain the exact full ssh:// URI.' > "$OUT/import-uri-submit-skipped.txt"
+                fi
+
+                adb shell uiautomator dump /sdcard/engineb-after-ssh-uri-import.xml \
+                  > "$OUT/after-ssh-uri-import-dump.log" 2>&1 || true
+                adb shell cat /sdcard/engineb-after-ssh-uri-import.xml \
+                  > "$OUT/after-ssh-uri-import.xml" 2>&1 || true
+                adb exec-out screencap -p > "$OUT/after-ssh-uri-import.png" 2>/dev/null || true
+
+                # Select the imported profile and accept Android's actual VPN consent flow.
+                # Run #27 proved this dialog appears immediately after "Gunakan Config".
+                adb logcat -c 2>/dev/null || true
+                tap_ui_node "$OUT/after-ssh-uri-import.xml" text "Gunakan Config" || true
+                sleep 4
+                adb shell uiautomator dump /sdcard/engineb-after-use-config.xml \
+                  > "$OUT/after-use-config-dump.log" 2>&1 || true
+                adb shell cat /sdcard/engineb-after-use-config.xml \
+                  > "$OUT/after-use-config.xml" 2>&1 || true
+                adb exec-out screencap -p > "$OUT/after-use-config.png" 2>/dev/null || true
+
+                if grep -q 'Connection request' "$OUT/after-use-config.xml" \
+                  && grep -q 'android:id/button1' "$OUT/after-use-config.xml"; then
+                  tap_ui_node "$OUT/after-use-config.xml" id android:id/button1 || true
+                  echo 'VPN_PERMISSION=accepted_after_use_config' > "$OUT/slowdns-connect-attempt-assessment.txt"
+                  sleep 8
+                else
+                  echo 'VPN_PERMISSION=not_requested_at_use_config' > "$OUT/slowdns-connect-attempt-assessment.txt"
+                fi
+
+                adb shell uiautomator dump /sdcard/engineb-after-vpn-consent.xml \
+                  > "$OUT/after-vpn-consent-dump.log" 2>&1 || true
+                adb shell cat /sdcard/engineb-after-vpn-consent.xml \
+                  > "$OUT/after-vpn-consent.xml" 2>&1 || true
+                adb exec-out screencap -p > "$OUT/after-vpn-consent.png" 2>/dev/null || true
+                adb shell dumpsys activity activities \
+                  | grep -Ei 'topResumedActivity|mResumedActivity|com[.]oneftunnel[.]app|vpndialog' \
+                  | tail -n 60 > "$OUT/activity-after-vpn-consent.txt" || true
+
+                # Run #28 observed an SELinux denial immediately before libdnstt SIGSEGV.
+                # Compare with SELinux permissive on this disposable emulator only.
+                adb root > "$OUT/adb-root-before-slowdns.log" 2>&1 || true
+                adb wait-for-device >/dev/null 2>&1 || true
+                adb shell getenforce > "$OUT/selinux-mode-before.txt" 2>&1 || true
+                adb shell setenforce 0 > "$OUT/selinux-set-permissive.log" 2>&1 || true
+                adb shell getenforce > "$OUT/selinux-mode-during-slowdns.txt" 2>&1 || true
+
+                if ! command -v tcpdump >/dev/null 2>&1; then
+                  sudo apt-get update -qq >/dev/null 2>&1 || true
+                  sudo apt-get install -y -qq tcpdump >/dev/null 2>&1 || true
+                fi
+                DNS_CAPTURE_PID=""
+                if command -v tcpdump >/dev/null 2>&1; then
+                  sudo tcpdump -i any -nn -s 0 -l -vvv 'udp port 53 or tcp port 53' \
+                    > "$OUT/slowdns-dns-query-metadata.txt" 2>&1 &
+                  DNS_CAPTURE_PID="$!"
+                  sleep 2
+                  echo 'DNS_CAPTURE=started' >> "$OUT/slowdns-connect-attempt-assessment.txt"
+                else
+                  echo 'DNS_CAPTURE=tcpdump_unavailable' >> "$OUT/slowdns-connect-attempt-assessment.txt"
+                fi
+
+                # Consent can enable the VPN service automatically. If Connect remains on
+                # screen, press it once. Accept a second Android consent only if requested.
+                if grep -q 'Sambungkan' "$OUT/after-vpn-consent.xml"; then
+                  tap_ui_node "$OUT/after-vpn-consent.xml" text "Sambungkan" || true
+                  echo 'CONNECT_BUTTON=pressed_after_consent' >> "$OUT/slowdns-connect-attempt-assessment.txt"
+                  sleep 4
+                else
+                  echo 'CONNECT_BUTTON=not_visible_after_consent; checking automatic start' \
+                    >> "$OUT/slowdns-connect-attempt-assessment.txt"
+                fi
+
+                adb shell uiautomator dump /sdcard/engineb-connect-state-first.xml \
+                  > "$OUT/connect-state-first-dump.log" 2>&1 || true
+                adb shell cat /sdcard/engineb-connect-state-first.xml \
+                  > "$OUT/connect-state-first.xml" 2>&1 || true
+                adb exec-out screencap -p > "$OUT/connect-state-first.png" 2>/dev/null || true
+                if grep -q 'Connection request' "$OUT/connect-state-first.xml" \
+                  && grep -q 'android:id/button1' "$OUT/connect-state-first.xml"; then
+                  tap_ui_node "$OUT/connect-state-first.xml" id android:id/button1 || true
+                  echo 'VPN_PERMISSION=accepted_on_connect' >> "$OUT/slowdns-connect-attempt-assessment.txt"
+                fi
+
+                sleep 30
+                adb shell uiautomator dump /sdcard/engineb-after-connect.xml \
+                  > "$OUT/after-connect-dump.log" 2>&1 || true
+                adb shell cat /sdcard/engineb-after-connect.xml \
+                  > "$OUT/after-connect.xml" 2>&1 || true
+                adb exec-out screencap -p > "$OUT/after-connect.png" 2>/dev/null || true
+                adb shell dumpsys activity activities \
+                  | grep -Ei 'topResumedActivity|mResumedActivity|com[.]oneftunnel[.]app|vpndialog' \
+                  | tail -n 60 > "$OUT/connect-activity-state.txt" || true
+                adb shell pidof "$PACKAGE" | tr -d '\r' > "$OUT/connect-app-pid.txt" || true
+                CONNECT_PID="$(adb shell pidof "$PACKAGE" 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)"
+                if [ -n "$CONNECT_PID" ]; then
+                  adb shell "grep -Ei 'libdnstt|liboneftunnel|libhev|libndk_translation|linker' /proc/$CONNECT_PID/maps" \
+                    > "$OUT/connect-process-native-maps.txt" 2>&1 || true
+                  adb shell "cat /proc/$CONNECT_PID/net/udp; cat /proc/$CONNECT_PID/net/tcp" \
+                    > "$OUT/connect-process-sockets.txt" 2>&1 || true
+                else
+                  echo 'Engine B process not found after connection attempt.' \
+                    > "$OUT/connect-process-native-maps.txt"
+                fi
+                adb logcat -d -v time -b all \
+                  | grep -Ei 'com[.]oneftunnel[.]app|libdnstt|liboneftunnel-security|libhev|Noise|XQ|dns|slowdns|VPNService|UnsatisfiedLinkError|linker|NativeBridge|FATAL EXCEPTION|GoLog|ERR_|handshake|auth' \
+                  | tail -n 2400 > "$OUT/slowdns-connect-runtime-logcat.txt" || true
+                adb shell dumpsys connectivity > "$OUT/slowdns-connectivity.txt" 2>&1 || true
+                adb shell dumpsys vpn > "$OUT/slowdns-vpn-state.txt" 2>&1 || true
+                adb shell dumpsys netstats detail > "$OUT/slowdns-netstats.txt" 2>&1 || true
+                # Preserve the full native crash report and the dedicated crash buffer.
+                adb logcat -b crash -d -v threadtime > "$OUT/android-crash-buffer.txt" 2>&1 || true
+                adb shell ls -lt /data/tombstones > "$OUT/android-tombstones-list.txt" 2>&1 || true
+                LAST_TOMBSTONE="$(adb shell 'ls -1t /data/tombstones/tombstone_* 2>/dev/null | head -n 1' | tr -d '\r' || true)"
+                if [ -n "$LAST_TOMBSTONE" ]; then
+                  adb shell "cat '$LAST_TOMBSTONE'" > "$OUT/android-latest-tombstone.txt" 2>&1 || true
+                fi
+                adb shell dmesg > "$OUT/android-dmesg.txt" 2>&1 || true
+                adb shell getenforce > "$OUT/selinux-mode-after-slowdns.txt" 2>&1 || true
+                adb shell setenforce 1 > "$OUT/selinux-restore-enforcing.log" 2>&1 || true
+                adb shell getenforce > "$OUT/selinux-mode-restored.txt" 2>&1 || true
+
+                if [ -n "$DNS_CAPTURE_PID" ]; then
+                  sudo kill -INT "$DNS_CAPTURE_PID" >/dev/null 2>&1 || true
+                  sleep 2
+                fi
+                if grep -Eq 'Sambungkan|Connection request' "$OUT/after-connect.xml"; then
+                  echo 'CONNECT_RESULT=still_not_connected_or_retry_state' >> "$OUT/slowdns-connect-attempt-assessment.txt"
+                else
+                  echo 'CONNECT_RESULT=UI_state_changed_after_probe; inspect status and logs' \
+                    >> "$OUT/slowdns-connect-attempt-assessment.txt"
+                fi
+
+                adb logcat -d -v time -b all \
+                  | grep -Ei 'com[.]oneftunnel[.]app|SSH SlowDNS link|SlowDNS link|ssh://|Invalid config link|slowdns|slowdnskey|parse|uri|exception' \
+                  | tail -n 1200 > "$OUT/ssh-uri-import-logcat.txt" || true
+                {
+                  cat "$OUT/import-uri-input-verification.txt" 2>/dev/null || true
+                  if grep -q 'sshHostInput' "$OUT/after-ssh-uri-import.xml"; then
+                    printf 'IMPORT_RESULT=SSH editor opened after importing the URI.\\n'
+                    python3 -c 'import sys,xml.etree.ElementTree as ET; r=ET.parse(sys.argv[1]).getroot(); ids=("sshHostInput","sshPortInput","sshUsernameInput","sshPasswordInput"); found={n.get("resource-id","").split("/")[-1]:n.get("text","") for n in r.iter("node")}; [print(k+"="+(("[present]" if found.get(k) else "[empty]") if k=="sshPasswordInput" else found.get(k,"[missing]"))) for k in ids]' "$OUT/after-ssh-uri-import.xml" 2>/dev/null || true
+                  elif grep -q 'Invalid config link' "$OUT/after-ssh-uri-import.xml"; then
+                    printf 'IMPORT_RESULT=The URI reached the Import Link parser but was rejected as an invalid config link.\\n'
+                  elif grep -q 'SSH SlowDNS link' "$OUT/after-ssh-uri-import.xml"; then
+                    printf 'IMPORT_RESULT=The dedicated SSH SlowDNS URI validator displayed an error; inspect XML for the exact message.\\n'
+                  elif grep -q 'dialogInput' "$OUT/after-ssh-uri-import.xml"; then
+                    printf 'IMPORT_RESULT=Import Link dialog remained visible; inspect validation text.\\n'
+                  else
+                    printf 'IMPORT_RESULT=UI changed after Import; inspect XML and screenshot.\\n'
+                  fi
+                } > "$OUT/ssh-uri-import-assessment.txt"
+              else
+                echo "MainActivity did not remain foreground after launch; Config tab was not tapped." > "$OUT/ui-inspection-skipped.txt"
+              fi
+              adb shell pidof "$PACKAGE" | tr -d '\r' > "$OUT/app-process-pid-final.txt" || true
+            else
+              echo "Skipped app launch: final APK path is not a readable non-empty file." > "$OUT/ui-inspection-skipped.txt"
+              : > "$OUT/activity-start-final.txt"
+              : > "$OUT/activity-state-final.txt"
+              : > "$OUT/app-process-pid-final.txt"
+            fi
+
+            adb logcat -d -v time -b all | grep -Ei 'com[.]oneftunnel[.]app|libdnstt|liboneftunnel-security|UnsatisfiedLinkError|linker|NativeBridge|ndk_translation|FATAL EXCEPTION|GoLog|dnstt|VPNService' | tail -n 800 > "$OUT/logcat-native-runtime-final.txt" || true
+            adb root > "$OUT/adb-root-result.txt" 2>&1 || true
+            adb wait-for-device >/dev/null 2>&1 || true
+            APP_PID="$(adb shell pidof "$PACKAGE" 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)"
+            if [ -n "$APP_PID" ]; then
+              adb shell "grep -Ei 'libdnstt|liboneftunnel|libhev|libndk_translation|linker' /proc/$APP_PID/maps" > "$OUT/process-native-maps-final.txt" 2>&1 || true
+            else
+              echo "Engine B app process was not present after MainActivity launch" > "$OUT/process-native-maps-final.txt"
+            fi
+            adb shell "ps -A | grep '$PACKAGE'" > "$OUT/app-process-final.txt" 2>&1 || true
+            {
+              printf '## Engine B Android runtime inspection\n\n'
+              printf -- '- Internal install path: %s\n' "$INITIAL_PATH"
+              printf -- '- Final install path: %s\n' "$FINAL_PATH"
+              printf -- '- App UID: %s\n' "$APP_UID"
+              printf -- '- Final APK owner UID: %s\n' "$APK_OWNER"
+              printf -- '- Final APK present/readable: %s\n' "$APK_PRESENT_FINAL"
+              printf -- '- PM move base.apk status: %s\n' "$PM_MOVE_APK_STATUS"
+              printf -- '- PM move APK owner UID after controlled chown: %s\n' "$PM_MOVE_APK_OWNER"
+              printf -- '- Ownership experiment: %s\n' "$(tr '\n' ';' < "$OUT/pm-move-ownership-experiment.txt" 2>/dev/null || echo 'not recorded')"
+              printf -- '- Adoptable-storage result: %s\n' "$ADOPTABLE_RESULT"
+              printf -- '- Direct external install result: %s\n' "$EXTERNAL_INSTALL_RESULT"
+              printf -- '- Installation succeeded: %s\n' "$INSTALL_OK"
+              printf -- '- Noise mode assessment: %s\n' "$MODE_ASSESSMENT"
+              printf '\n- Emulator API: 35 (Android 15), x86_64 with ARM64 ABI translation check.\n'
+              printf '\nFull logs and path details are attached as the workflow artifact.\n'
+            } >> "$GITHUB_STEP_SUMMARY"
+            
+            [ "$INSTALL_OK" = "true" ]
+        run: |
+          printf '%s\n' "$EMULATOR_SCRIPT" > "$RUNNER_TEMP/engineb-android-runtime.sh"
+          chmod 700 "$RUNNER_TEMP/engineb-android-runtime.sh"
+
+      - name: Install and inspect Engine B
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          APK_PATH: ${{ runner.temp }}/Engine-B.apk
+          TEST_ADOPTABLE: ${{ github.event_name == 'push' && 'true' || inputs.test_adoptable_storage }}
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          cores: 2
+          ram-size: 4096M
+          disk-size: 8G
+          sdcard-path-or-size: 2048M
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none -camera-front none
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/engineb-android-runtime.sh"
+
+      - name: Upload emulator diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: engineb-android-runtime-diagnostics
+          path: engineb-android-runtime/
+          if-no-files-found: warn
+          retention-days: 7

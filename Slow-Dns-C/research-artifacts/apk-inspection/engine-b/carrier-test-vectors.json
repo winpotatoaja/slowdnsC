@@ -1,0 +1,252 @@
+{
+  "schema": "Engine B APK reverse-engineered DNS carrier decoder fixtures",
+  "status": "synthetic positive vectors derived from ARM64 binary analysis; not captured server responses and not yet run against the APK decoder",
+  "payload_hex": "deadbeef",
+  "base32_no_padding": "32W353Y",
+  "dns_question": {
+    "qname": "q0.ns-sgt.vipreem.my.id.",
+    "qclass": 1,
+    "flags_hex": "8180",
+    "id_hex": "1234",
+    "note": "One question; answer owner is compression pointer c00c to the question QNAME."
+  },
+  "vectors": [
+    {
+      "name": "A",
+      "qtype": 1,
+      "qtype_name": "A",
+      "qname": "q0.ns-sgt.vipreem.my.id.",
+      "qclass": 1,
+      "answer_rdata_hex": [
+        "000004de",
+        "01adbeef"
+      ],
+      "expected_payload_hex": "deadbeef",
+      "dns_response_hex": "123481800001000200000000027130066e732d736774077669707265656d026d790269640000010001c00c00010001000000000004000004dec00c0001000100000000000401adbeef",
+      "notes": "Indexed 4-byte address fragments."
+    },
+    {
+      "name": "AAAA",
+      "qtype": 28,
+      "qtype_name": "AAAA",
+      "qname": "q0.ns-sgt.vipreem.my.id.",
+      "qclass": 1,
+      "answer_rdata_hex": [
+        "000004deadbeef000000000000000000"
+      ],
+      "expected_payload_hex": "deadbeef",
+      "dns_response_hex": "123481800001000100000000027130066e732d736774077669707265656d026d7902696400001c0001c00c001c0001000000000010000004deadbeef000000000000000000",
+      "notes": "Indexed 16-byte address fragment."
+    },
+    {
+      "name": "CERT",
+      "qtype": 37,
+      "qtype_name": "CERT",
+      "qname": "q0.ns-sgt.vipreem.my.id.",
+      "qclass": 1,
+      "answer_rdata_hex": [
+        "deadbeef"
+      ],
+      "expected_payload_hex": "deadbeef",
+      "dns_response_hex": "123481800001000100000000027130066e732d736774077669707265656d026d790269640000250001c00c00250001000000000004deadbeef",
+      "notes": "Opaque RDATA."
+    },
+    {
+      "name": "CNAME",
+      "qtype": 5,
+      "qtype_name": "CNAME",
+      "qname": "q0.ns-sgt.vipreem.my.id.",
+      "qclass": 1,
+      "answer_rdata_hex": [
+        "073332573335335900"
+      ],
+      "expected_payload_hex": "deadbeef",
+      "dns_response_hex": "123481800001000100000000027130066e732d736774077669707265656d026d790269640000050001c00c00050001000000000009073332573335335900",
+      "notes": "Base32 in DNS name RDATA."
+    },
+    {
+      "name": "HTTPS",
+      "qtype": 65,
+      "qtype_name": "HTTPS",
+      "qname": "q0.ns-sgt.vipreem.my.id.",
+      "qclass": 1,
+      "answer_rdata_hex": [
+        "000100ff000004deadbeef"
+      ],
+      "expected_payload_hex": "deadbeef",
+      "dns_response_hex": "123481800001000100000000027130066e732d736774077669707265656d026d790269640000410001c00c0041000100000000000b000100ff000004deadbeef",
+      "notes": "Private SvcParam key 0xff00."
+    },
+    {
+      "name": "MX",
+      "qtype": 15,
+      "qtype_name": "MX",
+      "qname": "q0.ns-sgt.vipreem.my.id.",
+      "qclass": 1,
+      "answer_rdata_hex": [
+        "000a073332573335335900"
+      ],
+      "expected_payload_hex": "deadbeef",
+      "dns_response_hex": "123481800001000100000000027130066e732d736774077669707265656d026d7902696400000f0001c00c000f000100000000000b000a073332573335335900",
+      "notes": "2-byte preference followed by Base32 DNS name."
+    },
+    {
+      "name": "NS",
+      "qtype": 2,
+      "qtype_name": "NS",
+      "qname": "q0.ns-sgt.vipreem.my.id.",
+      "qclass": 1,
+      "answer_rdata_hex": [
+        "073332573335335900"
+      ],
+      "expected_payload_hex": "deadbeef",
+      "dns_response_hex": "123481800001000100000000027130066e732d736774077669707265656d026d790269640000020001c00c00020001000000000009073332573335335900",
+      "notes": "Base32 in DNS name RDATA."
+    },
+    {
+      "name": "NULL",
+      "qtype": 10,
+      "qtype_name": "NULL",
+      "qname": "q0.ns-sgt.vipreem.my.id.",
+      "qclass": 1,
+      "answer_rdata_hex": [
+        "deadbeef"
+      ],
+      "expected_payload_hex": "deadbeef",
+      "dns_response_hex": "123481800001000100000000027130066e732d736774077669707265656d026d7902696400000a0001c00c000a0001000000000004deadbeef",
+      "notes": "Opaque RDATA."
+    },
+    {
+      "name": "OPENPGPKEY",
+      "qtype": 61,
+      "qtype_name": "OPENPGPKEY",
+      "qname": "q0.ns-sgt.vipreem.my.id.",
+      "qclass": 1,
+      "answer_rdata_hex": [
+        "deadbeef"
+      ],
+      "expected_payload_hex": "deadbeef",
+      "dns_response_hex": "123481800001000100000000027130066e732d736774077669707265656d026d7902696400003d0001c00c003d0001000000000004deadbeef",
+      "notes": "Opaque RDATA."
+    },
+    {
+      "name": "SRV",
+      "qtype": 33,
+      "qtype_name": "SRV",
+      "qname": "q0.ns-sgt.vipreem.my.id.",
+      "qclass": 1,
+      "answer_rdata_hex": [
+        "000100021f90073332573335335900"
+      ],
+      "expected_payload_hex": "deadbeef",
+      "dns_response_hex": "123481800001000100000000027130066e732d736774077669707265656d026d790269640000210001c00c0021000100000000000f000100021f90073332573335335900",
+      "notes": "6-byte SRV header followed by Base32 DNS name."
+    },
+    {
+      "name": "SSHFP",
+      "qtype": 44,
+      "qtype_name": "SSHFP",
+      "qname": "q0.ns-sgt.vipreem.my.id.",
+      "qclass": 1,
+      "answer_rdata_hex": [
+        "deadbeef"
+      ],
+      "expected_payload_hex": "deadbeef",
+      "dns_response_hex": "123481800001000100000000027130066e732d736774077669707265656d026d7902696400002c0001c00c002c0001000000000004deadbeef",
+      "notes": "Opaque RDATA."
+    },
+    {
+      "name": "SVCB",
+      "qtype": 64,
+      "qtype_name": "SVCB",
+      "qname": "q0.ns-sgt.vipreem.my.id.",
+      "qclass": 1,
+      "answer_rdata_hex": [
+        "000100ff000004deadbeef"
+      ],
+      "expected_payload_hex": "deadbeef",
+      "dns_response_hex": "123481800001000100000000027130066e732d736774077669707265656d026d790269640000400001c00c0040000100000000000b000100ff000004deadbeef",
+      "notes": "Private SvcParam key 0xff00."
+    },
+    {
+      "name": "TLSA",
+      "qtype": 52,
+      "qtype_name": "TLSA",
+      "qname": "q0.ns-sgt.vipreem.my.id.",
+      "qclass": 1,
+      "answer_rdata_hex": [
+        "deadbeef"
+      ],
+      "expected_payload_hex": "deadbeef",
+      "dns_response_hex": "123481800001000100000000027130066e732d736774077669707265656d026d790269640000340001c00c00340001000000000004deadbeef",
+      "notes": "Opaque RDATA."
+    },
+    {
+      "name": "TXT",
+      "qtype": 16,
+      "qtype_name": "TXT",
+      "qname": "q0.ns-sgt.vipreem.my.id.",
+      "qclass": 1,
+      "answer_rdata_hex": [
+        "02dead02beef"
+      ],
+      "expected_payload_hex": "deadbeef",
+      "dns_response_hex": "123481800001000100000000027130066e732d736774077669707265656d026d790269640000100001c00c0010000100000000000602dead02beef",
+      "notes": "Two TXT character-strings concatenated."
+    }
+  ],
+  "negative_checks": [
+    {
+      "case": "response bit QR clear",
+      "expected": "reject"
+    },
+    {
+      "case": "TC bit set",
+      "expected": "reject"
+    },
+    {
+      "case": "nonzero RCODE",
+      "expected": "reject"
+    },
+    {
+      "case": "QDCOUNT != 1",
+      "expected": "reject"
+    },
+    {
+      "case": "question QTYPE != configured QTYPE",
+      "expected": "reject"
+    },
+    {
+      "case": "question QNAME does not end in configured suffix",
+      "expected": "reject"
+    },
+    {
+      "case": "answer owner differs from question QNAME",
+      "expected": "ignore that RR; fail if no valid carrier RR remains"
+    },
+    {
+      "case": "answer class != IN",
+      "expected": "ignore that RR; fail if no valid carrier RR remains"
+    },
+    {
+      "case": "answer RR type != configured QTYPE",
+      "expected": "ignore that RR; fail if no valid carrier RR remains"
+    },
+    {
+      "case": "invalid Base32 data in name carrier",
+      "expected": "reject decode"
+    },
+    {
+      "case": "SVCB/HTTPS target is not root, key != 0xff00, or value length mismatches",
+      "expected": "reject carrier"
+    },
+    {
+      "case": "A/AAAA fragment missing",
+      "expected": "reject reassembly"
+    },
+    {
+      "case": "A/AAAA same index occurs with conflicting bytes",
+      "expected": "reject reassembly"
+    }
+  ]
+}

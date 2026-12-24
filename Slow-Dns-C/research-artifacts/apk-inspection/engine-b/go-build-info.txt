@@ -1,0 +1,31 @@
+/tmp/apk_1ftunnel/lib/arm64-v8a/libdnstt.so: go1.27.3
+	path	www.bamsoftware.com/git/dnstt.git/dnstt-client
+	mod	www.bamsoftware.com/git/dnstt.git	(devel)
+	dep	github.com/andybalholm/brotli	v1.0.6	h1:Yf9fFpf49Zrxb9NlQaluyE92/+X7UVHlhMNJN2sxfOI=
+	dep	github.com/cloudflare/circl	v1.3.7	h1:qlCDlTPz2n9fu58M0Nh1J/JzcFpfgkFHHX3O35r5vcU=
+	dep	github.com/flynn/noise	v1.0.0	h1:DlTHqmzmvcEiKj+4RYo/imoswx/4r6iBlCMfVtrMXpQ=
+	dep	github.com/klauspost/compress	v1.17.4	h1:Ej5ixsIri7BrIjBkRZLTo6ghwrEtHFk7ijlczPW4fZ4=
+	dep	github.com/klauspost/cpuid/v2	v2.2.6	h1:ndNyv040zDGIDh8thGkXYjnFtiN02M1PVVF+JE/48xc=
+	dep	github.com/klauspost/reedsolomon	v1.12.0	h1:I5FEp3xSwVCcEh3F5A7dofEfhXdF/bWhQWPH+XwBFno=
+	dep	github.com/pkg/errors	v0.9.1	h1:FEBLx1zS214owpjy7qsBeixbURkuhQAwrK5UwLGTwt4=
+	dep	github.com/refraction-networking/utls	v1.6.6	h1:igFsYBUJPYM8Rno9xUuDoM5GQrVEqY4llzEXOkL43Ig=
+	dep	github.com/templexxx/cpu	v0.1.0	h1:wVM+WIJP2nYaxVxqgHPD4wGA2aJ9rvrQRV8CvFzNb40=
+	dep	github.com/templexxx/xorsimd	v0.4.2	h1:ocZZ+Nvu65LGHmCLZ7OoCtg8Fx8jnHKK37SjvngUoVI=
+	dep	github.com/tjfoc/gmsm	v1.4.1	h1:aMe1GlZb+0bLjn+cKTPEvvn9oUEBlJitaZiiBwsbgho=
+	dep	github.com/xtaci/kcp-go/v5	v5.6.8 => ../../../kcp-go (devel)
+	dep	github.com/xtaci/smux	v1.5.24	h1:77emW9dtnOxxOQ5ltR+8BbsX1kzcOxQ5gB+aaV9hXOY=
+	dep	golang.org/x/crypto	v0.21.0	h1:X31++rzVUdKhX5sWmSOFZxx8UW/ldWx55cbf08iNAMA=
+	dep	golang.org/x/net	v0.23.0	h1:7EYJ93RZ9vYSZAIb2x3lnuvqO5zneoD6IvWjuhfxjTs=
+	dep	golang.org/x/sys	v0.18.0	h1:DBdB3niSjOA/O0blCZBqDefyWNYveAYMNF1Wum0DYQ4=
+	dep	golang.org/x/text	v0.14.0	h1:ScX5w1eTa3QqT8oi6+ziP7dTV1S2+ALU0bI+0zXKWiQ=
+	build	-buildmode=pie
+	build	-compiler=gc
+	build	-trimpath=true
+	build	CGO_ENABLED=1
+	build	GOARCH=arm64
+	build	GOOS=android
+	build	GOARM64=v8.0
+	build	vcs=git
+	build	vcs.revision=4fb2bfdd89836f31a70e4fa2c85c1afa905ace19
+	build	vcs.time=2026-12-13T18:49:45Z
+	build	vcs.modified=true

@@ -1,0 +1,5 @@
+{
+  "name": "Passwall-SSH",
+  "description": "Web management interface for Superlite-SSH / Passwall-SSH v7.3.0 multi-tunnel router profiles (SSH HTTP/TLS, SlowDNS, UDP Custom) and OpenWrt core artifacts.",
+  "requestFramePermissions": []
+}

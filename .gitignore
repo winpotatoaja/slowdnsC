@@ -1,0 +1,10 @@
+/sdk/
+/output/
+/build_dir/
+/staging_dir/
+*.ipk
+*.o
+*.a
+*.so
+__pycache__/
+*.py[cod]

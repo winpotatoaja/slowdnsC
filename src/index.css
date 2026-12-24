@@ -1,0 +1,25 @@
+@import "tailwindcss";
+
+@keyframes spin-globe {
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes wave-flag {
+  0%, 100% {
+    transform: skewY(-3deg) scale(1);
+  }
+  50% {
+    transform: skewY(3deg) scale(1.05);
+  }
+}
+
+.spin-anim {
+  animation: spin-globe 1.5s linear infinite;
+}
+
+.wave-anim {
+  animation: wave-flag 2.5s ease-in-out infinite;
+  transform-origin: bottom left;
+}

@@ -1,0 +1,121 @@
+name: Engine B Direct Authoritative Nameserver Probe
+
+on:
+  push:
+    branches:
+      - research/slowdns-carrier-analysis
+    paths:
+      - ".github/workflows/engineb-live-authority-probe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  direct-authority:
+    name: Discover zone authority and probe it directly
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout research branch
+        uses: actions/checkout@v4
+        with:
+          ref: research/slowdns-carrier-analysis
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dnsutils
+          python -m pip install --disable-pip-version-check cryptography
+
+      - name: Discover authoritative nameservers and IPv4 addresses
+        id: authority
+        run: |
+          ZONE="ns-sgt.vipreem.my.id"
+          echo "## Authoritative DNS discovery" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Configured suffix: $ZONE" >> "$GITHUB_STEP_SUMMARY"
+          NS="$(dig +time=3 +tries=1 +short NS "$ZONE" @1.1.1.1 | sed 's/\.$//' | sort -u)"
+          if [ -z "$NS" ]; then
+            PARENT="${ZONE#*.}"
+            echo "No NS RRset returned for $ZONE; checking enclosing zone $PARENT"
+            NS="$(dig +time=3 +tries=1 +short NS "$PARENT" @1.1.1.1 | sed 's/\.$//' | sort -u)"
+          fi
+          printf '%s\n' "$NS" | sed '/^$/d' > authority-ns.txt
+          echo "Nameservers:"
+          cat authority-ns.txt
+          IPS=""
+          while IFS= read -r ns; do
+            [ -n "$ns" ] || continue
+            echo "NS $ns"
+            for ip in $(dig +time=3 +tries=1 +short A "$ns" @1.1.1.1); do
+              case "$ip" in
+                *.*.*.*) IPS="${IPS:+$IPS,}$ip" ;;
+              esac
+            done
+          done < authority-ns.txt
+          IPS="$(printf '%s' "$IPS" | tr ',' '\n' | sed '/^$/d' | sort -u | head -n 8 | paste -sd, -)"
+          echo "IPv4 authority endpoints: $IPS"
+          echo "ips=$IPS" >> "$GITHUB_OUTPUT"
+          {
+            echo
+            echo "| Nameserver | IPv4 address(es) |"
+            echo "|---|---|"
+            while IFS= read -r ns; do
+              [ -n "$ns" ] || continue
+              addresses="$(dig +time=3 +tries=1 +short A "$ns" @1.1.1.1 | paste -sd, -)"
+              echo "| $ns | ${addresses:-none} |"
+            done < authority-ns.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -z "$IPS" ]; then
+            echo
+            echo "No IPv4 authoritative endpoint was discovered; the live probe will be skipped."
+            echo "- Probe status: skipped (no IPv4 authority address discovered)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Run direct-authority XQ + Noise comparison
+        if: steps.authority.outputs.ips != ''
+        env:
+          SERVER_PUBKEY: "0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12"
+        run: |
+          python3 .github/scripts/engineb_write_boundary_probe.py             --domain "ns-sgt.vipreem.my.id"             --resolvers "${{ steps.authority.outputs.ips }}"             --attempts 3             --timeout 2             --delay 0.2             --paths 16
+
+      - name: Publish direct-authority probe summary
+        if: always()
+        run: |
+          if [ -f engineb-write-report.json ]; then
+            python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          report = json.loads(Path("engineb-write-report.json").read_text())
+          print()
+          print("## Direct authoritative XQ + Noise probe")
+          print()
+          print(f"- Direct endpoints: {', '.join(report['resolvers'])}")
+          print(f"- Persistent UDP paths: {report['socket_paths']}")
+          print()
+          print("| Mode | Sessions | Queries | Sessions with XQ ACK | Authenticated Noise replies |")
+          print("|---|---:|---:|---:|---:|")
+          for mode, item in report["summary"].items():
+              print(f"| {mode} | {item['sessions']} | {item['queries']} | {item['sessions_with_ack']} | {item['authenticated']} |")
+          print()
+          for mode, item in report["summary"].items():
+              print(f"- **{mode} statuses:** {json.dumps(item['statuses'], sort_keys=True)}")
+          PY
+          fi
+
+      - name: Upload authority discovery, probe report and DNS captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: engineb-direct-authority-probe
+          path: |
+            authority-ns.txt
+            engineb-write-report.json
+            engineb-write-captures/
+          if-no-files-found: warn
+          retention-days: 7

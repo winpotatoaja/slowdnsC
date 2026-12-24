@@ -1,0 +1,79 @@
+name: SlowDNS Noise NK interoperability check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  interop:
+    name: C client against DNSTT Go reference server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout research branch
+        uses: actions/checkout@v4
+
+      - name: Checkout DNSTT reference implementation
+        uses: actions/checkout@v4
+        with:
+          repository: Mygod/dnstt
+          ref: plugin
+          path: reference-dnstt
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.4"
+          cache: false
+
+      - name: Build C Noise NK interoperability client
+        working-directory: Slow-Dns-C
+        run: |
+          cc -Iinclude -O2 -std=c11 -Wall -Wextra -Wpedantic \
+            -Wno-unused-parameter -Werror \
+            ../.github/scripts/slowdns_noise_interop_client.c \
+            src/noise.c src/blake2s.c -lcrypto -lpthread \
+            -o build-slowdns-noise-interop
+
+      - name: Run C client against official Go reference server
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/noise-interop"
+          cd reference-dnstt
+          go mod download
+          go run "$GITHUB_WORKSPACE/.github/scripts/slowdns_noise_reference_server.go" \
+            37821 "$RUNNER_TEMP/noise-interop/server.pub" \
+            > "$RUNNER_TEMP/noise-interop/server.log" 2>&1 &
+          server_pid=$!
+          cleanup() {
+            kill "$server_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          for attempt in $(seq 1 80); do
+            if [ -s "$RUNNER_TEMP/noise-interop/server.pub" ]; then
+              break
+            fi
+            if ! kill -0 "$server_pid" 2>/dev/null; then
+              cat "$RUNNER_TEMP/noise-interop/server.log"
+              exit 1
+            fi
+            sleep 0.25
+          done
+          test -s "$RUNNER_TEMP/noise-interop/server.pub"
+          server_pubkey="$(tr -d '\r\n' < "$RUNNER_TEMP/noise-interop/server.pub")"
+          "$GITHUB_WORKSPACE/Slow-Dns-C/build-slowdns-noise-interop" \
+            37821 "$server_pubkey"
+          wait "$server_pid"
+          cat "$RUNNER_TEMP/noise-interop/server.log"
+
+      - name: Add interoperability result to summary
+        if: always()
+        run: |
+          echo "## Noise NK reference interoperability" >> "$GITHUB_STEP_SUMMARY"
+          echo "This checks the C Noise implementation against the DNSTT Go reference implementation using a locally generated keypair and an encrypted ping/pong exchange." >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "$RUNNER_TEMP/noise-interop/server.log" ]; then
+            cat "$RUNNER_TEMP/noise-interop/server.log" >> "$GITHUB_STEP_SUMMARY"
+          fi
