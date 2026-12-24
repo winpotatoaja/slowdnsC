@@ -57,7 +57,7 @@ The static client map is a list of Engine B-specific option labels, not conventi
 | `AMY` | 37 | CERT |
 | `1FT4` | 61 | OPENPGPKEY |
 
-`AUTO` is handled separately and runs two probe candidates in order, QTYPE 16 then 10; it does not automatically probe the full fourteen-entry list. The QTYPE numeric whitelist in `scRunXQ` matches these fourteen numbers. Keep the Engine B labels intact when parsing/importing its profile syntax.
+`AUTO` is handled separately and constructs two probe candidates in this order, QTYPE 16 then 10; each uses 17 cryptographically random bytes encoded as base32 probe material. The disassembly also contains asynchronous/channel coordination, so this status does not claim strict serial fallback or parallel completion ordering. AUTO does not construct probes for the full fourteen-entry list. The QTYPE numeric whitelist in `scRunXQ` matches these fourteen numbers. Keep the Engine B labels intact when parsing/importing its profile syntax.
 
 ## Phase 1: packet framing codec
 
