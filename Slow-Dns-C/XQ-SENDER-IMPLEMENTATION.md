@@ -22,7 +22,7 @@ Normal SACK-loss retransmission, in `nextWithLimit`:
 - If RTT is initialized, threshold is `SRTT + 4*RTTVAR`, clamped between the sender's configured minimum and maximum timeout values.
 - Before RTT initialization, it uses the sender's configured default timeout.
 - The slot must also be the first eligible candidate reached in the FIFO loss queue, not SACKed, marked as loss, strictly older than the delivery watermark, old enough, and within the caller's byte cap.
-- The native constructor/config values for the min, max, and default fields are not yet recovered. The fields are read at sender offsets `0x20` (min), `0x28` (max), and `0x30` (default); the C model exposes an override rather than guessing those values.
+- The native `xq.Config.norm` defaults are recovered from the ARM64 constructor path: minimum RTO 300 ms (`0x11e1a300` ns), maximum RTO 3 s (`0xb2d05e00` ns), and pre-RTT default RTO 1 s (`0x3b9aca00` ns). The normalized values are copied into the sender fields read at offsets `0x20` (minimum), `0x28` (maximum), and `0x30` (pre-RTT default). With RTT initialized, `SRTT + 4*RTTVAR` is clamped to [300 ms, 3 s]; before the first RTT sample the 1 s default is used directly.
 
 Tail probe, in `tailProbe`:
 - Uses a different threshold: `SRTT + max(SRTT/4, 2*RTTVAR)`.
@@ -47,9 +47,9 @@ The experimental model includes:
 - delivery watermark (lexicographically latest ACK-delivered `lastSentAt, sequence` pair), tail-probe pending lifecycle, and caller payload-size check;
 - conservative caller/window byte cap helper.
 
-The initial 1 s default in `sd_xq_sender_init` is only a provisional host-test fallback, not a recovered Engine B default. Callers can override the min/max/default values with `sd_xq_sender_set_retransmission_rto_bounds`.
+`sd_xq_sender_init` now uses the recovered native defaults: min 300 ms, max 3 s, and pre-RTT fallback 1 s. Callers can still override the three fields with `sd_xq_sender_set_retransmission_rto_bounds` for controlled tests.
 
-The delivery watermark uses sender offsets `0xe0` (timestamp), `0xe8` (sequence), and `0xea` (initialized flag); the separate tail-probe-pending flag is at `0x110`. The observed `nextWithLimit` branch increments a 16-bit transmission count but does not compare it to a fixed retry ceiling. This does not rule out a higher-level session timeout or termination policy. Full resolver pacing, concurrency, congestion policy, and exact configuration defaults remain unresolved.
+The delivery watermark uses sender offsets `0xe0` (timestamp), `0xe8` (sequence), and `0xea` (initialized flag); the separate tail-probe-pending flag is at `0x110`. The observed `nextWithLimit` branch increments a 16-bit transmission count but does not compare it to a fixed retry ceiling. This does not rule out a higher-level session timeout or termination policy. Higher-level retry/termination ceilings, full resolver pacing, concurrency, and complete congestion policy remain unresolved.
 
 ## Validation boundary
 
