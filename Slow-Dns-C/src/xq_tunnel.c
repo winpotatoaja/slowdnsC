@@ -251,12 +251,6 @@ static int sd_xq_parse_resolvers(sd_xq_tunnel *t, const char *csv,
     return resolver_count != 0u && t->path_count != 0u ? 0 : -1;
 }
 
-static int sd_xq_build_packet_wire(const sd_xq_packet *packet,
-                                   uint8_t *wire, size_t capacity,
-                                   size_t *wire_len) {
-    return sd_xq_packet_build(packet, wire, capacity, wire_len);
-}
-
 static size_t sd_xq_measure_max_payload(sd_xq_tunnel *t) {
     uint8_t dummy[1024];
     uint8_t packet_wire[SD_XQ_RUNTIME_PACKET_MAX];
