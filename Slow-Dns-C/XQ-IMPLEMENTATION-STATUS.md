@@ -189,3 +189,15 @@ This is a separate sender guard from the tail-probe-pending flag. The model rema
 
 
 The watermark and tail-probe fields were resolved from the sender assembly layout: delivery timestamp at offset `0xe0`, delivery sequence at `0xe8`, watermark-initialized flag at `0xea`, and tail-probe-pending flag at `0x110`. The delivery helper is called for a newly cumulatively delivered unsacked slot or a newly SACK-delivered slot. A slot already marked SACKed is not delivered a second time when the cumulative ACK later advances over it; consequently that retirement must not clear a subsequently pending tail probe or update the watermark again. The C tests cover this distinction.
+
+
+## Phase 7: endpoint-level host integration harness
+
+A host-only endpoint harness now composes the packet codec, receiver, and sender:
+
+- `tests/test_xq_endpoint.c`
+- `build/test_xq_endpoint` (Makefile target)
+
+The integration scenario encodes and parses DATA packets, simulates loss of an intermediate sequence, returns a receiver-generated cumulative ACK/SACK packet, schedules the sender's eligible retransmission, fills the receive gap, drains buffered data in stream order, rejects a duplicate, and retires the sender window. A second scenario exercises sequence wrap across 65535 to 0 through the packet/receiver/sender path.
+
+This is a deterministic in-memory transport simulation. It does not yet exercise UDP sockets, DNS QNAME/RDATA framing, Noise handshake, smux, Engine B server code, or live interoperability. The new target is host-test-only and is not linked into `build/slowdns` or OpenWrt.
