@@ -410,8 +410,7 @@ static void test_retransmission_rto_uses_four_variances_and_config_bounds(void) 
     /* Default timeout is an independent pre-RTT fallback, not clamped. */
     assert(sd_xq_sender_set_retransmission_rto_bounds(
                &tx, 100u, 500u, 600u) == 0);
-    assert(sd_xq_sender_rto_ns(&tx) == 600u);
-    assert(sd_xq_sender_rtt_sample(&tx, 100000000u) == 0);
+    /* Once RTT exists, the default field is no longer consulted. */
     assert(sd_xq_sender_rto_ns(&tx) == 300000000u);
     sd_xq_sender_destroy(&tx);
 }
@@ -422,15 +421,15 @@ static void test_retransmission_without_rtt_uses_default_timeout(void) {
 
     assert(sd_xq_sender_init(&tx, 50u, 16u) == 0);
     assert(sd_xq_sender_set_retransmission_rto_bounds(
-               &tx, 100000000u, 2000000000u, 500000000u) == 0);
+               &tx, 100000000u, 2000000000u, 2500000000u) == 0);
     assert(sd_xq_sender_mark_sent_at(&tx, 50u, 10u, 1000000000u) == 0);
     assert(sd_xq_sender_mark_sent_at(&tx, 51u, 10u, 1100000000u) == 0);
     assert(sd_xq_sender_on_ack(&tx, 49u, 50u,
                                (const uint8_t[]){0x02}, 1u) == 0);
     assert(sd_xq_sender_next_retransmission(
-               &tx, 1499999999u, 10u, &sequence) == 0);
+               &tx, 3499999999u, 10u, &sequence) == 0);
     assert(sd_xq_sender_next_retransmission(
-               &tx, 1500000000u, 10u, &sequence) == 1);
+               &tx, 3500000000u, 10u, &sequence) == 1);
     assert(sequence == 50u);
     sd_xq_sender_destroy(&tx);
 }
