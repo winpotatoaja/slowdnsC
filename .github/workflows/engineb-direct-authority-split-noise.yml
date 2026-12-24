@@ -1,6 +1,11 @@
 name: Engine B direct-authority split Noise NK probe
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/engineb-direct-authority-split-noise.yml"
   workflow_dispatch:
     inputs:
       domain:
@@ -57,13 +62,13 @@ jobs:
 
       - name: Verify live delegation and probe direct authoritative server
         env:
-          SERVER_PUBKEY: ${{ inputs.server_pubkey }}
+          SERVER_PUBKEY: ${{ inputs.server_pubkey || '0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12' }}
         run: |
           echo "::add-mask::$SERVER_PUBKEY"
           python3 .github/scripts/engineb_direct_authority_split_noise_probe.py \
-            --domain "${{ inputs.domain }}" \
-            --timeout "${{ inputs.timeout }}" \
-            --interwrite-delay-ms "${{ inputs.interwrite_delay_ms }}" \
+            --domain "${{ inputs.domain || 'ns-sgt.vipreem.my.id' }}" \
+            --timeout "${{ inputs.timeout || '3.0' }}" \
+            --interwrite-delay-ms "${{ inputs.interwrite_delay_ms || '75' }}" \
             --capture-dir engineb-direct-authority-captures \
             --report engineb-direct-authority-report.json
 
