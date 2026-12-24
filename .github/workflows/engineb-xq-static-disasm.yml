@@ -1,6 +1,12 @@
 name: Engine B XQ native static disassembly
 
 on:
+  push:
+    branches:
+      - feature/slowdns-xq-packet-codec
+    paths:
+      - ".github/scripts/engineb_gosym_map.go"
+      - ".github/workflows/engineb-xq-static-disasm.yml"
   workflow_dispatch:
 
 permissions:
