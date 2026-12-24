@@ -81,3 +81,29 @@ It mirrors signed 16-bit sequence comparisons, geometric ring growth, out-of-ord
 The sender disassembly also partially establishes ACK/SACK semantics: cumulative ACK advances the sender base while retiring earlier slots; SACK set bits mark selectively acknowledged outstanding slots, while zero-bit gaps can be marked for retransmission handling. Full timer, tail-probe, path scheduling, counter/replay, and complete slot-state policies remain unresolved.
 
 The C receiver is still host-test-only and is not integrated into `build/slowdns` or OpenWrt. It must pass regression and sanitizer tests before further modules are added; these tests still do not prove live server interoperability.
+
+
+## Phase 4: sender ACK/SACK bookkeeping
+
+The sender-side host module is now present:
+
+- `include/xq_sender.h`
+- `src/xq_sender.c`
+- `tests/test_xq_sender.c`
+- `XQ-SENDER-IMPLEMENTATION.md`
+
+It models a bounded sequence ring, sequential send-slot registration, cumulative ACK retirement up to the exclusive ACK boundary, stale/out-of-window ACK handling, selective ACK marks, loss-candidate marks for SACK zero-bit holes, and 16-bit wrap-safe sequence arithmetic.
+
+The sender module intentionally does not implement retransmission timers, tail probes, pacing, retry limits, or DNS path scheduling. These are separate native behaviors still being reverse-engineered.
+
+### CI validation
+
+GitHub Actions Run #4 passed:
+
+- normal complete C protocol regression suite: success;
+- complete C suite with AddressSanitizer and UndefinedBehaviorSanitizer: success;
+- explicit XQ packet codec, receiver reliability, and sender ACK/SACK test binaries: PASS in both runs.
+
+Run: https://github.com/winpotatoaja/superlite_core/actions/runs/51539724876
+
+The workflow was restored to `workflow_dispatch` only. All XQ code remains excluded from the production `build/slowdns` target and OpenWrt packaging.
