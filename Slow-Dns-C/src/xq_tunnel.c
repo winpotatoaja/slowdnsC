@@ -251,6 +251,167 @@ static int sd_xq_parse_resolvers(sd_xq_tunnel *t, const char *csv,
     return resolver_count != 0u && t->path_count != 0u ? 0 : -1;
 }
 
+
+/*
+ * Reproduce main.chooseRecordType("AUTO") from the bundled Android client.
+ *
+ * The chooser makes two sequential probes: TXT (16), then NULL (10). Each
+ * probe has a fresh 17-byte CSPRNG value, used both as the DNS ID (first two
+ * bytes, big-endian) and as one padded lowercase Base32 QNAME label. The
+ * chooser waits up to five seconds for a decodable response; malformed or
+ * unrelated answers are ignored without restarting that candidate's timer.
+ */
+static int sd_xq_select_auto_qtype(sd_xq_tunnel *t) {
+    uint16_t candidates[2];
+    size_t candidate_index;
+
+    if (t == NULL ||
+        sd_xq_record_type_auto_candidates(candidates) != 0) {
+        return -1;
+    }
+
+    for (candidate_index = 0u; candidate_index < 2u; ++candidate_index) {
+        uint8_t random_bytes[17];
+        uint8_t query[SD_XQ_RUNTIME_QUERY_MAX];
+        size_t query_len = 0u;
+        uint8_t expected_qname[255];
+        size_t expected_qname_len = 0u;
+        uint8_t sent_mask[SD_XQ_RUNTIME_MAX_PATHS] = {0};
+        uint16_t qtype = candidates[candidate_index];
+        uint16_t dns_id;
+        uint64_t started_ns;
+        uint64_t deadline_ns;
+        size_t sent_count = 0u;
+        size_t i;
+
+        if (RAND_bytes(random_bytes, sizeof(random_bytes)) != 1 ||
+            sd_xq_dns_auto_query_build(
+                random_bytes, qtype,
+                t->domain_wire, t->domain_wire_len,
+                query, sizeof(query), &query_len,
+                expected_qname, sizeof(expected_qname),
+                &expected_qname_len) != 0) {
+            sd_xq_set_error(t, "could not construct Engine B AUTO DNS probe");
+            return -1;
+        }
+        dns_id = (uint16_t)(((uint16_t)random_bytes[0] << 8) |
+                            (uint16_t)random_bytes[1]);
+
+        /*
+         * At startup no resolver path has a successful-response timestamp.
+         * The native multiUDPConn therefore fans this discovery packet over
+         * its available paths; do the same before recording any path health.
+         */
+        for (i = 0u; i < t->path_count; ++i) {
+            ssize_t sent;
+            if (t->paths[i].fd < 0)
+                continue;
+            sent = send(t->paths[i].fd, query, query_len, 0);
+            if (sent == (ssize_t)query_len) {
+                sent_mask[i] = 1u;
+                ++sent_count;
+            }
+        }
+        if (sent_count == 0u) {
+            sd_xq_set_error(t, "all resolver paths failed to send AUTO DNS probe");
+            return -1;
+        }
+
+        started_ns = sd_xq_now_ns();
+        deadline_ns = started_ns + UINT64_C(5000000000);
+        while (!atomic_load(&t->stopped)) {
+            fd_set read_fds;
+            struct timeval wait_time;
+            uint64_t now_ns = sd_xq_now_ns();
+            uint64_t remaining_ns;
+            int max_fd = -1;
+            int ready;
+
+            if (now_ns >= deadline_ns)
+                break;
+
+            FD_ZERO(&read_fds);
+            for (i = 0u; i < t->path_count; ++i) {
+                int fd = t->paths[i].fd;
+                if (sent_mask[i] == 0u || fd < 0)
+                    continue;
+                if (fd >= FD_SETSIZE) {
+                    sd_xq_set_error(t, "resolver socket exceeds select() descriptor limit");
+                    return -1;
+                }
+                FD_SET(fd, &read_fds);
+                if (fd > max_fd)
+                    max_fd = fd;
+            }
+            if (max_fd < 0)
+                break;
+
+            now_ns = sd_xq_now_ns();
+            if (now_ns >= deadline_ns)
+                break;
+            remaining_ns = deadline_ns - now_ns;
+            wait_time.tv_sec =
+                (time_t)(remaining_ns / UINT64_C(1000000000));
+            wait_time.tv_usec =
+                (suseconds_t)((remaining_ns % UINT64_C(1000000000)) / 1000u);
+
+            ready = select(max_fd + 1, &read_fds, NULL, NULL, &wait_time);
+            if (ready < 0) {
+                if (errno == EINTR)
+                    continue;
+                if (atomic_load(&t->stopped))
+                    return -1;
+                sd_xq_set_error(t, "select() failed during Engine B AUTO discovery");
+                return -1;
+            }
+            if (ready == 0)
+                continue;
+
+            for (i = 0u; i < t->path_count; ++i) {
+                uint8_t dns_response[SD_XQ_RUNTIME_DNS_MAX];
+                uint8_t decoded[SD_XQ_RUNTIME_PACKET_MAX];
+                size_t decoded_len = 0u;
+                ssize_t received;
+                uint16_t response_id;
+                uint64_t response_at_ns;
+
+                if (sent_mask[i] == 0u ||
+                    !FD_ISSET(t->paths[i].fd, &read_fds))
+                    continue;
+                received = recv(t->paths[i].fd, dns_response,
+                                sizeof(dns_response), 0);
+                if (received < 12)
+                    continue;
+                response_id = (uint16_t)(((uint16_t)dns_response[0] << 8) |
+                                         (uint16_t)dns_response[1]);
+                if (response_id != dns_id)
+                    continue;
+
+                /*
+                 * A valid AUTO answer is just a successfully decoded DNS
+                 * tunnel response. Its RDATA is not an XQ packet and must not
+                 * be passed to sd_xq_packet_parse().
+                 */
+                if (sd_xq_dns_response_decode_exact(
+                        dns_response, (size_t)received,
+                        expected_qname, expected_qname_len,
+                        qtype, decoded, sizeof(decoded),
+                        &decoded_len) != 0)
+                    continue;
+
+                response_at_ns = sd_xq_now_ns();
+                sd_xq_path_note_response(&t->paths[i].state, response_at_ns);
+                t->qtype = qtype;
+                return 0;
+            }
+        }
+        /* Five seconds elapsed without any fully decodable answer: try next. */
+    }
+
+    sd_xq_set_error(t, "Engine B AUTO discovery timed out for TXT and NULL");
+    return -1;
+}
+
 static size_t sd_xq_measure_max_payload(sd_xq_tunnel *t) {
     uint8_t dummy[1024];
     uint8_t packet_wire[SD_XQ_RUNTIME_PACKET_MAX];
@@ -805,7 +966,7 @@ sd_xq_tunnel *sd_xq_tunnel_open(const char *resolvers_csv,
         *domain_suffix == '\0' || *qtype_label == '\0')
         return NULL;
     if (sd_xq_record_type_parse(qtype_label, strlen(qtype_label),
-                                &selection) != 0 || selection.is_auto)
+                                &selection) != 0)
         return NULL;
 
     t = (sd_xq_tunnel *)calloc(1, sizeof(*t));
@@ -820,7 +981,7 @@ sd_xq_tunnel *sd_xq_tunnel_open(const char *resolvers_csv,
         return NULL;
     }
     t->io_lock_ready = 1;
-    t->qtype = selection.qtype;
+    t->qtype = selection.is_auto ? 0u : selection.qtype;
     t->timeout_ms = dns_timeout_ms != 0u ? dns_timeout_ms :
                     SD_XQ_RUNTIME_DEFAULT_TIMEOUT_MS;
     if (t->timeout_ms < 250u || t->timeout_ms > 10000u)
@@ -871,6 +1032,9 @@ sd_xq_tunnel *sd_xq_tunnel_open(const char *resolvers_csv,
         sd_xq_set_error(t, "could not open persistent UDP path(s) for each resolver");
         goto fail;
     }
+
+    if (selection.is_auto && sd_xq_select_auto_qtype(t) != 0)
+        goto fail;
 
     t->max_qname_wire = 255u;
     if (t->qtype == 1u || t->qtype == 28u) {
