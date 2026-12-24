@@ -20,10 +20,10 @@ Validation:
 
 ### Remaining reverse-engineering work
 
-1. Determine whether the packet `counter` is only an RTT correlation value or has acceptance, duplicate/replay, and wrap semantics elsewhere in the client path.
-2. Recover the complete `STATE` and `REJECT` transitions and how peer-state changes affect send/receive scheduling.
-3. Recover native min/max/default retransmission timeout initialization, any higher-level retry/termination ceiling, and full congestion/window adaptation.
-4. Recover resolver-path arbitration, per-path RTT/failure state, persistent socket reuse, and failover behavior.
+1. Establish the server-side meaning of the XQ packet `counter`. The inspected client increments/emits it but does not consume it in `HandlePacket`; client request/response timing correlation uses a separate DNS transaction ID.
+2. Finish the downstream semantics of `STATE` and `REJECT`. The client stores STATE as a boolean only when the endpoint option is enabled; REJECT increments a counter and returns an error before ACK/DATA processing. The effect of peer-state on the enclosing tunnel and the tunnel's reaction to REJECT still need confirmation.
+3. Recover native min/max/default retransmission timeout initialization, any higher-level retry/termination ceiling, and full congestion/window adaptation. A first upload-window pass found 256-reply batches, 256-unit steps, and a 0–1536 clamp; exact feedback thresholds remain open.
+4. Complete resolver-path arbitration. The client uses persistent UDP socket paths under `multiUDPConn`; `WriteTo` dispatches through one-path or fanout helpers, and `writeOne` rotates through paths. Exact per-path health/cooldown conditions and failover rules remain open.
 5. Verify the real client write boundaries and Noise NK/IK selection in the Android runtime, then exercise the full DNS carrier → XQ → Noise → smux path against the Engine B server.
 
 The next implementation step should target items 1–2 through focused static disassembly and tests. Do not attach the XQ model to the production executable until those control-plane rules and the DNS-carrier integration have been established.
