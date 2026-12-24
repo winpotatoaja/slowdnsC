@@ -211,7 +211,7 @@ static void test_a_aaaa_indexed_fragment_assembly(void) {
     uint8_t packet[DNS_MAX], output[64];
     uint8_t a0[] = {0u, 0u, 4u, 1u};
     uint8_t a1[] = {1u, 2u, 3u, 4u};
-    uint8_t a_conflict[] = {1u, 2u, 3u, 9u};
+    uint8_t a_conflict[] = {0u, 2u, 3u, 9u};
     uint8_t aaaa0[16] = {0u};
     uint8_t aaaa1[16] = {1u};
     size_t len, out_len = 0u;
