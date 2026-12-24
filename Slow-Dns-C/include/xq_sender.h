@@ -38,6 +38,7 @@ typedef struct sd_xq_sender {
     int rtt_initialized;
     uint64_t last_send_at_ns;
     uint64_t retransmissions;
+    int tail_probe_pending;
 } sd_xq_sender;
 
 /*
