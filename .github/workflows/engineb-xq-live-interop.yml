@@ -2,6 +2,12 @@ name: Engine B XQ live interoperability (correct QNAME)
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - feature/slowdns-xq-packet-codec
+    paths:
+      - .github/scripts/engineb_xq_initial_matrix.py
+      - .github/workflows/engineb-xq-live-interop.yml
 permissions:
   contents: read
 
@@ -36,6 +42,20 @@ jobs:
             --delay 0.25 \
             --capture-dir engineb-xq-live-captures \
             --report engineb-xq-live-report.json
+      - name: Run focused XQ initial-packet acceptance matrix
+        env:
+          SERVER_PUBKEY: ${{ inputs.server_pubkey || '0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12' }}
+          DNS_DOMAIN: ${{ inputs.domain || 'ns-sgt.vipreem.my.id' }}
+          DNS_RESOLVERS: ${{ inputs.resolvers || '1.1.1.1,8.8.8.8' }}
+        run: |
+          echo "::add-mask::$SERVER_PUBKEY"
+          python3 .github/scripts/engineb_xq_initial_matrix.py \\
+            --domain "$DNS_DOMAIN" \\
+            --resolvers "$DNS_RESOLVERS" \\
+            --timeout 3.0 \\
+            --delay 0.2 \\
+            --capture-dir engineb-xq-matrix-captures \\
+            --report engineb-xq-initial-matrix.json
       - name: Install C runtime dependencies
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y build-essential libssl-dev
       - name: Build C Engine B XQ runtime (isolated target)
@@ -84,6 +104,8 @@ jobs:
           path: |
             engineb-xq-live-report.json
             engineb-xq-c-runtime.log
+            engineb-xq-initial-matrix.json
+            engineb-xq-matrix-captures/
             engineb-xq-live-captures/
           if-no-files-found: warn
           retention-days: 7
