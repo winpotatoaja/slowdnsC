@@ -3,6 +3,7 @@
 #include "noise.h"
 #include "xq_tunnel.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 
 typedef struct sd_engineb_xq_transport {
@@ -80,6 +81,10 @@ sd_smux_session *sd_engineb_xq_session_open(
     xq_io = sd_xq_tunnel_io(transport->tunnel);
     if (sd_noise_client_handshake(&transport->noise, &xq_io,
                                   server_noise_public_key) != 0) {
+        const char *detail = sd_xq_tunnel_last_error(transport->tunnel);
+        fprintf(stderr, "Engine B Noise NK over XQ failed: %s\\n",
+                detail != NULL && detail[0] != '\\0'
+                    ? detail : "no XQ transport detail (timeout or Noise authentication failure)");
         sd_noise_clear(&transport->noise);
         sd_xq_tunnel_close(transport->tunnel);
         free(transport);
