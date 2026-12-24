@@ -473,6 +473,32 @@ static void test_delivery_watermark_lexicographic_guard(void) {
     sd_xq_sender_destroy(&tx);
 }
 
+static void test_cumulative_ack_of_sacked_slot_keeps_probe_pending(void) {
+    sd_xq_sender tx;
+    uint16_t sequence = 0u;
+
+    assert(sd_xq_sender_init(&tx, 500u, 16u) == 0);
+    assert(sd_xq_sender_rtt_sample(&tx, 100000000u) == 0);
+    assert(sd_xq_sender_mark_sent_at(&tx, 500u, 10u, 1000000000u) == 0);
+    assert(sd_xq_sender_mark_sent_at(&tx, 501u, 10u, 1050000000u) == 0);
+
+    /* Selectively deliver the first slot, then issue a tail probe for seq501. */
+    assert(sd_xq_sender_on_ack(&tx, 499u, 500u,
+                               (const uint8_t[]){0x01}, 1u) == 0);
+    assert(sd_xq_sender_tail_probe_candidate(
+               &tx, 1250000000u, 1, 10u, &sequence) == 1);
+    assert(sequence == 501u);
+    assert(sd_xq_sender_note_tail_probe_sent(
+               &tx, 501u, 1250000000u) == 0);
+    assert(tx.tail_probe_pending == 1);
+
+    /* Cumulative ACK now retires seq500, but it was already SACKed. The
+       native path skips deliver for that slot, so the probe gate remains. */
+    assert(sd_xq_sender_on_ack(&tx, 501u, 502u, NULL, 0u) == 0);
+    assert(tx.tail_probe_pending == 1);
+    sd_xq_sender_destroy(&tx);
+}
+
 int main(void) {
     test_cumulative_ack_retires_to_exclusive_boundary();
     test_stale_and_out_of_window_ack();
@@ -492,6 +518,7 @@ int main(void) {
     test_retransmission_rto_uses_four_variances_and_config_bounds();
     test_retransmission_without_rtt_uses_default_timeout();
     test_delivery_watermark_lexicographic_guard();
+    test_cumulative_ack_of_sacked_slot_keeps_probe_pending();
     puts("Engine B XQ sender reliability tests: PASS");
     return 0;
 }
