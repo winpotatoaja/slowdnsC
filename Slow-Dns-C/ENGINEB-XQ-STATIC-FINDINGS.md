@@ -69,7 +69,7 @@ Relevant function entry points: `main.newMultiUDPConn` `0x713ad0`; `multiUDPConn
 - For a non-empty SACK-bearing ACK, native `Sender.OnAck` first checks the exact outstanding slot at `cumulative_ack` and queues it as an implicit loss candidate when it is neither already SACKed nor already marked. This is a single ACK-edge gap, not every sequence in `[cumulative_ack, SackBase)`. The later bitmap pass is interpreted against absolute sequence values beginning at `SackBase`, with bit zero first (LSB-first): set bits are selectively acknowledged and zero-bit holes are queued for loss handling when still outstanding and not already marked. This ordering is visible in the native `OnAck` ARM64 path around `0x6ed428–0x6ed5e0`.
 - `deliver` maintains a sender-level watermark consisting of the lexicographically latest `(slot.lastSentAt, slot.sequence)` pair from newly delivered slots. The fields are at sender offsets `0xe0`, `0xe8`, and `0xea` (initialized flag). The `nextWithLimit` loss path requires a candidate to be strictly older than this watermark; if no delivery has initialized it, queued losses remain queued. The delivery helper is skipped for a slot already marked SACKed when cumulative ACK later retires it.
 - `nextWithLimit` does not retransmit every expired outstanding slot. It walks the sender's FIFO loss-sequence queue, discards entries that are no longer outstanding or are SACKed/cleared, retains entries that are not eligible yet, and selects the first candidate that passes the watermark, send-time, and caller-size checks.
-- For normal loss retransmission, the threshold is `SRTT + 4*RTTVAR`, clamped between sender configuration minimum and maximum values. Before RTT initialization it uses a separate configured default timeout. The exact values initialized into these three fields have not yet been recovered.
+- For normal loss retransmission, the threshold is `SRTT + 4*RTTVAR`, clamped to the native defaults: minimum 300 ms, maximum 3 s; before RTT initialization it uses a separate 1 s default. These are per-slot retransmission thresholds, not a whole-tunnel retry ceiling.
 - When a loss candidate is emitted, the native path increments its 16-bit per-slot transmission counter, updates its last-send timestamp, and clears the loss-candidate flag. A later SACK report can mark the slot missing again.
 - `tailProbe` is a separate path and uses `SRTT + max(SRTT/4, 2*RTTVAR)`, not the normal retransmission formula. It requires its feature flag, initialized RTT state, no outstanding probe, outstanding data, sender-idle interval and final-slot age meeting that threshold, an unsacked final slot, and a payload length within the caller's packet-size limit.
 - After a tail probe is emitted, the sender-level pending flag at offset `0x110` is set. The delivery helper clears this flag only when a slot is newly delivered; this prevents repeated tail probes without intervening progress. The same delivery path advances the separate retransmission watermark.
@@ -105,6 +105,23 @@ The host-only model in `include/xq_upload_window.h`, `src/xq_upload_window.c`, a
 
 ---
 
+## Tunnel lifecycle, read backoff, and unsupported detection
+
+The outer client tunnel has failure handling that is separate from the sender's per-slot RTO:
+
+- `timerLoop` creates a 25 ms ticker and invokes `tick`. This is the polling cadence of the outer timer loop, not the packet RTO.
+- While tunnel gate flag `+0x148` is still clear, `tick` compares the elapsed time from the tunnel's stored `time.Time` field at `+0x1c8` against 125 seconds. At or beyond that threshold it sets unsupported flag `+0x158` and closes the tunnel. `isUnsupported` returns this flag. This is an initial unsupported-detection gate, not a universal 125-second lifetime after the tunnel has passed the gate.
+- Before that gate is set, `handleAnswer` counts DNS responses whose low four RCODE bits equal 3 (NXDOMAIN) in the counter at `+0x150`. When the count reaches three, it sets unsupported flag `+0x158` and closes the tunnel. The disassembly shows the gate check and threshold; it does not require us to assume that the three NXDOMAIN responses are consecutive.
+- Separately, when the sender has outstanding data (`base != end`), `tick` examines the last-send timestamp of the oldest outstanding slot. If its age is **strictly greater than 60 seconds**, the tunnel is closed. This is a tunnel-level outstanding-data age guard. It is not the 300 ms–3 s retransmission RTO, and it is not a comparison against the slot's 16-bit transmission count.
+- `recvLoop` reads into a 4096-byte buffer and begins with a 100 ms read-error backoff value. In the classified retry branch, the delay doubles up to a 2 s cap; a successful read is passed to `handleAnswer` and resets the delay to 100 ms. The inspected branch does not justify treating every possible read error as retryable.
+- `Close` is guarded by a closed flag and is idempotent. A REJECT packet also reaches this tunnel close path, as described above.
+
+The 60-second outstanding-slot guard, 125-second initial unsupported gate, and three-NXDOMAIN unsupported threshold are distinct from ordinary retransmission. The sender's `nextWithLimit` path increments a 16-bit transmission counter but does not compare it with a fixed attempt ceiling in the inspected client code.
+
+Relevant control-flow locations: `recvLoop` body begins at `0x717b60`; `handleAnswer` at `0x717cf0`; `tick` at `0x7181d0`; `timerLoop` at `0x718a00`; `isUnsupported` body at `0x7190a0`; `Close` body at `0x718f10`.
+
+---
+
 ## Relevant function entry points
 
 | Function | Address |
@@ -127,19 +144,21 @@ The host-only model in `include/xq_upload_window.h`, `src/xq_upload_window.c`, a
 | `main.(*xqTunnel).recvLoop` | `0x717a60` |
 | `main.(*xqTunnel).handleAnswer` | `0x717bf0` |
 | `main.(*xqTunnel).tick` | `0x7180d0` |
+| `main.(*xqTunnel).timerLoop` | `0x718900` |
+| `main.(*xqTunnel).isUnsupported` | `0x718fa0` |
 | `main.(*xqTunnel).Write` | `0x718bb0` |
 
 ## Still unresolved
 
 The static inspection completed here does **not** yet establish:
 
-1. Server-side meaning of the XQ packet counter. The inspected client increments and emits it but does not consume it in `HandlePacket`; DNS request correlation instead uses the separate DNS ID.
-2. Exact native minimum, maximum, and default values for normal retransmission timeout; whether higher layers impose a retry ceiling; exact full semantics of the delivery watermark's relation to concurrent ACK paths; and complete congestion/window adaptation. The two timeout formulas, watermark ordering, and tail-probe lifecycle are now partially recovered.
-3. Full sender slot lifecycle, including every transition between queued, sent, selectively acknowledged, marked-missing, and retransmitted states; the host C model currently covers a conservative subset.
-4. The full path failover policy and per-path error cooldowns, plus the exact derivation of the upload-window target interval and its interaction with the per-client timer.
-5. The downstream effect of the stored peer-state boolean, and whether any server-side STATE/REJECT semantics differ from this client implementation.
+1. Server-side meaning of the XQ packet counter. The inspected client increments and emits it but does not consume it in `HandlePacket`; DNS request correlation instead uses the separate DNS transaction ID.
+2. The downstream effect of the stored peer-state boolean, and whether server-side COUNTER, STATE, or REJECT semantics differ from this client implementation.
+3. Every transition in the sender slot lifecycle, complete congestion/pacing adaptation, and how concurrent ACK/timer paths interact under load. The native RTO defaults, 60-second outstanding-slot close guard, and initial unsupported-detection thresholds are now recovered.
+4. The full resolver-path failure/cooldown policy and all error-classification branches in the receive loop.
+5. End-to-end Noise NK/IK selection and write-boundary behavior in the Android runtime, followed by a real DNS carrier → XQ → Noise → smux exchange against the Engine B server.
 
-These still need recovery before claiming a compatible XQ reliability state machine. Do not treat the host-test scheduler model as Engine B-compatible until the remaining rules are confirmed.
+These still need recovery before claiming a compatible XQ reliability state machine. The host-side C tests establish regression/sanitizer safety for the modeled subset; they do not establish Engine B wire interoperability.
 
 ## Safety of current implementation
 
