@@ -15,9 +15,9 @@ typedef struct sd_xq_tunnel sd_xq_tunnel;
  * resolvers_csv is a comma-separated list of numeric or resolvable DNS
  * resolver addresses. paths_per_resolver defaults to SC_SOCKETS (8) and is
  * bounded so the total number of persistent UDP paths is at most 16.
- * qtype_label is one of the exact Engine B labels (for example "1FT5").
- * AUTO is intentionally rejected until its asynchronous probe selection
- * policy is recovered.
+ * qtype_label is one of the exact Engine B labels (for example "1FT5"),
+ * or "AUTO". AUTO runs the native TXT-then-NULL DNS discovery probes,
+ * each with its own five-second response window, before opening the tunnel.
  *
  * This runtime remains experimental and is not linked into build/slowdns.
  */
