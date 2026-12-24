@@ -2,6 +2,9 @@ name: Engine B XQ packet codec tests
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - feature/slowdns-xq-packet-codec
 
 permissions:
   contents: read
