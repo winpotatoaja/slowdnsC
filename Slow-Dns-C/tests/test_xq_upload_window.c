@@ -82,7 +82,7 @@ static void test_each_batch_restarts_at_next_reply(void) {
     assert(complete_batch(&state, 1000000000u, 1u,
                           1000000000u) == 1);
     assert(state.window == 256u);
-    for (i = 0u; i < 254u; ++i)
+    for (i = 0u; i < 255u; ++i)
         assert(sd_xq_upload_window_reply(
                    &state, 2000000000u + i, 1000000000u) == 0);
     assert(state.replies_in_batch == 255u);
