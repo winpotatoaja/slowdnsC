@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Wpedantic
 CPPFLAGS += -Ivendor/kcp
 .PHONY: test clean
-all: build/test_blake2s build/slowdns build/test_httpcustom build/test_autosc_carriers build/test_autosc_dns build/test_autosc_udp_interop build/test_autosc_go_udp_client build/autosc_reference_server build/test_autosc_calibration build/test_xq_packet build/test_httpcustom_udp build/test_kcp build/test_kcp_interop build/test_kcp_tunnel build/test_noise_kcp build/test_noise build/test_smux build/test_smux_session
+all: build/test_blake2s build/slowdns build/test_httpcustom build/test_autosc_carriers build/test_autosc_dns build/test_autosc_udp_interop build/test_autosc_go_udp_client build/autosc_reference_server build/test_autosc_calibration build/test_xq_packet build/test_xq_receiver build/test_httpcustom_udp build/test_kcp build/test_kcp_interop build/test_kcp_tunnel build/test_noise_kcp build/test_noise build/test_smux build/test_smux_session
 
 test: all
 	./build/test_blake2s
@@ -14,6 +14,7 @@ test: all
 	./tests/run_autosc_go_udp_interop.sh
 	./build/test_autosc_calibration
 	./build/test_xq_packet
+	./build/test_xq_receiver
 	./tests/run_httpcustom_udp.sh
 	./build/test_kcp
 	./tests/run_kcp_interop.sh
@@ -64,6 +65,10 @@ build/test_autosc_calibration: src/autosc_calibration.c tests/test_autosc_calibr
 # Experimental Engine B XQ packet codec; host tests only, not linked into slowdns/OpenWrt.
 build/test_xq_packet: src/xq_packet.c tests/test_xq_packet.c include/xq_packet.h | build
 	$(CC) -Iinclude $(CFLAGS) -Werror src/xq_packet.c tests/test_xq_packet.c -o $@
+
+# Experimental Engine B XQ receiver/reordering/SACK page tests; host-only.
+build/test_xq_receiver: src/xq_receiver.c tests/test_xq_receiver.c include/xq_receiver.h | build
+	$(CC) -Iinclude $(CFLAGS) -Werror src/xq_receiver.c tests/test_xq_receiver.c -o $@
 
 build/test_kcp_interop: vendor/kcp/ikcp.c vendor/kcp/ikcp.h tests/test_kcp_interop.c | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) vendor/kcp/ikcp.c tests/test_kcp_interop.c -o $@
