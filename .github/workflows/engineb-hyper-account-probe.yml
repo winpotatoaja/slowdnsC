@@ -2,6 +2,10 @@ name: Engine B new account hyper DNS and Noise probe
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/engineb-hyper-account-probe.yml"
 
 permissions:
   contents: read
@@ -40,7 +44,7 @@ jobs:
           echo "::add-mask::$SERVER_PUBKEY"
           python3 .github/scripts/engineb_hyper_account_probe.py \
             --domain "ns-hyper.sunekvpn.cc.cd" \
-            --expected-ns "ns-hyper.sunekvpn.cc.cd" \
+            --expected-ns "hyper.sunekvpn.cc.cd" \
             --ssh-host "hyper.sunekvpn.cc.cd" \
             --ssh-port 22 \
             --timeout 3 \
