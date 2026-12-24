@@ -5,8 +5,8 @@ This document separates behavior recovered from the Engine B ARM64 binary from t
 ## ACK and SACK state
 
 - Cumulative ACK uses signed 16-bit serial comparisons against the outstanding `[base, end]` sequence span. An ACK beyond `end` is out-of-window; a stale ACK does not advance `base`; a forward ACK retires slots in `[base, ACK)`.
-- SACK pages with `SackBase` not strictly beyond the cumulative ACK boundary are ignored.
-- Bitmap order is LSB-first. A set bit marks an outstanding slot SACKed. A zero bit marks a loss candidate only when the slot is outstanding and not already SACKed or marked.
+- A non-empty SACK-bearing ACK first treats the exact `cumulative_ack` slot as an implicit loss candidate when that slot is still outstanding and neither SACKed nor already queued. This is the one missing sequence at the cumulative-ACK edge; the sender does **not** mark the whole interval up to `SackBase` as lost.
+- The bitmap page is processed only when `SackBase` is strictly beyond the cumulative ACK boundary. Bitmap order is LSB-first. A set bit marks an outstanding slot SACKed. A zero bit marks a loss candidate only when the slot is outstanding and not already SACKed or marked.
 - Newly detected loss sequences are appended to the sender's FIFO loss queue. The scheduler removes stale/retired/SACKed/cleared entries and preserves not-yet-eligible entries in queue order. It selects the first candidate that passes its size and age checks and is strictly older than the delivery watermark.
 - When a loss candidate is actually retransmitted, the sender updates its last-send timestamp, increments its 16-bit transmission counter, and clears the loss flag. A later SACK report can re-arm it.
 
