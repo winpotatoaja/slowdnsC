@@ -92,7 +92,9 @@ def encode_qname(client_id: bytes, seed: int, xq_packet: bytes, zone_labels: lis
     envelope = client_id + bytes([seed & 0xff]) + masked
     encoded = base64.b32encode(envelope).decode("ascii").rstrip("=")
     payload_labels = [encoded[i:i + 63] for i in range(0, len(encoded), 63)]
-    labels = payload_labels + zone_labels
+    # Engine B xqTunnel.newXqTunnel appends a literal one-byte "0" label
+    # between the Base32 carrier labels and the configured profile suffix.
+    labels = payload_labels + ["0"] + zone_labels
     raw_name = wire_name(labels)
     if len(raw_name) > 255:
         raise ValueError("generated QNAME exceeds DNS 255-byte limit")
@@ -287,6 +289,9 @@ def self_test() -> None:
     if xq_mask(seed, encoded) != packet:
         raise AssertionError("XQ mask must be reversible with the same seed")
     qname, envelope = encode_qname(client_id, seed, packet, split_domain("ns-sgt.vipreem.my.id"))
+    labels = qname.rstrip(".").split(".")
+    if labels[-5:] != ["0", "ns-sgt", "vipreem", "my", "id"]:
+        raise AssertionError("Engine B carrier label '0' must precede the profile suffix")
     decoded = base64.b32decode(base64.b32encode(envelope))
     if decoded != client_id + bytes([seed]) + encoded:
         raise AssertionError("Base32 envelope round-trip failed")
