@@ -45,6 +45,20 @@ static void remove_loss_queue_sequence(sd_xq_sender *sender,
     sender->loss_queue_length = write_index;
 }
 
+static void update_delivery_anchor(sd_xq_sender *sender,
+                                   const sd_xq_tx_slot *slot) {
+    if (!sender->delivery_anchor_initialized ||
+        slot->last_sent_at_ns > sender->delivery_anchor_at_ns ||
+        (slot->last_sent_at_ns == sender->delivery_anchor_at_ns &&
+         serial_diff(slot->sequence,
+                     sender->delivery_anchor_sequence) > 0)) {
+        sender->delivery_anchor_at_ns = slot->last_sent_at_ns;
+        sender->delivery_anchor_sequence = slot->sequence;
+        sender->delivery_anchor_initialized = 1;
+    }
+    sender->tail_probe_pending = 0;
+}
+
 int sd_xq_sender_init(sd_xq_sender *sender, uint16_t initial_sequence,
                       size_t window_size) {
     if (sender == NULL || window_size < 16u ||
@@ -187,6 +201,19 @@ int sd_xq_sender_next_retransmission(sd_xq_sender *sender,
             (slot->flags & SD_XQ_TX_FLAG_LOSS_CANDIDATE) == 0u)
             continue;
 
+        /*
+         * The native sender keeps the lexicographically latest delivered
+         * (lastSentAt, sequence) watermark. A loss slot must be strictly
+         * older than that watermark before it can be retransmitted.
+         */
+        if (!sender->delivery_anchor_initialized ||
+            slot->last_sent_at_ns > sender->delivery_anchor_at_ns ||
+            (slot->last_sent_at_ns == sender->delivery_anchor_at_ns &&
+             serial_diff(candidate, sender->delivery_anchor_sequence) >= 0)) {
+            sender->loss_queue[write_index++] = candidate;
+            continue;
+        }
+
         if (!selected && now_ns >= slot->last_sent_at_ns &&
             now_ns - slot->last_sent_at_ns >= rto &&
             slot->payload_length <= max_payload_bytes) {
@@ -298,6 +325,8 @@ static int retire_cumulative_slot(sd_xq_sender *sender, uint16_t sequence) {
     if (!slot->occupied || slot->sequence != sequence)
         return -1;
 
+    update_delivery_anchor(sender, slot);
+
     if ((slot->flags & SD_XQ_TX_FLAG_SACKED) == 0u) {
         if (sender->in_flight_count == 0u ||
             sender->in_flight_bytes < slot->payload_length)
@@ -384,7 +413,7 @@ int sd_xq_sender_on_ack(sd_xq_sender *sender,
                     sender->in_flight_bytes < slot->payload_length)
                     return -1;
                 slot->flags |= SD_XQ_TX_FLAG_SACKED;
-                sender->tail_probe_pending = 0;
+                update_delivery_anchor(sender, slot);
                 sender->in_flight_count--;
                 sender->in_flight_bytes -= slot->payload_length;
                 sender->selectively_acked++;
