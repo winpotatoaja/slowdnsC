@@ -1,0 +1,29 @@
+name: Import XQ branch from superlite_core
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/migrate-xq-branch.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout destination repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Fetch the source branch with its complete history
+        run: |
+          git remote add source https://github.com/winpotatoaja/superlite_core.git
+          git fetch --no-tags source refs/heads/feature/slowdns-xq-packet-codec:refs/remotes/source/feature/slowdns-xq-packet-codec
+
+      - name: Push the branch to this repository
+        run: |
+          git push origin refs/remotes/source/feature/slowdns-xq-packet-codec:refs/heads/feature/slowdns-xq-packet-codec
