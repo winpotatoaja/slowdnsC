@@ -37,11 +37,12 @@ The packet codec committed in this branch matches this layout. Its tests establi
 
 - `xq.(*Sender).OnAck` validates the cumulative ACK against the outstanding `[base, end]` sequence span using signed 16-bit serial arithmetic. An ACK beyond `end` increments an out-of-window counter and is ignored. A forward cumulative ACK retires all send slots below the ACK and advances `base`; a stale ACK does not move `base`.
 - A SACK bitmap is interpreted against absolute sequence values beginning at `SackBase`, with bit zero first (LSB-first). The native sender distinguishes set bits from zero-bit gaps for outstanding slots: set bits are marked selectively acknowledged; zero-bit gaps are marked for loss/retransmission handling if they are neither already selectively acknowledged nor already marked.
-- `nextWithLimit` does not retransmit every expired outstanding slot. It consults the per-slot SACK flag and loss-candidate flag, then checks the slot's send age against the RTO threshold. A SACK zero-bit hole is therefore a candidate, not an immediate retransmission.
-- When a loss candidate is selected for transmission, the native path increments its per-slot transmission counter, updates its last-send timestamp, and clears the loss-candidate flag. A later SACK report can mark the slot missing again.
-- `tailProbe` is a separate path. It requires its feature flag, initialized RTT state, outstanding data, and a sender-idle interval meeting the RTO threshold. It examines the final outstanding slot, excludes it when SACKed or too recently sent, and also checks the caller's packet-size limit.
-- After `nextWithLimit` emits a tail probe, it sets a sender-level pending flag. The delivery helper clears this flag when an acknowledged slot is delivered; this prevents repeated tail probes on every timer tick without intervening acknowledged progress.
-- The RTO threshold is `SRTT + max(SRTT/4, 2*RTTVAR)`; the per-client timer uses `3*SRTT` clamped to 500 ms–3 s, with a 1 s default SRTT before samples.
+- `nextWithLimit` does not retransmit every expired outstanding slot. It walks the sender's FIFO loss-sequence queue, discards entries that are no longer outstanding or are SACKed/cleared, retains entries that are not eligible yet, and selects the first candidate that passes the send-time and caller-size checks.
+- For normal loss retransmission, the threshold is `SRTT + 4*RTTVAR`, clamped between sender configuration minimum and maximum values. Before RTT initialization it uses a separate configured default timeout. The exact values initialized into these three fields have not yet been recovered.
+- When a loss candidate is emitted, the native path increments its 16-bit per-slot transmission counter, updates its last-send timestamp, and clears the loss-candidate flag. A later SACK report can mark the slot missing again.
+- `tailProbe` is a separate path and uses `SRTT + max(SRTT/4, 2*RTTVAR)`, not the normal retransmission formula. It requires its feature flag, initialized RTT state, no outstanding probe, outstanding data, sender-idle interval and final-slot age meeting that threshold, an unsacked final slot, and a payload length within the caller's packet-size limit.
+- After a tail probe is emitted, the sender-level pending flag is set. The delivery helper clears this flag when acknowledged data is delivered; this prevents repeated tail probes without intervening progress.
+- The per-client timer uses `3*SRTT` clamped to 500 ms–3 s, with a 1 s default SRTT before samples.
 
 ## Relevant function entry points
 
@@ -71,7 +72,7 @@ The packet codec committed in this branch matches this layout. Its tests establi
 The static inspection completed here does **not** yet establish:
 
 1. Counter duplicate/replay acceptance, counter wraparound, and how counters interact with concurrent DNS paths.
-2. Exact retry budget, timeout-vs-loss retransmission priority, complete congestion/window adaptation, and all tail-probe lifecycle details. The RTO threshold, idle gate, newest-slot eligibility, and tick interval are now partially recovered.
+2. Exact native minimum, maximum, and default values for normal retransmission timeout; whether higher layers impose a retry ceiling; and complete congestion/window adaptation. The two timeout formulas and tail-probe lifecycle are now partially recovered.
 3. Full sender slot lifecycle, including every transition between queued, sent, selectively acknowledged, marked-missing, and retransmitted states; the host C model currently covers a conservative subset.
 4. DNS path scheduling, upload-window reply handling, and failover policy.
 5. All state transitions for STATE and REJECT packets.
