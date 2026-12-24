@@ -6,8 +6,77 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
-static ssize_t fdread(void*c,void*b,size_t n){return read(*(int*)c,b,n);}
-static ssize_t fdwrite(void*c,const void*b,size_t n){return write(*(int*)c,b,n);}
-static int unhex(const char*s,uint8_t out[32]){size_t i;if(strlen(s)!=64)return -1;for(i=0;i<32;i++){unsigned v;if(sscanf(s+2*i,"%2x",&v)!=1)return -1;out[i]=(uint8_t)v;}return 0;}
-static int read_n(sd_noise*n,uint8_t*out,size_t want){size_t o=0;while(o<want){size_t z=0;if(sd_noise_read(n,out+o,want-o,&z)||!z)return -1;o+=z;}return 0;}
-int main(int argc,char**argv){int fd;struct sockaddr_in sa;uint8_t pub[32],buf[32];sd_io io;sd_noise n;if(argc!=2||unhex(argv[1],pub))return 2;fd=socket(AF_INET,SOCK_STREAM,0);assert(fd>=0);memset(&sa,0,sizeof(sa));sa.sin_family=AF_INET;sa.sin_port=htons(39281);inet_pton(AF_INET,"127.0.0.1",&sa.sin_addr);assert(connect(fd,(struct sockaddr*)&sa,sizeof(sa))==0);io.ctx=&fd;io.read=fdread;io.write=fdwrite;assert(sd_noise_client_handshake(&n,&io,pub)==0);assert(read_n(&n,buf,11)==0&&!memcmp(buf,"server-data",11));assert(sd_noise_write(&n,"client-data",11)==0);assert(read_n(&n,buf,14)==0&&!memcmp(buf,"server-confirm",14));sd_noise_clear(&n);close(fd);puts("Noise NK C/Go interoperability: PASS");return 0;}
+
+static ssize_t fdread(void *ctx, void *buf, size_t len)
+{
+    return read(*(int *)ctx, buf, len);
+}
+
+static ssize_t fdwrite(void *ctx, const void *buf, size_t len)
+{
+    return write(*(int *)ctx, buf, len);
+}
+
+static int unhex(const char *text, uint8_t out[32])
+{
+    size_t i;
+    if (strlen(text) != 64u)
+        return -1;
+    for (i = 0; i < 32u; ++i) {
+        unsigned int value;
+        if (sscanf(text + 2u * i, "%2x", &value) != 1)
+            return -1;
+        out[i] = (uint8_t)value;
+    }
+    return 0;
+}
+
+static int read_n(sd_noise *noise, uint8_t *out, size_t wanted)
+{
+    size_t offset = 0;
+    while (offset < wanted) {
+        size_t got = 0;
+        if (sd_noise_read(noise, out + offset, wanted - offset, &got) != 0 ||
+            got == 0u)
+            return -1;
+        offset += got;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    int fd;
+    struct sockaddr_in address;
+    uint8_t server_pub[32];
+    uint8_t buffer[32];
+    sd_io io;
+    sd_noise noise;
+
+    if (argc != 2 || unhex(argv[1], server_pub) != 0)
+        return 2;
+
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    assert(fd >= 0);
+    memset(&address, 0, sizeof(address));
+    address.sin_family = AF_INET;
+    address.sin_port = htons(39281);
+    assert(inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) == 1);
+    assert(connect(fd, (struct sockaddr *)&address, sizeof(address)) == 0);
+
+    io.ctx = &fd;
+    io.read = fdread;
+    io.write = fdwrite;
+
+    assert(sd_noise_client_handshake(&noise, &io, server_pub) == 0);
+    assert(read_n(&noise, buffer, 11u) == 0);
+    assert(memcmp(buffer, "server-data", 11u) == 0);
+    assert(sd_noise_write(&noise, "client-data", 11u) == 0);
+    assert(read_n(&noise, buffer, 14u) == 0);
+    assert(memcmp(buffer, "server-confirm", 14u) == 0);
+
+    sd_noise_clear(&noise);
+    close(fd);
+    puts("Noise NK C/flynn-noise v1.0.0 interoperability: PASS");
+    return 0;
+}
