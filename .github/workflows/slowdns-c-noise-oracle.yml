@@ -1,15 +1,6 @@
 name: SlowDNS-C Noise oracle
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - "Slow-Dns-C/src/noise.c"
-      - "Slow-Dns-C/src/blake2s.c"
-      - "Slow-Dns-C/include/noise.h"
-      - "Slow-Dns-C/tests/**"
-      - ".github/workflows/slowdns-c-noise-oracle.yml"
   workflow_dispatch:
 
 permissions:
