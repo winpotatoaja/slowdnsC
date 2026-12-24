@@ -326,7 +326,7 @@ static void test_loss_queue_fifo_and_not_yet_ready_retention(void) {
     uint16_t candidate = 0u;
 
     assert(sd_xq_sender_init(&tx, 100u, 16u) == 0);
-    assert(sd_xq_sender_rtt_sample(&tx, 100000000u) == 0); /* RTO = 200 ms */
+    assert(sd_xq_sender_rtt_sample(&tx, 100000000u) == 0); /* tail-probe RTO = 200 ms */
     assert(sd_xq_sender_mark_sent_at(&tx, 100u, 10u, 1000000000u) == 0);
     assert(sd_xq_sender_mark_sent_at(&tx, 101u, 10u, 1000000000u) == 0);
     assert(sd_xq_sender_mark_sent_at(&tx, 102u, 10u, 1000000000u) == 0);
