@@ -86,7 +86,7 @@ build/test_xq_endpoint: src/xq_packet.c src/xq_receiver.c src/xq_sender.c tests/
 build/test_xq_paths: src/xq_paths.c tests/test_xq_paths.c include/xq_paths.h | build
 	$(CC) -Iinclude $(CFLAGS) -Werror src/xq_paths.c tests/test_xq_paths.c -o $@
 
-# Experimental Engine B adaptive upload-window model; host-only.
+# Engine B adaptive upload-window model; native zero start and reply-256 RTT target, host-only.
 build/test_xq_upload_window: src/xq_upload_window.c tests/test_xq_upload_window.c include/xq_upload_window.h | build
 	$(CC) -Iinclude $(CFLAGS) -Werror src/xq_upload_window.c tests/test_xq_upload_window.c -o $@
 
