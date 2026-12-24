@@ -39,7 +39,9 @@ The isolated test environment in `tests/noise_server.go` and `tests/run_noise_in
 
 ## Live XQ Noise key provenance
 
-The host probe in `src/engineb_xq_probe.c` accepts a server Noise public key as a separate 64-character hexadecimal CLI argument. It validates only the hex encoding and 32-byte length before passing the bytes to the NK initiator. The current `Slow-Dns-C` probe does not import or parse an exported 1FTunnel profile, so the origin of that CLI value must be recorded outside the program.
+The host probe in `src/engineb_xq_probe.c` accepts a server Noise public key as a separate 64-character hexadecimal CLI argument and converts it to 32 bytes. The exact APK's function map includes `main.readKeyFromFile`, `noise.ReadKey`, and `noise.DecodeKey`; the disassembly shows the file reader removes one trailing LF before hex decoding. The decoder requires exactly 32 output bytes. Thus the native text key format is 64 hexadecimal digits with an optional trailing newline. This matches the C probe's current input encoding.
+
+The current `Slow-Dns-C` probe does not parse an exported 1FTunnel profile. We have not yet inspected the Android `classes.dex` code that maps a profile field into the native key argument/global slice, so the format of the complete exported profile and its exact mapping remain unconfirmed. The 1FTunnel profile field should not be assumed to be the same thing as a standalone dnstt public-key file.
 
 The live request-capture audit found no authenticated Noise NK message 2. Consequently, it neither confirms nor disproves that the supplied public key is correct. The client's first NK message contains its ephemeral public key and an empty-payload authentication tag; it does not reveal the responder's static public key. A successful authenticated message 2, or a known-good official session tied to the same profile, is required to confirm the configured responder identity.
 
