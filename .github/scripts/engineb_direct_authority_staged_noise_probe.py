@@ -213,10 +213,14 @@ def main() -> int:
                 "noise_nk_authenticated": session["noise_authenticated"],
             }, sort_keys=True), flush=True)
             if row.get("status") == "DNS_TIMEOUT":
-                print("STOP: no response for current DATA segment; body segment will not be sent.", flush=True)
+                print("STOP: no response for current DATA segment; later stream writes will not be sent.", flush=True)
                 break
-            if row.get("status") in ("DNS_RCODE_2", "DNS_RCODE_3", "DNS_RCODE_5", "DNS_NO_XQ_TXT_ANSWER", "DNS_PARSE_FAILED"):
-                print("STOP: DNS layer returned no valid XQ carrier response.", flush=True)
+            if row.get("status") in ("XQ_REJECT", "XQ_INVALID_FLAGS", "DNS_NO_XQ_TXT_ANSWER", "DNS_PARSE_FAILED") or str(row.get("status", "")).startswith("DNS_RCODE_"):
+                print("STOP: DNS/XQ layer rejected or failed to return a usable carrier response.", flush=True)
+                break
+            acknowledged = xq.get("cumulative_ack")
+            if not isinstance(acknowledged, int) or acknowledged < segment["sequence"] + 1:
+                print("STOP: cumulative ACK did not advance past the DATA sequence; do not send the next segment.", flush=True)
                 break
 
         report = {
