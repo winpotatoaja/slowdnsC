@@ -37,7 +37,9 @@ The packet codec committed in this branch matches this layout. Its tests establi
 
 - `xq.(*Sender).OnAck` validates the cumulative ACK against the outstanding `[base, end]` sequence span using signed 16-bit serial arithmetic. An ACK beyond `end` increments an out-of-window counter and is ignored. A forward cumulative ACK retires all send slots below the ACK and advances `base`; a stale ACK does not move `base`.
 - A SACK bitmap is interpreted against absolute sequence values beginning at `SackBase`, with bit zero first (LSB-first). The native sender distinguishes set bits from zero-bit gaps for outstanding slots: set bits are marked selectively acknowledged; zero-bit gaps are marked for loss/retransmission handling if they are neither already selectively acknowledged nor already marked.
-- `nextWithLimit` consults these per-slot flags and send timestamps before selecting queued or retransmitted data. The details of all pacing, timeout, retry, and tail-probe policies are still being decoded; the presence of a loss/retransmission candidate flag is not by itself a complete retransmission specification.
+- `nextWithLimit` consults per-slot flags and send timestamps before selecting data; a marked SACK hole is not immediately retransmitted merely because its bitmap bit is zero.
+- `tailProbe` requires its feature flag, initialized RTT state, outstanding data, and a sender-idle interval meeting the RTO threshold. It examines the final outstanding slot and excludes it when SACKed or too recently sent.
+- The RTO threshold is `SRTT + max(SRTT/4, 2*RTTVAR)`; the per-client timer uses `3*SRTT` clamped to 500 ms–3 s, with a 1 s default SRTT before samples.
 
 ## Relevant function entry points
 
@@ -51,6 +53,9 @@ The packet codec committed in this branch matches this layout. Its tests establi
 | `xq.AppendMasked` | `0x6eb4a0` |
 | `xq.(*Packet).AppendTo` | `0x6eb5d0` |
 | `xq.Parse` | `0x6eba20` |
+| `xq.(*Sender).OnAck` | `0x6ed120` |
+| `xq.(*Sender).tailProbe` | `0x6ed6e0` |
+| `xq.(*Sender).nextWithLimit` | `0x6ed810` |
 | `main.(*xqTunnel).queueLocked` | `0x716870` |
 | `main.(*xqTunnel).sendLocked` | `0x7170e0` |
 | `main.(*xqTunnel).pumpLocked` | `0x717780` |
@@ -64,12 +69,12 @@ The packet codec committed in this branch matches this layout. Its tests establi
 The static inspection completed here does **not** yet establish:
 
 1. Counter duplicate/replay acceptance, counter wraparound, and how counters interact with concurrent DNS paths.
-2. Exact retransmission timers, retry budgets, congestion/window adaptation, and tail-probe policy.
-3. Full sender slot lifecycle, including every transition between queued, sent, selectively acknowledged, marked-missing, and retransmitted states.
+2. Exact retry budget, timeout-vs-loss retransmission priority, complete congestion/window adaptation, and all tail-probe lifecycle details. The RTO threshold, idle gate, newest-slot eligibility, and tick interval are now partially recovered.
+3. Full sender slot lifecycle, including every transition between queued, sent, selectively acknowledged, marked-missing, and retransmitted states; the host C model currently covers a conservative subset.
 4. DNS path scheduling, upload-window reply handling, and failover policy.
 5. All state transitions for STATE and REJECT packets.
 
-These must be recovered from the receiver/sender logic before writing a compatible XQ reliability state machine. Do not treat a generic sliding-window implementation as Engine B-compatible until these rules are confirmed.
+These still need recovery before claiming a compatible XQ reliability state machine. Do not treat the host-test scheduler model as Engine B-compatible until the remaining rules are confirmed.
 
 ## Safety of current implementation
 
