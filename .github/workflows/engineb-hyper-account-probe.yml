@@ -2,6 +2,10 @@ name: Engine B new account hyper DNS and Noise probe
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/engineb-hyper-account-probe.yml"
 
 permissions:
   contents: read
@@ -28,7 +32,7 @@ jobs:
       - name: Compile host-side diagnostic
         run: |
           python -m py_compile \
-            .github/scripts/engineb_hyper_account_probe.py \
+            .github/scripts/engineb_hyper_boundary_ik_probe.py \
             .github/scripts/engineb_live_noise_probe.py \
             .github/scripts/engineb_live_qtype_probe.py \
             .github/scripts/engineb_direct_authority_split_noise_probe.py
@@ -38,43 +42,50 @@ jobs:
           SERVER_PUBKEY: e56dd3df74e2e9a681a787f67d2cb062c44dfe96853630a0eba5fd6235c30d65
         run: |
           echo "::add-mask::$SERVER_PUBKEY"
-          python3 .github/scripts/engineb_hyper_account_probe.py \
+          python3 .github/scripts/engineb_hyper_boundary_ik_probe.py \
             --domain "ns-hyper.sunekvpn.cc.cd" \
             --expected-ns "hyper.sunekvpn.cc.cd" \
             --ssh-host "hyper.sunekvpn.cc.cd" \
             --ssh-port 22 \
             --timeout 3 \
-            --report engineb-hyper-account-report.json \
-            --capture-dir engineb-hyper-account-captures
+            --expected-ns "hyper.sunekvpn.cc.cd" \
+            --report engineb-hyper-boundary-ik-report.json \
+            --capture-dir engineb-hyper-boundary-ik-captures
 
       - name: Publish diagnostic summary
         if: always()
         run: |
-          if [ -f engineb-hyper-account-report.json ]; then
+          if [ -f engineb-hyper-boundary-ik-report.json ]; then
             python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json
           from pathlib import Path
-          r=json.loads(Path("engineb-hyper-account-report.json").read_text())
-          print("## New account endpoint: hyper.sunekvpn.cc.cd")
+          r=json.loads(Path("engineb-hyper-boundary-ik-report.json").read_text())
+          nk=r["nk_boundary_session"]
+          ik=r["ik_session"]
+          print("## Hyper XQ/Noise boundary and IK discriminator")
           print()
-          print("- Delegation verified: " + str(r.get("delegation",{}).get("verified")))
-          print("- Nameserver: " + str(r.get("delegation",{}).get("expected_ns")))
-          print("- Target IPs: " + ", ".join(r.get("delegation",{}).get("target_ips",[])))
-          print("- XQ control: " + str(r.get("xq_control",{}).get("status")))
-          print("- Noise sequence statuses: " + " → ".join(x.get("status","") for x in r.get("noise_session",{}).get("responses",[])))
-          print("- Final XQ ACK: " + str(r.get("noise_session",{}).get("peer_cumulative_ack")))
-          print("- Noise NK authenticated: " + str(r.get("noise_session",{}).get("noise_nk_authenticated")))
-          print("- SSH TCP status: " + ", ".join(x.get("status","") for x in r.get("ssh_probe",[])))
+          print("- Delegation verified: " + str(r["delegation"]["verified"]))
+          print("- Target: " + r["target"])
+          print("- NK 47+1 outcome: " + nk["outcome"])
+          print("- NK response sequence: " + " → ".join(x.get("status","") for x in nk["responses"]))
+          print("- NK cumulative ACK: " + str(nk["peer_cumulative_ack"]))
+          print("- IK 48+48 outcome: " + ik["outcome"])
+          print("- IK response sequence: " + " → ".join(x.get("status","") for x in ik["responses"]))
+          print("- IK cumulative ACK: " + str(ik["peer_cumulative_ack"]))
+          print("- IK Noise message 2 verified: " + str(ik["noise_message2_verified"]))
           print()
-          print("### DNS direct baseline")
-          print("| Transport | Query | Status | RCODE | AA | RTT ms |")
-          print("|---|---|---|---:|---|---:|")
-          for x in r.get("dns_baseline",[]):
-              d=x.get("dns",{})
-              print("| "+str(x.get("transport",""))+" | "+str(x.get("type",""))+" "+str(x.get("name",""))+" | "+str(x.get("status",""))+" | "+str(d.get("rcode",""))+" | "+str(d.get("aa",""))+" | "+str(x.get("elapsed_ms",""))+" |")
-          print()
-          print("### Interpretation limits")
-          for x in r.get("limitations",[]): print("- "+x)
+          print("### Detailed session responses")
+          for name, session in (("NK boundary 47+1", nk), ("IK 48+48", ik)):
+              print("#### " + name)
+              print("| Step | Status | XQ flags | Cumulative ACK | Data sequence | Data bytes | DNS flags |")
+              print("|---|---|---|---:|---:|---:|---|")
+              for x in session["responses"]:
+                  q=x.get("xq",{})
+                  d=x.get("dns",{})
+                  print("| "+str(x.get("step",""))+" | "+str(x.get("status",""))+" | "+str(q.get("flags",""))+" | "+str(q.get("cumulative_ack",""))+" | "+str(q.get("data_sequence",""))+" | "+str(q.get("data_len",""))+" | "+str(d.get("flags",""))+" |")
+              print()
+          print("### Limitations")
+          for item in r.get("limitations",[]): print("- "+item)
           PY
           else
             echo "No report produced; inspect probe logs." >> "$GITHUB_STEP_SUMMARY"
@@ -84,9 +95,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: engineb-hyper-account-probe
+          name: engineb-hyper-boundary-ik-probe
           path: |
-            engineb-hyper-account-report.json
-            engineb-hyper-account-captures/
+            engineb-hyper-boundary-ik-report.json
+            engineb-hyper-boundary-ik-captures/
           if-no-files-found: warn
           retention-days: 7
