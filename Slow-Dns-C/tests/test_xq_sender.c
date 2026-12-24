@@ -160,6 +160,13 @@ static void test_rtt_minimum_and_tick_clamps(void) {
     assert(sd_xq_sender_tick_interval_ns(&tx) == 500000000u);
 
     assert(sd_xq_sender_rtt_sample(&tx, 1000000000u) == 0);
+    assert(sd_xq_sender_tick_interval_ns(&tx) == 500000000u);
+    sd_xq_sender_destroy(&tx);
+
+    /* A first 1 s sample initializes SRTT to 1 s, so 3*SRTT hits the cap. */
+    assert(sd_xq_sender_init(&tx, 0u, 16u) == 0);
+    assert(sd_xq_sender_rtt_sample(&tx, 1000000000u) == 0);
+    assert(tx.srtt_ns == 1000000000u);
     assert(sd_xq_sender_tick_interval_ns(&tx) == 3000000000u);
     sd_xq_sender_destroy(&tx);
 }
