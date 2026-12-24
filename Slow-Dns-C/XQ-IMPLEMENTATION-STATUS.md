@@ -116,7 +116,8 @@ Further ARM64 disassembly of `Sender.OnAck`, `Sender.nextWithLimit`, `xqTunnel.t
 - first RTT sample: `SRTT = sample`, `RTTVAR = sample/2`;
 - sample floor: 1 ms;
 - subsequent sample update: `RTTVAR = (3*RTTVAR + abs(sample-SRTT))/4`, `SRTT = (7*SRTT + sample)/8`;
-- loss/tail-probe time threshold: `SRTT + max(SRTT/4, 2*RTTVAR)`;
+- normal SACK-loss retransmission: `clamp(SRTT + 4*RTTVAR, configured minimum, configured maximum)`, or configured default timeout before RTT initialization;
+- tail probe: `SRTT + max(SRTT/4, 2*RTTVAR)`;
 - tick interval: `3*SRTT`, clamped to 500 ms–3 s; before the first sample the base defaults to 1 s.
 
 The sender module now exposes explicit RTT sample update, RTO calculation, and tick interval calculation. The caller must still enforce native sample eligibility (the ACK path filters to a one-segment, non-retransmitted sample). Saturating arithmetic is used for large values.
@@ -163,3 +164,16 @@ The nextWithLimit disassembly shows that the sender does not simply scan the ful
 The experimental C sender now models this FIFO queue rather than rebuilding candidates by sequence scan. It preserves not-yet-ready entries, drops stale/SACKed entries, and removes the selected sequence when retransmission is recorded. Slot transmission count was narrowed to 16 bits to match the native load/add/store width. The observed scheduler path does not compare this counter to a fixed retry limit; a higher-layer termination policy remains possible and is not disproven.
 
 Tests were added for queue ordering across separate SACK pages, skipping a not-yet-old FIFO head while retaining it, resuming that head after its own RTO, and 16-bit counter wrap. The sender module remains host-test-only and is not linked into the production binary or OpenWrt package.
+
+
+## Phase 9: split retransmission and tail-probe timers
+
+A more detailed comparison of the ARM64 `nextWithLimit` and `tailProbe` assembly shows that normal SACK-loss retransmission and tail probing use different timeout calculations:
+
+- `nextWithLimit`: `SRTT + 4*RTTVAR`, clamped to sender-configured minimum/maximum timeout values; if RTT has not initialized, use a separate configured default timeout.
+- `tailProbe`: `SRTT + max(SRTT/4, 2*RTTVAR)`. It requires initialized RTT, its feature flag, no pending probe, outstanding data, sender idle time and newest-slot age beyond the threshold, an unsacked final slot, and payload length within the caller's maximum.
+- The native min/max/default timeout values have not yet been recovered from sender construction/configuration. The C module uses a provisional 1 s default and unconstrained bounds for host tests until those values are decoded; it exposes an override API. Do not treat this provisional value as native.
+
+The C sender now exposes separate ordinary retransmission and tail-probe timeout functions, uses the configured ordinary default before RTT is available, and applies the caller's payload-size cap to tail probes. Unit tests exercise the formulas, config clamps/default, and tail-probe size gate.
+
+The module is still host-test-only, not linked into `build/slowdns` or OpenWrt packaging. No live Engine B interoperability has been established.
