@@ -61,3 +61,6 @@ This module remains host-test-only. It is not linked into `build/slowdns` or Ope
 - Full pacing/congestion behavior and interaction with SACK loss flags.
 - DNS resolver/path scheduling, concurrent reply handling, upload-window policy, and failover.
 - Counter replay/wrap rules and STATE/REJECT transitions.
+
+
+The current host test matrix includes deterministic boundary tests for per-slot RTO age, retransmission timestamps, RTT sample suppression after retransmission, tail-probe idle eligibility, SACK exclusion, and the caller/window byte cap. The full regression and sanitizer run is triggered separately for this feature branch.
