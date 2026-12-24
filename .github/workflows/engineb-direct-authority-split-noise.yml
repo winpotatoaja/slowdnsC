@@ -1,11 +1,6 @@
 name: Engine B direct-authority split Noise NK probe
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - ".github/workflows/engineb-direct-authority-split-noise.yml"
   workflow_dispatch:
     inputs:
       domain:
