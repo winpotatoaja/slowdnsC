@@ -215,7 +215,7 @@ static void test_timestamped_retransmission_deadline_and_payload_limit(void) {
 
     /* Retransmitting an already SACKed slot is invalid. */
     assert(sd_xq_sender_on_ack(&tx, 100u, 101u,
-                               (const uint8_t[]){0x02}, 1u) == 0);
+                               (const uint8_t[]){0x01}, 1u) == 0);
     assert(sd_xq_sender_mark_retransmitted_at(&tx, 101u, 1300000000u) != 0);
     sd_xq_sender_destroy(&tx);
 }
