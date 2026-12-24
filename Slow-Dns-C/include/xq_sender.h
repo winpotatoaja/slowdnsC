@@ -8,6 +8,10 @@
 #define SD_XQ_TX_FLAG_SACKED 0x01u
 #define SD_XQ_TX_FLAG_LOSS_CANDIDATE 0x02u
 
+#define SD_XQ_DEFAULT_RTO_MIN_NS UINT64_C(300000000)
+#define SD_XQ_DEFAULT_RTO_MAX_NS UINT64_C(3000000000)
+#define SD_XQ_DEFAULT_RTO_INITIAL_NS UINT64_C(1000000000)
+
 typedef struct sd_xq_tx_slot {
     uint16_t sequence;
     size_t payload_length;
