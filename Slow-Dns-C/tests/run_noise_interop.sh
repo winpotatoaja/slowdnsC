@@ -1,19 +1,45 @@
 #!/bin/sh
 set -eu
+
 cd "$(dirname "$0")/.."
 mkdir -p build
-(cd ../Slow-Dns && go build -o ../Slow-Dns-C/build/noise_server ../Slow-Dns-C/tests/noise_server.go)
+
+# Build the isolated reference responder from this test module only.
+# It is intentionally independent of the removed legacy Slow-Dns application.
+(
+  cd tests
+  go build -mod=mod -trimpath -o ../build/noise_server ./noise_server.go
+)
+
 ./build/noise_server > build/noise_server.log 2>&1 &
 server_pid=$!
-cleanup() { kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; }
+cleanup() {
+  kill "$server_pid" 2>/dev/null || true
+  wait "$server_pid" 2>/dev/null || true
+}
 trap cleanup EXIT INT TERM
+
 tries=0
-while [ "$tries" -lt 50 ]; do
+while [ "$tries" -lt 100 ]; do
   grep -q '^READY ' build/noise_server.log && break
-  kill -0 "$server_pid" 2>/dev/null || { cat build/noise_server.log; exit 1; }
-  sleep 0.1; tries=$((tries+1))
+  kill -0 "$server_pid" 2>/dev/null || {
+    cat build/noise_server.log
+    exit 1
+  }
+  sleep 0.1
+  tries=$((tries + 1))
 done
+
 pubkey="$(awk '/^READY / {print $2;exit}' build/noise_server.log)"
-[ -n "$pubkey" ] || { cat build/noise_server.log; exit 1; }
+[ -n "$pubkey" ] || {
+  cat build/noise_server.log
+  exit 1
+}
+
 ./build/test_noise "$pubkey"
-wait "$server_pid"
+if ! wait "$server_pid"; then
+  cat build/noise_server.log
+  exit 1
+fi
+server_pid=
+cat build/noise_server.log
