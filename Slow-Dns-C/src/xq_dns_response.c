@@ -434,12 +434,12 @@ static int sd_xq_decode_svcb_rdata(const sd_xq_dns_rr_view *rr,
 }
 
 /* Host-test decoder mirrors native DecodeTunnelResponse without runtime linkage. */
-int sd_xq_dns_response_decode(const uint8_t *wire, size_t wire_len,
+static int sd_xq_dns_response_decode_internal(const uint8_t *wire, size_t wire_len,
                               const uint8_t *expected_question_suffix_wire,
                               size_t expected_question_suffix_wire_len,
                               uint16_t qtype,
                               uint8_t *output, size_t output_capacity,
-                              size_t *output_len) {
+                              size_t *output_len, int exact_question_name) {
     uint8_t question_name[SD_XQ_DNS_NAME_MAX];
     uint8_t decoded[4096];
     size_t question_name_len = 0u;
@@ -496,9 +496,13 @@ int sd_xq_dns_response_decode(const uint8_t *wire, size_t wire_len,
     if (sd_xq_read_u16_at(wire, wire_len, &offset, &question_type) != 0 ||
         sd_xq_read_u16_at(wire, wire_len, &offset, &question_class) != 0 ||
         question_type != qtype ||
-        !sd_xq_question_suffix_matches(question_name, question_name_len,
+        !(exact_question_name
+              ? sd_xq_wire_name_equal(question_name, question_name_len,
                                        expected_question_suffix_wire,
-                                       expected_question_suffix_wire_len)) {
+                                       expected_question_suffix_wire_len)
+              : sd_xq_question_suffix_matches(question_name, question_name_len,
+                                              expected_question_suffix_wire,
+                                              expected_question_suffix_wire_len))) {
         return -1;
     }
     (void)question_class; /* Native decoder checks QTYPE and name, not QCLASS. */
@@ -633,4 +637,28 @@ int sd_xq_dns_response_decode(const uint8_t *wire, size_t wire_len,
     }
     *output_len = single_len;
     return 0;
+}
+
+/* Preserve suffix semantics for ordinary, variable-length XQ carrier names. */
+int sd_xq_dns_response_decode(const uint8_t *wire, size_t wire_len,
+                              const uint8_t *expected_question_suffix_wire,
+                              size_t expected_question_suffix_wire_len,
+                              uint16_t qtype,
+                              uint8_t *output, size_t output_capacity,
+                              size_t *output_len) {
+    return sd_xq_dns_response_decode_internal(
+        wire, wire_len, expected_question_suffix_wire,
+        expected_question_suffix_wire_len, qtype, output,
+        output_capacity, output_len, 0);
+}
+
+int sd_xq_dns_response_decode_exact(const uint8_t *wire, size_t wire_len,
+                                    const uint8_t *expected_qname_wire,
+                                    size_t expected_qname_wire_len,
+                                    uint16_t qtype,
+                                    uint8_t *output, size_t output_capacity,
+                                    size_t *output_len) {
+    return sd_xq_dns_response_decode_internal(
+        wire, wire_len, expected_qname_wire, expected_qname_wire_len,
+        qtype, output, output_capacity, output_len, 1);
 }
