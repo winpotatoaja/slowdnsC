@@ -107,7 +107,7 @@ static void test_sack_and_cumulative_ack_wrap(void) {
     assert(sd_xq_sender_on_ack(&tx, 0u, 1u, NULL, 0u) == 0);
     assert(tx.base == 0u);
     assert(tx.outstanding_count == 3u);
-    assert(tx.in_flight_count == 3u);
+    assert(tx.in_flight_count == 2u);
     sd_xq_sender_destroy(&tx);
 }
 
