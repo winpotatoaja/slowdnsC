@@ -37,8 +37,10 @@ The packet codec committed in this branch matches this layout. Its tests establi
 
 - `xq.(*Sender).OnAck` validates the cumulative ACK against the outstanding `[base, end]` sequence span using signed 16-bit serial arithmetic. An ACK beyond `end` increments an out-of-window counter and is ignored. A forward cumulative ACK retires all send slots below the ACK and advances `base`; a stale ACK does not move `base`.
 - A SACK bitmap is interpreted against absolute sequence values beginning at `SackBase`, with bit zero first (LSB-first). The native sender distinguishes set bits from zero-bit gaps for outstanding slots: set bits are marked selectively acknowledged; zero-bit gaps are marked for loss/retransmission handling if they are neither already selectively acknowledged nor already marked.
-- `nextWithLimit` consults per-slot flags and send timestamps before selecting data; a marked SACK hole is not immediately retransmitted merely because its bitmap bit is zero.
-- `tailProbe` requires its feature flag, initialized RTT state, outstanding data, and a sender-idle interval meeting the RTO threshold. It examines the final outstanding slot and excludes it when SACKed or too recently sent.
+- `nextWithLimit` does not retransmit every expired outstanding slot. It consults the per-slot SACK flag and loss-candidate flag, then checks the slot's send age against the RTO threshold. A SACK zero-bit hole is therefore a candidate, not an immediate retransmission.
+- When a loss candidate is selected for transmission, the native path increments its per-slot transmission counter, updates its last-send timestamp, and clears the loss-candidate flag. A later SACK report can mark the slot missing again.
+- `tailProbe` is a separate path. It requires its feature flag, initialized RTT state, outstanding data, and a sender-idle interval meeting the RTO threshold. It examines the final outstanding slot, excludes it when SACKed or too recently sent, and also checks the caller's packet-size limit.
+- After `nextWithLimit` emits a tail probe, it sets a sender-level pending flag. The delivery helper clears this flag when an acknowledged slot is delivered; this prevents repeated tail probes on every timer tick without intervening acknowledged progress.
 - The RTO threshold is `SRTT + max(SRTT/4, 2*RTTVAR)`; the per-client timer uses `3*SRTT` clamped to 500 ms–3 s, with a 1 s default SRTT before samples.
 
 ## Relevant function entry points
