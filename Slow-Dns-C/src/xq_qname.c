@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+/* DNS wire-format constraints: 63 octets per label, 255 per expanded name. */
 #define SD_XQ_DNS_LABEL_MAX 63u
 #define SD_XQ_DNS_NAME_MAX 255u
 
