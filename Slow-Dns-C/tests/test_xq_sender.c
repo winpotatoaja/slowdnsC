@@ -196,6 +196,13 @@ static void test_timestamped_retransmission_deadline_and_payload_limit(void) {
     assert(sd_xq_sender_mark_sent_at(&tx, 100u, 20u, 1000000000u) == 0);
     assert(sd_xq_sender_mark_sent_at(&tx, 101u, 30u, 1050000000u) == 0);
 
+    /* A timed-out slot is not retransmitted until SACK marks a hole. */
+    assert(sd_xq_sender_next_retransmission(
+               &tx, 1200000000u, 100u, &sequence) == 0);
+    assert(sd_xq_sender_on_ack(&tx, 99u, 100u,
+                               (const uint8_t[]){0x00}, 1u) == 0);
+    assert(tx.loss_candidates == 2u);
+
     assert(sd_xq_sender_next_retransmission(
                &tx, 1199999999u, 100u, &sequence) == 0);
     assert(sd_xq_sender_next_retransmission(
@@ -214,8 +221,8 @@ static void test_timestamped_retransmission_deadline_and_payload_limit(void) {
     assert(sequence == 101u);
 
     /* Retransmitting an already SACKed slot is invalid. */
-    assert(sd_xq_sender_on_ack(&tx, 100u, 101u,
-                               (const uint8_t[]){0x01}, 1u) == 0);
+    assert(sd_xq_sender_on_ack(&tx, 99u, 100u,
+                               (const uint8_t[]){0x02}, 1u) == 0);
     assert(sd_xq_sender_mark_retransmitted_at(&tx, 101u, 1300000000u) != 0);
     sd_xq_sender_destroy(&tx);
 }
