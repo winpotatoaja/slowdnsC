@@ -433,6 +433,7 @@ static int sd_xq_decode_svcb_rdata(const sd_xq_dns_rr_view *rr,
     return 0;
 }
 
+/* Host-test decoder mirrors native DecodeTunnelResponse without runtime linkage. */
 int sd_xq_dns_response_decode(const uint8_t *wire, size_t wire_len,
                               const uint8_t *expected_question_suffix_wire,
                               size_t expected_question_suffix_wire_len,
