@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 /*
- * Build the Engine B XQ DNS query envelope recovered from the client binary.
+ * Build the normal Engine B XQ DNS query envelope.
  *
  * domain_suffix_wire is an uncompressed DNS wire name ending in the root
  * octet. The Engine B carrier label "0" is prepended automatically.
@@ -17,12 +17,19 @@
  *   - the selected QTYPE and QCLASS=IN
  *   - one empty EDNS OPT RR advertising UDP payload size 4096
  *
- * Only the fourteen QTYPEs accepted by Engine B's scRunXQ path are allowed.
- * This module is host-test-only and is not linked into build/slowdns.
+ * Only the fourteen fixed QTYPEs accepted by Engine B's scRunXQ path are
+ * allowed. This module remains host-test-only.
  *
  * Returns 0 on success, -1 on invalid input, overlong QNAME, or insufficient
  * capacity. output_len is updated only on success.
  */
+int sd_xq_dns_query_build(uint16_t transaction_id, uint16_t qtype,
+                          const char *base32_payload, size_t payload_len,
+                          const uint8_t *domain_suffix_wire,
+                          size_t domain_suffix_wire_len,
+                          uint8_t *output, size_t output_capacity,
+                          size_t *output_len);
+
 /*
  * Build the Android/native AUTO chooser query.
  *
@@ -42,12 +49,5 @@ int sd_xq_dns_auto_query_build(const uint8_t random_bytes[17], uint16_t qtype,
                                uint8_t *expected_qname_wire,
                                size_t expected_qname_capacity,
                                size_t *expected_qname_len);
-
-int sd_xq_dns_query_build(uint16_t transaction_id, uint16_t qtype,
-                          const char *base32_payload, size_t payload_len,
-                          const uint8_t *domain_suffix_wire,
-                          size_t domain_suffix_wire_len,
-                          uint8_t *output, size_t output_capacity,
-                          size_t *output_len);
 
 #endif /* SLOWDNS_XQ_DNS_QUERY_H */
