@@ -1,6 +1,11 @@
 name: Engine B staged direct-authority Noise NK probe
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/engineb-direct-authority-staged-noise.yml"
   workflow_dispatch:
 
 permissions:
