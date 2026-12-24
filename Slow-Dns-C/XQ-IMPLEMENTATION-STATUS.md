@@ -200,4 +200,4 @@ A host-only endpoint harness now composes the packet codec, receiver, and sender
 
 The integration scenario encodes and parses DATA packets, simulates loss of an intermediate sequence, returns a receiver-generated cumulative ACK/SACK packet, schedules the sender's eligible retransmission, fills the receive gap, drains buffered data in stream order, rejects a duplicate, and retires the sender window. A second scenario exercises sequence wrap across 65535 to 0 through the packet/receiver/sender path.
 
-This is a deterministic in-memory transport simulation. It does not yet exercise UDP sockets, DNS QNAME/RDATA framing, Noise handshake, smux, Engine B server code, or live interoperability. The new target is host-test-only and is not linked into `build/slowdns` or OpenWrt.
+The new binary is part of the complete `make test` suite, including the CI sanitizer pass. This is a deterministic in-memory transport simulation. It does not yet exercise UDP sockets, DNS QNAME/RDATA framing, Noise handshake, smux, Engine B server code, or live interoperability. The new target is host-test-only and is not linked into `build/slowdns` or OpenWrt.
