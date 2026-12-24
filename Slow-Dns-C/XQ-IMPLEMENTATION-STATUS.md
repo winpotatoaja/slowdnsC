@@ -28,6 +28,7 @@ Validation:
 - GitHub Actions Run #29: [Engine B DNS query packet model](https://github.com/winpotatoaja/superlite_core/actions/runs/51596020371) — PASS in normal and ASan/UBSan runs; exact query-byte checks and all existing regression targets passed.
 - GitHub Actions Run #34: [Engine B XQ DNS response decoder and complete C regression suite](https://github.com/winpotatoaja/superlite_core/actions/runs/51604812268) — PASS in normal and ASan/UBSan runs; corrected MX/SRV fixtures now assert all three decoded bytes (`01 02 03`).
 - `slowdnsC` Noise oracle Run #1: [C Noise NK vs flynn/noise v1.0.0](https://github.com/winpotatoaja/slowdnsC/actions/runs/51635856813) — PASS. The responder authenticated the 48-byte Noise message 1, sent a 48-byte message 2, authenticated an 11-byte client transport record, and completed the bidirectional record round-trip.
+- `slowdnsC` Noise and smux regression Run #2: [C Noise NK and smux v2 keepalive regression](https://github.com/winpotatoaja/slowdnsC/actions/runs/51640002948) — PASS. CI confirmed the independent NK handshake/record round-trip and the smux v2 keepalive idle-timeout regression. The keepalive test used shortened compile-time intervals, while production defaults remain 10 s ping and 120 s idle timeout.
 - The test workflow is manual-only; the static-disassembly workflow is also restored to manual-only after its scoped artifact run is triggered.
 
 **Scope boundary:** all XQ C modules remain host-test-only. They are not linked into `build/slowdns`, the OpenWrt package, or production workflows. The legacy DNSTT/KCP path is unchanged. These results do not prove live Engine B server interoperability.
@@ -35,6 +36,14 @@ Validation:
 ## Noise NK interoperability oracle
 
 The isolated test environment in `tests/noise_server.go` and `tests/run_noise_interop.sh` uses `github.com/flynn/noise v1.0.0` only as a host-side reference. The CI log confirms `NOISE_M1`, `NOISE_M2`, `RECORD_TX`, `RECORD_RX`, and `ROUND_TRIP` all passed. The reference server prints only its public key; its private key remains in memory. The test uses a local TCP stream to isolate Noise from DNS/XQ, so its success does not identify why the previous live XQ attempt received REJECT after the final handshake bytes.
+
+## Live XQ Noise key provenance
+
+The host probe in `src/engineb_xq_probe.c` accepts a server Noise public key as a separate 64-character hexadecimal CLI argument. It validates only the hex encoding and 32-byte length before passing the bytes to the NK initiator. The current `Slow-Dns-C` probe does not import or parse an exported 1FTunnel profile, so the origin of that CLI value must be recorded outside the program.
+
+The live request-capture audit found no authenticated Noise NK message 2. Consequently, it neither confirms nor disproves that the supplied public key is correct. The client's first NK message contains its ephemeral public key and an empty-payload authentication tag; it does not reveal the responder's static public key. A successful authenticated message 2, or a known-good official session tied to the same profile, is required to confirm the configured responder identity.
+
+Do not repeat the live XQ request with the same key until its provenance has been tied to the exact exported profile or a known-good client session. This is a missing input/configuration-evidence problem, not a reason to add more carrier/QTYPE micro-tests.
 
 ### Remaining reverse-engineering work
 
