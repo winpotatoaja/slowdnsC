@@ -149,7 +149,7 @@ def parse_dns(wire: bytes) -> dict:
                 info = int.from_bytes(value[:2], "big")
                 ede.append({
                     "info_code": info,
-                    "info_text": getattr(dns.edns.EDECode(info), "name", "UNKNOWN"),
+                    "info_text": getattr(dns.edns.EDECode(info), "name", "UNKNOWN").replace("_", " ").title(),
                     "extra_text": value[2:].decode("utf-8", errors="replace"),
                 })
 
@@ -184,7 +184,7 @@ def decode_txt_payload(parsed: dict) -> bytes:
     qname = questions[0]["name_labels"]
     matches = [
         rr for rr in parsed["_sections"]["answer"]
-        if rr.owner == qname and rr.rrtype == QTYPE_TXT and rr.rrclass == 1
+        if tuple(x.lower() for x in rr.owner) == tuple(x.lower() for x in qname) and rr.rrtype == QTYPE_TXT and rr.rrclass == 1
     ]
     if not matches:
         raise ValueError("no matching TXT answer RR")
@@ -367,7 +367,7 @@ def main() -> int:
                 "xq_counter": segment["counter"], "xq_ack": 0,
                 "xq_data_sequence": segment["sequence"], "xq_data_len": len(segment["data"]),
                 "xq_data_hex": segment["data"].hex(), "client_id_hex": client_id.hex(),
-                "qname": qname, "qname_has_literal_zero_label": "0" in qname.rstrip(".").split("."),
+                "qname": qname, "qname_has_literal_zero_label": qname.rstrip(".").split(".")[-len(suffix)-1] == "0",
                 "qname_wire_len": len(wire_name(qname.rstrip(".").split("."))),
                 "query_wire_len": len(query),
             }
