@@ -66,3 +66,18 @@ Confirmed from native `Parse` and `Packet.AppendTo`:
 Endpoint disassembly also confirms optional counter and SACK construction, queued DATA extraction, and DATA sequence advancement. Client disassembly confirms a queued stream writer, pump/send path, receive loop, reply handler, and periodic tick function.
 
 Do not implement unverified SACK bitmap semantics, sequence/counter wrap, duplicate suppression, or retransmission timers by assumption. These remain the next reverse-engineering targets. The C codec still is not linked into the production slowdns executable or OpenWrt package.
+
+
+## Phase 3: receive-side reliability model
+
+The ARM64 receiver disassembly now establishes the receive window and SACK rules. The experimental C implementation is in:
+
+- `include/xq_receiver.h`
+- `src/xq_receiver.c`
+- `tests/test_xq_receiver.c`
+
+It mirrors signed 16-bit sequence comparisons, geometric ring growth, out-of-order buffering, duplicate/stale rejection, contiguous drain into a stream queue, and LSB-first SACK bitmap pages. The SACK cursor boundary was checked against the native comparison: a cursor equal to `highest_seen + 1` is outside the reusable range and causes the page to restart from `next_expected + 1`.
+
+The sender disassembly also partially establishes ACK/SACK semantics: cumulative ACK advances the sender base while retiring earlier slots; SACK set bits mark selectively acknowledged outstanding slots, while zero-bit gaps can be marked for retransmission handling. Full timer, tail-probe, path scheduling, counter/replay, and complete slot-state policies remain unresolved.
+
+The C receiver is still host-test-only and is not integrated into `build/slowdns` or OpenWrt. It must pass regression and sanitizer tests before further modules are added; these tests still do not prove live server interoperability.
