@@ -1,6 +1,12 @@
 name: Engine B XQ live interoperability (correct QNAME)
 
 on:
+  push:
+    branches:
+      - feature/slowdns-xq-packet-codec
+    paths:
+      - ".github/scripts/engineb_live_qtype_probe.py"
+      - ".github/workflows/engineb-xq-live-interop.yml"
   workflow_dispatch:
     inputs:
       domain:
