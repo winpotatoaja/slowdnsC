@@ -45,6 +45,7 @@ static void transmit_data(sd_xq_sender *sender, sd_xq_receiver *receiver,
     wire_len = encode_packet(&outgoing, wire, sizeof(wire));
     incoming = decode_packet(wire, wire_len);
     assert(incoming.flags == outgoing.flags);
+    assert(incoming.cumulative_ack == receiver->next_expected);
     assert(incoming.counter == outgoing.counter);
     assert(incoming.data_sequence == sequence);
     assert(incoming.data_len == payload_len);
