@@ -195,6 +195,19 @@ Relevant bodies: `main.scRunXQ` `0x719790` (QTYPE gate `0x7197f4–0x719880`); `
 
 ---
 
+## Android 1FTunnel SSH SlowDNS profile mapping
+
+DEX inspection of the exact v0.7.26 build 152 APK confirms the Android link-query fields:
+
+- `slowdns` is the SlowDNS nameserver/zone and maps to `SlowDnsConfig.nameserver`.
+- `slowdnskey` is the Noise server public key and maps to `SlowDnsConfig.publicKey`. It must be exactly 64 hexadecimal characters.
+- The record selector is a separate `SlowDnsConfig.recordType` property. When omitted, its default is `AUTO`; the Android runtime passes the literal `-type AUTO` to the native client.
+- The resolver is a separate `SlowDnsConfig.resolver` property and defaults to `auto`.
+
+The Android runtime's DEX method `Lw3/k0;->f(SlowDnsConfig, ...)` validates the model and passes `getPublicKey()` directly after native argument `-pubkey`, then passes the nameserver with a trailing dot as the domain argument. The native Go client hex-decodes the key to 32 bytes before `main.xqDial` calls `noise.NewClient`.
+
+Therefore, **the SSH URI query parameter `slowdns` is not a QTYPE**. The strings `1FT5`, `1FT6`, etc. listed above are record selector aliases used by the separate `recordType` setting. See [ENGINEB-XQ-PROFILE-AND-AUTO-FINDINGS.md](ENGINEB-XQ-PROFILE-AND-AUTO-FINDINGS.md) for the complete data-flow and AUTO notes.
+
 ## Tunnel lifecycle, read backoff, and unsupported detection
 
 The outer client tunnel has failure handling that is separate from the sender's per-slot RTO:
