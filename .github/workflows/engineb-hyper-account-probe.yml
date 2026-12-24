@@ -2,6 +2,11 @@ name: Engine B hyper XQ boundary and Noise IK discriminator
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/engineb-hyper-account-probe.yml"
+      - ".github/scripts/engineb_hyper_boundary_ik_probe.py"
 
 permissions:
   contents: read
