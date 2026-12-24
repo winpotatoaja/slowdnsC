@@ -249,6 +249,54 @@ static void test_a_aaaa_indexed_fragment_assembly(void) {
     for (i = 0u; i < 16u; ++i) assert(output[i] == (uint8_t)i);
 }
 
+static void test_native_qclass_behavior_and_malformed_wire(void) {
+    static const uint8_t qname[] = {1u, 'q', 1u, '0', 3u, 'c','o','m', 0u};
+    static const uint8_t suffix[] = {1u, '0', 3u, 'c','o','m', 0u};
+    static const uint8_t owner[] = {0xc0u, 0x0cu};
+    static const uint8_t raw[] = {1u, 2u};
+    uint8_t packet[DNS_MAX], output[64];
+    size_t len, out_len = 77u, owner_offset;
+
+    /* The native decoder validates question QTYPE/name but does not reject
+     * a non-IN question QCLASS. The answer itself must still be class IN. */
+    len = start_message(packet, qname, sizeof(qname), 10u, 1u);
+    put_u16(packet + 12u + sizeof(qname) + 2u, 3u);
+    len = add_answer(packet, len, owner, sizeof(owner), 10u, 1u,
+                     raw, sizeof(raw));
+    assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                     10u, output, sizeof(output), &out_len) == 0);
+    assert(out_len == sizeof(raw) && memcmp(output, raw, sizeof(raw)) == 0);
+
+    /* A self-referential compression pointer must hit the parser's pointer
+     * limit and fail without changing the caller's output length. */
+    len = start_message(packet, qname, sizeof(qname), 10u, 1u);
+    owner_offset = len;
+    assert(owner_offset < 0x4000u);
+    packet[len++] = (uint8_t)(0xc0u | (uint8_t)(owner_offset >> 8));
+    packet[len++] = (uint8_t)owner_offset;
+    put_u16(packet + len, 10u);
+    put_u16(packet + len + 2u, 1u);
+    memset(packet + len + 4u, 0, 4u);
+    put_u16(packet + len + 8u, (uint16_t)sizeof(raw));
+    len += 10u;
+    memcpy(packet + len, raw, sizeof(raw));
+    len += sizeof(raw);
+    out_len = 77u;
+    assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                     10u, output, sizeof(output), &out_len) != 0);
+    assert(out_len == 77u);
+
+    /* RDLENGTH says two bytes, but the wire packet ends after one. */
+    len = start_message(packet, qname, sizeof(qname), 10u, 1u);
+    len = add_answer(packet, len, owner, sizeof(owner), 10u, 1u,
+                     raw, sizeof(raw));
+    --len;
+    out_len = 77u;
+    assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                     10u, output, sizeof(output), &out_len) != 0);
+    assert(out_len == 77u);
+}
+
 static void test_rejects_question_rr_and_capacity_errors(void) {
     static const uint8_t qname[] = {1u, 'q', 1u, '0', 3u, 'c','o','m', 0u};
     static const uint8_t suffix[] = {1u, '0', 3u, 'c','o','m', 0u};
@@ -285,6 +333,7 @@ int main(void) {
     test_base32_name_carriers_and_compression();
     test_mx_srv_prefix_and_svcb_https();
     test_a_aaaa_indexed_fragment_assembly();
+    test_native_qclass_behavior_and_malformed_wire();
     test_rejects_question_rr_and_capacity_errors();
     puts("Engine B XQ DNS response decoder tests: PASS");
     return 0;
