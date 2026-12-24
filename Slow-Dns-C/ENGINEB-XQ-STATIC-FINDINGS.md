@@ -23,13 +23,21 @@ Known flags: DATA `0x01`, SACK `0x02`, REJECT `0x04`, STATE `0x08`, COUNTER `0x1
 
 The packet codec committed in this branch matches this layout. Its tests establish encoder/parser consistency, not server interoperability.
 
-## Endpoint behavior visible in the binary
+## Endpoint and receiver behavior visible in the binary
 
 - `xq.(*Endpoint).Build` builds a packet with a mandatory cumulative ACK, optional counter, optional DATA, and optional SACK section. It reads outbound bytes from a queue and advances the endpoint's DATA sequence when it emits DATA.
-- The build path sets DATA only when the outbound queue yields bytes. It can attach SACK information when the receiver-side structure reports pending SACK state.
+- The build path sets DATA only when the outbound queue yields bytes. It attaches SACK when the receiver has out-of-order data to report.
 - `xq.(*Endpoint).Handle` parses an incoming packet and delegates packet processing. The handler checks the REJECT flag and updates endpoint state/counters.
+- `xq.(*Receiver).OnChunk` uses signed 16-bit serial distance from `nextExpected`: stale/duplicate segments are dropped; the exact next segment is delivered and advances the boundary; positive in-window distances are held in a sequence-indexed ring until gaps close. The ring grows geometrically, while a separate byte queue exposes only contiguous stream bytes.
+- `xq.(*Receiver).AppendSack` normally starts its bitmap at `nextExpected + 1`. It caps the encoded bitmap at 255 bytes, pages longer ranges with a rolling cursor, and only reuses that cursor while it is strictly greater than `nextExpected + 1` and no greater than `highestSeen`. Bit zero corresponds to `SackBase`; bits are LSB-first and each later bit describes the next absolute sequence number.
 - `xq.AppendMasked` implements a SplitMix64-style word-mixing sequence and XORs the generated mask over full 8-byte words and the final partial word.
 - `main.(*xqTunnel).Write` enqueues stream bytes and triggers the pump. `sendLocked` creates XQ packets and the DNS QNAME carrier; `recvLoop` and `handleAnswer` process replies; `tick` performs periodic transport work. The client uses concurrent receive/timer loops rather than a simple stop-and-wait request/response loop.
+
+## Sender ACK/SACK behavior visible in the binary
+
+- `xq.(*Sender).OnAck` validates the cumulative ACK against the outstanding `[base, end]` sequence span using signed 16-bit serial arithmetic. An ACK beyond `end` increments an out-of-window counter and is ignored. A forward cumulative ACK retires all send slots below the ACK and advances `base`; a stale ACK does not move `base`.
+- A SACK bitmap is interpreted against absolute sequence values beginning at `SackBase`, with bit zero first (LSB-first). The native sender distinguishes set bits from zero-bit gaps for outstanding slots: set bits are marked selectively acknowledged; zero-bit gaps are marked for loss/retransmission handling if they are neither already selectively acknowledged nor already marked.
+- `nextWithLimit` consults these per-slot flags and send timestamps before selecting queued or retransmitted data. The details of all pacing, timeout, retry, and tail-probe policies are still being decoded; the presence of a loss/retransmission candidate flag is not by itself a complete retransmission specification.
 
 ## Relevant function entry points
 
@@ -55,12 +63,11 @@ The packet codec committed in this branch matches this layout. Its tests establi
 
 The static inspection completed here does **not** yet establish:
 
-1. SACK bitmap bit order, window origin, or exact acknowledgement semantics.
-2. Whether cumulative ACK is next-expected sequence or last-contiguous sequence in every state.
-3. Counter duplicate/replay acceptance and wraparound rules.
-4. Receive reordering limits and DATA delivery conditions.
-5. Exact retransmission timers, retry budgets, congestion/window adaptation, and path failover policy.
-6. All state transitions for STATE and REJECT packets.
+1. Counter duplicate/replay acceptance, counter wraparound, and how counters interact with concurrent DNS paths.
+2. Exact retransmission timers, retry budgets, congestion/window adaptation, and tail-probe policy.
+3. Full sender slot lifecycle, including every transition between queued, sent, selectively acknowledged, marked-missing, and retransmitted states.
+4. DNS path scheduling, upload-window reply handling, and failover policy.
+5. All state transitions for STATE and REJECT packets.
 
 These must be recovered from the receiver/sender logic before writing a compatible XQ reliability state machine. Do not treat a generic sliding-window implementation as Engine B-compatible until these rules are confirmed.
 
