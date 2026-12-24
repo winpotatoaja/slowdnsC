@@ -105,6 +105,25 @@ The host-only model in `include/xq_upload_window.h`, `src/xq_upload_window.c`, a
 
 ---
 
+## XQ DNS carrier payload and per-tunnel client ID
+
+The client-side `sendLocked` path transforms the built XQ packet before putting it into DNS QNAME labels:
+
+1. `scNewClientID` obtains an 8-byte client ID using `crypto/rand.Read`. When `SC_DEVICE_TAG` is present with exactly three bytes, `stampDeviceTag` copies those three bytes into client-ID bytes 0–2 and copies the first two bytes of SHA-256(`"sc-slowdns-device-v1" || tag`) into bytes 3–4. The remaining three bytes remain from the random ID. The ID is kept on the tunnel and reused as the first eight bytes of every carrier payload.
+2. `sendLocked` builds the XQ packet with `Endpoint.Build`, increments the 16-bit DNS transaction ID, and calls `xq.AppendMasked` with an initial destination containing the 8-byte client ID and a seed equal to the **low byte of that DNS transaction ID**.
+3. `AppendMasked` appends the seed byte unmasked, appends the serialized XQ packet, then masks only the appended packet bytes. Therefore the carrier byte layout before Base32 is `client_id[8] || seed:u8 || masked_xq_packet`.
+4. `xq.Mask` is SplitMix64-based XOR. Its state starts from the 8-bit seed; each 8-byte block advances by `0x9e3779b97f4a7c15`, applies the standard two multiply/xor mixing stages (`0xbf58476d1ce4e5b9`, `0x94d049bb133111eb`), then XORs the resulting 64-bit word into the block in little-endian byte order. A final partial block consumes the next mixed word and XORs its low-order bytes.
+5. The resulting bytes are encoded with the standard uppercase RFC 4648 Base32 alphabet **without padding**. The encoding object has `NoPadding` (`padChar == -1`); the client computes output length as `ceil(input_bytes * 8 / 5)`.
+6. The Base32 text is split into DNS labels of at most 63 characters. The tunnel has already prepared the configured suffix representation; `sendLocked` appends that stored suffix after the encoded labels and rejects a resulting DNS name exceeding 255 wire bytes.
+
+The DNS query header writes the current transaction ID in network byte order, sets the recursion-desired flag (`0x0100`), and sets QDCOUNT=1 and ARCOUNT=1. DNS transaction ID and XQ packet COUNTER remain separate fields: only the DNS ID's low byte is used as the QNAME mask seed.
+
+Relevant code: `scNewClientID` `0x713b40`; `deviceTagFromEnv` `0x713980`; `stampDeviceTag` `0x713a00`; `xq.Mask` body `0x6eb4a0`; `xq.AppendMasked` body `0x6eb5a0`; `main.(*xqTunnel).sendLocked` body `0x7171e0`.
+
+The C host-only carrier model is in `include/xq_carrier.h`, `src/xq_carrier.c`, and `tests/test_xq_carrier.c`. It models the client-ID/seed/masked-packet envelope and unpadded Base32 conversion. It does not yet build the complete DNS packet or resolve server-side ID semantics.
+
+---
+
 ## DNS QTYPE allow-list and the post-XQ Noise/smux stack
 
 The XQ entry path includes a QTYPE gate and then wraps the XQ stream with Noise and smux:
