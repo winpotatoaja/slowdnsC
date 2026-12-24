@@ -124,6 +124,61 @@ static void test_window_capacity_and_input_validation(void) {
     sd_xq_sender_destroy(&tx);
 }
 
+static void test_rtt_estimator_and_native_rto(void) {
+    sd_xq_sender tx;
+
+    assert(sd_xq_sender_init(&tx, 0u, 16u) == 0);
+    assert(tx.rtt_initialized == 0);
+    assert(sd_xq_sender_rto_ns(&tx) == 0u);
+    assert(sd_xq_sender_tick_interval_ns(&tx) == 3000000000u);
+
+    assert(sd_xq_sender_rtt_sample(&tx, 100000000u) == 0);
+    assert(tx.rtt_initialized == 1);
+    assert(tx.srtt_ns == 100000000u);
+    assert(tx.rttvar_ns == 50000000u);
+    assert(sd_xq_sender_rto_ns(&tx) == 200000000u);
+    assert(sd_xq_sender_tick_interval_ns(&tx) == 500000000u);
+
+    /* Native alpha=1/8, beta=1/4 update with a 200 ms sample. */
+    assert(sd_xq_sender_rtt_sample(&tx, 200000000u) == 0);
+    assert(tx.srtt_ns == 112500000u);
+    assert(tx.rttvar_ns == 62500000u);
+    assert(sd_xq_sender_rto_ns(&tx) == 237500000u);
+    assert(sd_xq_sender_tick_interval_ns(&tx) == 500000000u);
+
+    sd_xq_sender_destroy(&tx);
+}
+
+static void test_rtt_minimum_and_tick_clamps(void) {
+    sd_xq_sender tx;
+
+    assert(sd_xq_sender_init(&tx, 0u, 16u) == 0);
+    assert(sd_xq_sender_rtt_sample(&tx, 0u) == 0);
+    assert(tx.srtt_ns == 1000000u);
+    assert(tx.rttvar_ns == 500000u);
+    assert(sd_xq_sender_rto_ns(&tx) == 2000000u);
+    assert(sd_xq_sender_tick_interval_ns(&tx) == 500000000u);
+
+    assert(sd_xq_sender_rtt_sample(&tx, 1000000000u) == 0);
+    assert(sd_xq_sender_tick_interval_ns(&tx) == 3000000000u);
+    sd_xq_sender_destroy(&tx);
+}
+
+static void test_rtt_arithmetic_saturates(void) {
+    sd_xq_sender tx;
+
+    assert(sd_xq_sender_init(&tx, 0u, 16u) == 0);
+    assert(sd_xq_sender_rtt_sample(&tx, UINT64_MAX) == 0);
+    assert(tx.srtt_ns == UINT64_MAX);
+    assert(sd_xq_sender_rto_ns(&tx) == UINT64_MAX);
+    assert(sd_xq_sender_tick_interval_ns(&tx) == 3000000000u);
+
+    assert(sd_xq_sender_rtt_sample(&tx, 1u) == 0);
+    assert(tx.srtt_ns <= UINT64_MAX);
+    assert(tx.rttvar_ns <= UINT64_MAX);
+    sd_xq_sender_destroy(&tx);
+}
+
 int main(void) {
     test_cumulative_ack_retires_to_exclusive_boundary();
     test_stale_and_out_of_window_ack();
@@ -131,6 +186,9 @@ int main(void) {
     test_sack_ignores_bits_below_cumulative_boundary();
     test_sack_and_cumulative_ack_wrap();
     test_window_capacity_and_input_validation();
+    test_rtt_estimator_and_native_rto();
+    test_rtt_minimum_and_tick_clamps();
+    test_rtt_arithmetic_saturates();
     puts("Engine B XQ sender ACK/SACK tests: PASS");
     return 0;
 }
