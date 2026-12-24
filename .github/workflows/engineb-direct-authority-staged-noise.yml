@@ -1,0 +1,89 @@
+name: Engine B staged direct-authority Noise NK probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  staged-noise:
+    name: Send Noise stream writes one-at-a-time with cumulative ACK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install probe dependencies
+        run: python -m pip install --disable-pip-version-check cryptography dnspython
+
+      - name: Compile probe scripts
+        run: |
+          python -m py_compile \
+            .github/scripts/engineb_direct_authority_staged_noise_probe.py \
+            .github/scripts/engineb_direct_authority_split_noise_probe.py \
+            .github/scripts/engineb_live_noise_probe.py \
+            .github/scripts/engineb_live_qtype_probe.py \
+            .github/scripts/engineb_carrier_vector_test.py
+
+      - name: Run staged direct-authority test
+        env:
+          SERVER_PUBKEY: 0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12
+        run: |
+          echo "::add-mask::$SERVER_PUBKEY"
+          python3 .github/scripts/engineb_direct_authority_staged_noise_probe.py \
+            --domain "ns-sgt.vipreem.my.id" \
+            --timeout 3 \
+            --capture-dir engineb-direct-authority-staged-captures \
+            --report engineb-direct-authority-staged-report.json
+
+      - name: Publish staged result
+        if: always()
+        run: |
+          if [ -f engineb-direct-authority-staged-report.json ]; then
+            python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          r=json.loads(Path("engineb-direct-authority-staged-report.json").read_text())
+          print("## Staged direct-authority Noise NK")
+          print()
+          print("- Direct target: " + r["target"])
+          print("- Zone suffix: " + r["domain"])
+          print("- ClientID: " + r["client_id_hex"])
+          print("- Write lengths: " + str(r["stream_write_lengths"]))
+          print("- Cumulative peer ACK: " + str(r["peer_cumulative_ack"]))
+          print("- Server receive next: " + str(r["server_data_rx_next"]))
+          print("- Noise NK authenticated: " + str(r["noise_nk_authenticated"]))
+          print()
+          print("| Write | Result | DNS flags | RCODE | EDE | XQ status | Cumulative ACK | SACK base |")
+          print("|---|---|---|---:|---|---|---:|---:|")
+          for x in r["responses"]:
+              d=x.get("dns",{})
+              q=x.get("xq",{})
+              ede="; ".join(str(e.get("info_code"))+" "+str(e.get("info_text"))+" "+str(e.get("extra_text","")) for e in d.get("ede",[]))
+              print("| "+str(x.get("step",""))+" | "+str(x.get("status",""))+" | "+str(d.get("flags",""))+" | "+str(d.get("rcode",""))+" | "+ede+" | "+str(q.get("status",""))+" | "+str(q.get("cumulative_ack",""))+" | "+str(q.get("sack_base",""))+" |")
+          print()
+          print(json.dumps({"requests":r["requests"],"noise_auth_error":r.get("noise_auth_error")},indent=2))
+          PY
+          else
+            echo "No staged report produced." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload staged DNS evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: engineb-direct-authority-staged-noise
+          path: |
+            engineb-direct-authority-staged-report.json
+            engineb-direct-authority-staged-captures/
+          if-no-files-found: warn
+          retention-days: 7
