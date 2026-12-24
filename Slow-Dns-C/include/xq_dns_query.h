@@ -23,6 +23,26 @@
  * Returns 0 on success, -1 on invalid input, overlong QNAME, or insufficient
  * capacity. output_len is updated only on success.
  */
+/*
+ * Build the Android/native AUTO chooser query.
+ *
+ * random_bytes is exactly 17 CSPRNG bytes. Its first two bytes are the DNS
+ * transaction ID; all 17 bytes are encoded with padded, lowercase RFC 4648
+ * Base32 as one 32-octet leftmost QNAME label. Unlike normal XQ data queries,
+ * AUTO does not prepend the "0" carrier label. The empty OPT advertises 1232.
+ *
+ * expected_qname_wire receives the complete probe QNAME so the chooser can
+ * validate an exact echoed question and answer owner.
+ */
+int sd_xq_dns_auto_query_build(const uint8_t random_bytes[17], uint16_t qtype,
+                               const uint8_t *domain_suffix_wire,
+                               size_t domain_suffix_wire_len,
+                               uint8_t *query_output,
+                               size_t query_capacity, size_t *query_len,
+                               uint8_t *expected_qname_wire,
+                               size_t expected_qname_capacity,
+                               size_t *expected_qname_len);
+
 int sd_xq_dns_query_build(uint16_t transaction_id, uint16_t qtype,
                           const char *base32_payload, size_t payload_len,
                           const uint8_t *domain_suffix_wire,
