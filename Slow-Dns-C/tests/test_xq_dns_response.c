@@ -164,6 +164,12 @@ static void test_mx_srv_prefix_and_svcb_https(void) {
         0u, 0u, 0u, 0u, 0u, 7u, 3u, 'A','E','B',
         5u, 'd','n','s','t','t', 7u, 'i','n','v','a','l','i','d', 0u
     };
+    static const uint8_t ns_rdata[] = {
+        5u, 'A','E','B','A','G',
+        5u, 'd','n','s','t','t',
+        7u, 'i','n','v','a','l','i','d',
+        0u
+    };
     static const uint8_t svcb[] = {
         0u, 1u, 0u, 0xffu, 0u, 0u, 3u, 'x','y','z'
     };
@@ -172,7 +178,7 @@ static void test_mx_srv_prefix_and_svcb_https(void) {
 
     len = start_message(packet, qname, sizeof(qname), 2u, 1u);
     len = add_answer(packet, len, owner, sizeof(owner), 2u, 1u,
-                     cname_uncompressed, sizeof(cname_uncompressed));
+                     ns_rdata, sizeof(ns_rdata));
     assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
                                      2u, output, sizeof(output), &out_len) == 0);
     assert(out_len == 3u && output[0] == 1u && output[1] == 2u && output[2] == 3u);
