@@ -129,21 +129,24 @@ static void test_rtt_estimator_and_native_rto(void) {
 
     assert(sd_xq_sender_init(&tx, 0u, 16u) == 0);
     assert(tx.rtt_initialized == 0);
-    assert(sd_xq_sender_rto_ns(&tx) == 0u);
+    assert(sd_xq_sender_rto_ns(&tx) == 1000000000u);
+    assert(sd_xq_sender_tail_probe_rto_ns(&tx) == 0u);
     assert(sd_xq_sender_tick_interval_ns(&tx) == 3000000000u);
 
     assert(sd_xq_sender_rtt_sample(&tx, 100000000u) == 0);
     assert(tx.rtt_initialized == 1);
     assert(tx.srtt_ns == 100000000u);
     assert(tx.rttvar_ns == 50000000u);
-    assert(sd_xq_sender_rto_ns(&tx) == 200000000u);
+    assert(sd_xq_sender_rto_ns(&tx) == 300000000u);
+    assert(sd_xq_sender_tail_probe_rto_ns(&tx) == 200000000u);
     assert(sd_xq_sender_tick_interval_ns(&tx) == 500000000u);
 
     /* Native alpha=1/8, beta=1/4 update with a 200 ms sample. */
     assert(sd_xq_sender_rtt_sample(&tx, 200000000u) == 0);
     assert(tx.srtt_ns == 112500000u);
     assert(tx.rttvar_ns == 62500000u);
-    assert(sd_xq_sender_rto_ns(&tx) == 237500000u);
+    assert(sd_xq_sender_rto_ns(&tx) == 362500000u);
+    assert(sd_xq_sender_tail_probe_rto_ns(&tx) == 237500000u);
     assert(sd_xq_sender_tick_interval_ns(&tx) == 500000000u);
 
     sd_xq_sender_destroy(&tx);
@@ -156,7 +159,8 @@ static void test_rtt_minimum_and_tick_clamps(void) {
     assert(sd_xq_sender_rtt_sample(&tx, 0u) == 0);
     assert(tx.srtt_ns == 1000000u);
     assert(tx.rttvar_ns == 500000u);
-    assert(sd_xq_sender_rto_ns(&tx) == 2000000u);
+    assert(sd_xq_sender_rto_ns(&tx) == 3000000u);
+    assert(sd_xq_sender_tail_probe_rto_ns(&tx) == 2000000u);
     assert(sd_xq_sender_tick_interval_ns(&tx) == 500000000u);
 
     assert(sd_xq_sender_rtt_sample(&tx, 1000000000u) == 0);
@@ -178,6 +182,7 @@ static void test_rtt_arithmetic_saturates(void) {
     assert(sd_xq_sender_rtt_sample(&tx, UINT64_MAX) == 0);
     assert(tx.srtt_ns == UINT64_MAX);
     assert(sd_xq_sender_rto_ns(&tx) == UINT64_MAX);
+    assert(sd_xq_sender_tail_probe_rto_ns(&tx) == UINT64_MAX);
     assert(sd_xq_sender_tick_interval_ns(&tx) == 3000000000u);
 
     assert(sd_xq_sender_rtt_sample(&tx, 1u) == 0);
@@ -192,7 +197,7 @@ static void test_timestamped_retransmission_deadline_and_payload_limit(void) {
     uint16_t sequence = 0u;
 
     assert(sd_xq_sender_init(&tx, 100u, 16u) == 0);
-    assert(sd_xq_sender_rtt_sample(&tx, 100000000u) == 0); /* RTO = 200 ms */
+    assert(sd_xq_sender_rtt_sample(&tx, 100000000u) == 0); /* retransmit RTO = 300 ms */
     assert(sd_xq_sender_mark_sent_at(&tx, 100u, 20u, 1000000000u) == 0);
     assert(sd_xq_sender_mark_sent_at(&tx, 101u, 30u, 1050000000u) == 0);
 
@@ -204,12 +209,12 @@ static void test_timestamped_retransmission_deadline_and_payload_limit(void) {
     assert(tx.loss_candidates == 2u);
 
     assert(sd_xq_sender_next_retransmission(
-               &tx, 1199999999u, 100u, &sequence) == 0);
+               &tx, 1299999999u, 100u, &sequence) == 0);
     assert(sd_xq_sender_next_retransmission(
-               &tx, 1200000000u, 100u, &sequence) == 1);
+               &tx, 1300000000u, 100u, &sequence) == 1);
     assert(sequence == 100u);
 
-    assert(sd_xq_sender_mark_retransmitted_at(&tx, 100u, 1200000000u) == 0);
+    assert(sd_xq_sender_mark_retransmitted_at(&tx, 100u, 1300000000u) == 0);
     assert(tx.retransmissions == 1u);
     assert(tx.slots[100u & tx.window_mask].transmission_count == 2u);
     assert((tx.slots[100u & tx.window_mask].flags &
@@ -220,15 +225,15 @@ static void test_timestamped_retransmission_deadline_and_payload_limit(void) {
 
     /* The second slot is old enough at 1.25 s, but the caller cap applies. */
     assert(sd_xq_sender_next_retransmission(
-               &tx, 1250000000u, 29u, &sequence) == 0);
+               &tx, 1350000000u, 29u, &sequence) == 0);
     assert(sd_xq_sender_next_retransmission(
-               &tx, 1250000000u, 30u, &sequence) == 1);
+               &tx, 1350000000u, 30u, &sequence) == 1);
     assert(sequence == 101u);
 
     /* Retransmitting an already SACKed slot is invalid. */
     assert(sd_xq_sender_on_ack(&tx, 99u, 100u,
                                (const uint8_t[]){0x02}, 1u) == 0);
-    assert(sd_xq_sender_mark_retransmitted_at(&tx, 101u, 1300000000u) != 0);
+    assert(sd_xq_sender_mark_retransmitted_at(&tx, 101u, 1400000000u) != 0);
     sd_xq_sender_destroy(&tx);
 }
 
@@ -257,7 +262,7 @@ static void test_tail_probe_idle_gate_and_latest_slot(void) {
     assert(sd_xq_sender_init(&tx, 500u, 16u) == 0);
     assert(sd_xq_sender_tail_probe_candidate(
                &tx, 2000000000u, 1, &sequence) == 0);
-    assert(sd_xq_sender_rtt_sample(&tx, 100000000u) == 0); /* RTO = 200 ms */
+    assert(sd_xq_sender_rtt_sample(&tx, 100000000u) == 0); /* tail RTO = 200 ms */
     assert(sd_xq_sender_mark_sent_at(&tx, 500u, 10u, 1000000000u) == 0);
     assert(sd_xq_sender_mark_sent_at(&tx, 501u, 10u, 1050000000u) == 0);
 
@@ -339,10 +344,10 @@ static void test_loss_queue_fifo_and_not_yet_ready_retention(void) {
 
     /* Head 104 is too young, so the scheduler selects the next eligible item. */
     assert(sd_xq_sender_next_retransmission(
-               &tx, 1200000000u, 10u, &candidate) == 1);
+               &tx, 1400000000u, 10u, &candidate) == 1);
     assert(candidate == 101u);
     assert(sd_xq_sender_mark_retransmitted_at(
-               &tx, 101u, 1200000000u) == 0);
+               &tx, 101u, 1300000000u) == 0);
     assert(tx.loss_queue_length == 2u);
     assert(tx.loss_queue[0] == 104u && tx.loss_queue[1] == 102u);
 
@@ -351,7 +356,7 @@ static void test_loss_queue_fifo_and_not_yet_ready_retention(void) {
                &tx, 1300000000u, 10u, &candidate) == 1);
     assert(candidate == 104u);
     assert(sd_xq_sender_mark_retransmitted_at(
-               &tx, 104u, 1300000000u) == 0);
+               &tx, 104u, 1400000000u) == 0);
     assert(tx.loss_queue_length == 1u && tx.loss_queue[0] == 102u);
     sd_xq_sender_destroy(&tx);
 }
@@ -364,6 +369,49 @@ static void test_native_transmission_counter_wraps_at_16_bits(void) {
     tx.slots[700u & tx.window_mask].transmission_count = UINT16_MAX;
     assert(sd_xq_sender_mark_retransmitted_at(&tx, 700u, 101u) == 0);
     assert(tx.slots[700u & tx.window_mask].transmission_count == 0u);
+    sd_xq_sender_destroy(&tx);
+}
+
+static void test_retransmission_rto_uses_four_variances_and_config_bounds(void) {
+    sd_xq_sender tx;
+
+    assert(sd_xq_sender_init(&tx, 0u, 16u) == 0);
+    assert(sd_xq_sender_set_retransmission_rto_bounds(
+               &tx, 250000000u, 500000000u, 400000000u) == 0);
+    assert(sd_xq_sender_rto_ns(&tx) == 400000000u);
+    assert(sd_xq_sender_rtt_sample(&tx, 100000000u) == 0);
+    /* SRTT + 4*RTTVAR = 300 ms, raised to configured 250 ms floor? */
+    assert(sd_xq_sender_rto_ns(&tx) == 300000000u);
+
+    assert(sd_xq_sender_set_retransmission_rto_bounds(
+               &tx, 350000000u, 500000000u, 400000000u) == 0);
+    assert(sd_xq_sender_rto_ns(&tx) == 350000000u);
+    assert(sd_xq_sender_set_retransmission_rto_bounds(
+               &tx, 100000000u, 250000000u, 200000000u) == 0);
+    assert(sd_xq_sender_rto_ns(&tx) == 250000000u);
+
+    assert(sd_xq_sender_set_retransmission_rto_bounds(
+               &tx, 500u, 100u, 200u) != 0);
+    assert(sd_xq_sender_set_retransmission_rto_bounds(
+               &tx, 100u, 500u, 600u) != 0);
+    sd_xq_sender_destroy(&tx);
+}
+
+static void test_retransmission_without_rtt_uses_default_timeout(void) {
+    sd_xq_sender tx;
+    uint16_t sequence = 0u;
+
+    assert(sd_xq_sender_init(&tx, 50u, 16u) == 0);
+    assert(sd_xq_sender_set_retransmission_rto_bounds(
+               &tx, 100000000u, 2000000000u, 500000000u) == 0);
+    assert(sd_xq_sender_mark_sent_at(&tx, 50u, 10u, 1000000000u) == 0);
+    assert(sd_xq_sender_on_ack(&tx, 49u, 50u,
+                               (const uint8_t[]){0x00}, 1u) == 0);
+    assert(sd_xq_sender_next_retransmission(
+               &tx, 1499999999u, 10u, &sequence) == 0);
+    assert(sd_xq_sender_next_retransmission(
+               &tx, 1500000000u, 10u, &sequence) == 1);
+    assert(sequence == 50u);
     sd_xq_sender_destroy(&tx);
 }
 
@@ -383,6 +431,8 @@ int main(void) {
     test_send_limit_respects_queue_caller_and_window();
     test_loss_queue_fifo_and_not_yet_ready_retention();
     test_native_transmission_counter_wraps_at_16_bits();
+    test_retransmission_rto_uses_four_variances_and_config_bounds();
+    test_retransmission_without_rtt_uses_default_timeout();
     puts("Engine B XQ sender reliability tests: PASS");
     return 0;
 }
