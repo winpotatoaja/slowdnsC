@@ -1,6 +1,21 @@
 name: Engine B XQ packet codec tests
 
 on:
+  push:
+    branches:
+      - feature/slowdns-xq-packet-codec
+    paths:
+      - "Slow-Dns-C/include/xq_packet.h"
+      - "Slow-Dns-C/src/xq_packet.c"
+      - "Slow-Dns-C/tests/test_xq_packet.c"
+      - "Slow-Dns-C/include/xq_receiver.h"
+      - "Slow-Dns-C/src/xq_receiver.c"
+      - "Slow-Dns-C/tests/test_xq_receiver.c"
+      - "Slow-Dns-C/include/xq_sender.h"
+      - "Slow-Dns-C/src/xq_sender.c"
+      - "Slow-Dns-C/tests/test_xq_sender.c"
+      - "Slow-Dns-C/Makefile"
+      - ".github/workflows/engineb-xq-packet-codec-tests.yml"
   workflow_dispatch:
 
 permissions:
