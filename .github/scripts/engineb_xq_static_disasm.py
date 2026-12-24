@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Produce a focused, reproducible disassembly report for Engine B's XQ path."""
+# Static review workflow: retain the Noise selection/boundary window for analysis.
 from __future__ import annotations
 
 import argparse
