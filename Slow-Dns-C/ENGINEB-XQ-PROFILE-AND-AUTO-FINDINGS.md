@@ -60,22 +60,29 @@ The C host probe currently accepts the resolver list, domain suffix, public key,
 
 When a profile omits `recordType`, `SlowDnsConfig` defaults it to `SlowDnsRecordType.AUTO`. The Android `uiLabel` conversion preserves that enum as the literal native argument `-type AUTO`.
 
-The native `main.chooseRecordType` has a dedicated `AUTO` branch. Static disassembly establishes these facts:
+Static disassembly of `main.chooseRecordType`, its helper goroutines, `dns.Message.WireFormat`, `dns.DecodeTunnelResponse`, and the caller establishes the complete chooser policy:
 
-- It creates exactly two candidate QTYPE values, in this order: **16 (TXT), then 10 (NULL)**.
-- For each candidate it generates **17 cryptographically random bytes** and encodes the challenge material with Base32 before constructing the candidate probe.
-- The branch uses channel-based asynchronous coordination around candidate probing.
-- The recovered disassembly does not yet justify assuming strict serial fallback, nor does it establish which candidate always wins when both produce acceptable responses. Completion and selection behavior must not be replaced by an assumed TXT-first/NULL-second fallback.
+1. Candidate QTYPEs are attempted **sequentially**, in this exact order: 16 (TXT), then 10 (NULL). It is not a parallel race and does not probe all fourteen explicit QTYPEs.
+2. Each candidate starts with a fresh 17-byte value from `crypto/rand.Read`. The first two bytes form the big-endian DNS transaction ID.
+3. All 17 bytes are encoded with padded RFC 4648 Base32 and converted to lowercase. A 17-byte input yields one 32-octet QNAME label: 28 Base32 data characters followed by four `=` padding characters.
+4. The probe QNAME is that randomized label followed directly by the configured nameserver suffix. **There is no normal XQ carrier label `0` in this discovery QNAME.**
+5. The query sets RD, one question, candidate QTYPE, QCLASS=IN, and one empty EDNS OPT RR with advertised UDP payload size 1232.
+6. A five-second timer is used for each candidate. A response is accepted only when native `dns.DecodeTunnelResponse` can decode it: a non-truncated NOERROR response, one matching question/QTYPE/name, and exactly one answer with matching owner, RR type, and IN class. TXT RDATA is decoded as TXT strings; NULL RDATA is consumed raw.
+7. A response with the wrong transaction ID or any response that fails decoding is ignored while the same candidate's original timer continues. A valid decode selects that candidate immediately. If its timer expires, the chooser advances to the next QTYPE. If both candidate windows expire, AUTO selection fails.
 
-The literal Engine B labels remain separate from DNS RR names. `1FT5` maps to QTYPE 16 and `1FT6` maps to QTYPE 10, while `AUTO` is a mode that probes both candidates.
+The result of discovery is a fixed QTYPE passed into normal XQ tunnel creation. The normal XQ data QNAME is different: it uses the carrier payload plus the literal `0` label and the configured suffix, with its regular 4096-byte EDNS advertisement.
 
-## 5. Current C compatibility gap
+The literal Engine B labels remain separate from DNS RR names: `1FT5` maps to QTYPE 16 and `1FT6` maps to QTYPE 10, while `AUTO` is the discovery mode.
 
-The C parser already recognizes `AUTO` and exposes the native candidate list `[16, 10]` through `sd_xq_record_type_auto_candidates()`. However, `sd_xq_tunnel_open()` currently rejects `selection.is_auto` and only opens a tunnel after it receives one fixed QTYPE label.
+## 5. C implementation status
 
-That means the current XQ runtime can be directed to one of the fourteen explicit Engine B selectors, but it cannot yet follow the official Android profile default when `recordType` is omitted and becomes `AUTO`.
+The host-only C runtime now accepts `AUTO` in `sd_xq_tunnel_open()`. It builds the same padded lowercase 17-byte Base32 probe label, derives the DNS ID from the first two random bytes, omits the normal `0` carrier label, emits the empty OPT with UDP size 1232, and probes QTYPE 16 then 10 with a five-second deadline per candidate.
 
-Do not fix this by blindly selecting TXT, by probing all fourteen QTYPEs, or by implementing a serial fallback. The implementation needs to recover and reproduce the native two-candidate AUTO request, response validation, channel coordination, winner selection, and transition into the fixed-QTYPE XQ tunnel.
+The selector sends the discovery query over the currently initialized resolver paths and ignores responses with a different transaction ID or a DNS decode failure. A separate exact-question decoder mode validates the complete randomized QNAME; it does not change the suffix-matching mode used by ordinary XQ carrier responses. A successfully decoded AUTO probe is treated as QTYPE discovery only: its RDATA is not parsed as an XQ packet. The selected QTYPE is then used by the existing normal XQ query path.
+
+This is a source-level implementation of the recovered client behavior. It has **not** been rebuilt, run through regression/sanitizer CI, or confirmed against a live Engine B server in this phase. It must not be treated as proof of interoperability. The C implementation sends the initial discovery probe across its available UDP paths; the broader native per-path error/cooldown behavior remains a separate parity item.
+
+Do not replace this chooser with a fixed TXT choice, a full QTYPE sweep, or a generic fallback policy.
 
 ## 6. Evidence boundary
 
