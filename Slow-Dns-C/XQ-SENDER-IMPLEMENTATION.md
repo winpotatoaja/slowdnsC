@@ -9,7 +9,7 @@ The sender disassembly exposes these transitions:
 - Cumulative ACK uses signed 16-bit serial comparisons against the outstanding `[base, end]` sequence span. An ACK beyond `end` is counted as out-of-window; a stale ACK does not move `base`; forward ACK retires slots in `[base, ACK)`.
 - SACK pages whose `SackBase` is not strictly beyond cumulative ACK are skipped.
 - Bitmap order is LSB-first. A set bit marks an outstanding slot selectively acknowledged. A zero bit marks a gap/loss candidate only if the slot is outstanding and not already SACKed or marked.
-- The scheduler considers the per-slot flags and send timestamps; a SACK hole alone does not make the packet immediately eligible for retransmission.
+- The scheduler considers the per-slot flags and send timestamps. A slot must first be marked as a loss candidate by a SACK hole; it is then eligible only when its last-send age reaches the RTO threshold. A timed-out but unmarked slot is not selected by this retransmission path.
 
 ## RTT, RTO, and client tick
 
