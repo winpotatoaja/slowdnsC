@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import engineb_live_noise_probe as base
-from engineb_live_qtype_probe import build_dns_query, encode_qname, safe_name, split_domain
+from engineb_live_qtype_probe import build_dns_query, encode_qname, safe_name, split_domain, wire_name
 from engineb_carrier_vector_test import decode_response, unpack_dns
 
 
@@ -60,7 +60,7 @@ def run_one(resolver: str, domain: str, zone_labels: list[str],
         "xq_request_len": len(xq_packet),
         "xq_request_hex": xq_packet.hex(),
         "client_id_tagged": name.endswith("_tagged_seq0") or "_tagged_" in name or name.endswith("_tagged"),
-        "qname_wire_len": len(qname.rstrip(".").encode("ascii")) + 2,
+        "qname_wire_len": len(wire_name(qname.rstrip(".").split("."))),
     }
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
