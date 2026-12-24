@@ -500,7 +500,7 @@ def run_session(target: str, domain: str, label: str, noise,
             "device_tag_hex": device_tag.hex(),
             "noise_pattern": "NK" if isinstance(noise, NoiseNKInitiator) else "IK",
             "stream_length": stream_length,
-            "chunk_lengths": [len(x[1]) for x in chunks],
+            "chunk_lengths": [len(x) for x in chunks],
             "noise_message1_len": len(noise.message1),
             "noise_message1_sha256": hashlib.sha256(noise.message1).hexdigest(),
             "initiator_static_public_sha256": (
@@ -559,8 +559,8 @@ def main() -> int:
     device_tag = secrets.token_bytes(3)
     nk = NoiseNKInitiator(server_pub)
     nk_chunks = [
-        (1, nk.message1[:47]),
-        (2, nk.message1[47:]),
+        nk.message1[:47],
+        nk.message1[47:],
     ]
     nk_result = run_session(
         target, args.domain, "nk-boundary-47-plus-1", nk, 48,
@@ -570,8 +570,8 @@ def main() -> int:
     # Separate XQ ClientID/session; fresh Noise IK ephemeral and static keypair.
     ik = NoiseIKInitiator(server_pub)
     ik_chunks = [
-        (1, ik.message1[:48]),
-        (2, ik.message1[48:]),
+        ik.message1[:48],
+        ik.message1[48:],
     ]
     ik_result = run_session(
         target, args.domain, "ik-96-as-48-plus-48", ik, 96,
