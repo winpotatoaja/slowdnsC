@@ -460,12 +460,13 @@ static int sd_xq_select_auto_qtype(sd_xq_tunnel *t) {
                 ssize_t received;
                 uint16_t response_id;
 
-                if (!FD_ISSET(t->paths[i].fd, &read_fds))
+                if (t->paths[i].fd < 0 ||
+                    !FD_ISSET(t->paths[i].fd, &read_fds))
                     continue;
                 received = recv(t->paths[i].fd, dns_response,
                                 sizeof(dns_response), 0);
                 if (received < 0)
-                    continue;
+                continue;
 
                 /* Path health tracks datagrams from every persistent path. */
                 (void)sd_xq_path_note_response(&t->paths[i].state,
