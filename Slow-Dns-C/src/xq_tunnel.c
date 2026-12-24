@@ -645,6 +645,11 @@ static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
                 sd_xq_set_error(t, "could not encode XQ DATA packet");
                 break;
             }
+            fprintf(stderr,
+                    "Engine B XQ TX: flags=0x%02x counter=%u ack=%u seq=%u data_len=%zu\\n",
+                    packet.flags, (unsigned int)packet.counter,
+                    (unsigned int)packet.cumulative_ack,
+                    (unsigned int)packet.data_sequence, packet.data_len);
 
             if (attempt == 0u) {
                 if (sd_xq_sender_mark_sent_at(&t->sender, sequence,
