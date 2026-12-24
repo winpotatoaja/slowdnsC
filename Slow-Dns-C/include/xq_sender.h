@@ -1,0 +1,73 @@
+#ifndef SLOWDNS_XQ_SENDER_H
+#define SLOWDNS_XQ_SENDER_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define SD_XQ_TX_MAX_WINDOW 32768u
+#define SD_XQ_TX_FLAG_SACKED 0x01u
+#define SD_XQ_TX_FLAG_LOSS_CANDIDATE 0x02u
+
+typedef struct sd_xq_tx_slot {
+    uint16_t sequence;
+    size_t payload_length;
+    uint8_t flags;
+    int occupied;
+} sd_xq_tx_slot;
+
+typedef struct sd_xq_sender {
+    uint16_t base;
+    uint16_t next_sequence;
+    size_t window_size;
+    size_t window_mask;
+    sd_xq_tx_slot *slots;
+    size_t outstanding_count;
+    size_t in_flight_count;
+    size_t outstanding_bytes;
+    size_t in_flight_bytes;
+    uint64_t cumulatively_acked;
+    uint64_t selectively_acked;
+    uint64_t loss_candidates;
+    uint64_t out_of_window_acks;
+    uint64_t stale_acks;
+} sd_xq_sender;
+
+/*
+ * Host-testable subset of Engine B XQ Sender.OnAck.
+ *
+ * This module tracks sequence slots, cumulative ACK retirement, selective
+ * ACK marks, and SACK-reported holes. It deliberately does not implement
+ * send pacing, retransmission timers, tail probes, or DNS path scheduling.
+ *
+ * window_size must be a power of two in [16, SD_XQ_TX_MAX_WINDOW].
+ */
+int sd_xq_sender_init(sd_xq_sender *sender, uint16_t initial_sequence,
+                      size_t window_size);
+void sd_xq_sender_destroy(sd_xq_sender *sender);
+
+/* Register the next sequential DATA segment as sent. Returns 0 or -1. */
+int sd_xq_sender_mark_sent(sd_xq_sender *sender, uint16_t sequence,
+                           size_t payload_length);
+
+/*
+ * Apply cumulative ACK and SACK report.
+ * - ACK beyond next_sequence is rejected and counted.
+ * - stale cumulative ACK does not move base, but a valid SACK may still apply.
+ * - SACK bit zero is the LSB of bitmap[0] and refers to sack_base.
+ * - set bits mark selectively acknowledged slots; zero-bit holes are marked
+ *   as loss candidates while they remain in the outstanding send window.
+ *
+ * Returns 0 for a structurally valid report, -1 for invalid/out-of-window
+ * reports or inconsistent internal state.
+ */
+int sd_xq_sender_on_ack(sd_xq_sender *sender,
+                        uint16_t cumulative_ack,
+                        uint16_t sack_base,
+                        const uint8_t *sack_bitmap,
+                        size_t sack_length);
+
+/* Return 1 and the oldest loss candidate, or 0 when none is pending. */
+int sd_xq_sender_first_loss_candidate(const sd_xq_sender *sender,
+                                      uint16_t *sequence);
+
+#endif
