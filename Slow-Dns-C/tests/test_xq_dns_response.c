@@ -196,7 +196,7 @@ static void test_a_aaaa_indexed_fragment_assembly(void) {
     static const uint8_t suffix[] = {1u, '0', 3u, 'c','o','m', 0u};
     static const uint8_t owner[] = {0xc0u, 0x0cu};
     uint8_t packet[DNS_MAX], output[64];
-    uint8_t a0[] = {0u, 0u, 5u, 1u};
+    uint8_t a0[] = {0u, 0u, 4u, 1u};
     uint8_t a1[] = {1u, 2u, 3u, 4u};
     uint8_t a_conflict[] = {1u, 2u, 3u, 9u};
     uint8_t aaaa0[16] = {0u};
@@ -209,8 +209,8 @@ static void test_a_aaaa_indexed_fragment_assembly(void) {
     len = add_answer(packet, len, owner, sizeof(owner), 1u, 1u, a0, sizeof(a0));
     assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
                                      1u, output, sizeof(output), &out_len) == 0);
-    assert(out_len == 5u && output[0] == 1u && output[1] == 2u &&
-           output[2] == 3u && output[3] == 4u && output[4] == 0u);
+    assert(out_len == 4u && output[0] == 1u && output[1] == 2u &&
+           output[2] == 3u && output[3] == 4u);
 
     len = start_message(packet, qname, sizeof(qname), 1u, 2u);
     len = add_answer(packet, len, owner, sizeof(owner), 1u, 1u, a0, sizeof(a0));
@@ -219,12 +219,11 @@ static void test_a_aaaa_indexed_fragment_assembly(void) {
     assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
                                      1u, output, sizeof(output), &out_len) != 0);
 
-    aaaa0[1] = 0u; aaaa0[2] = 3u; aaaa0[3] = 1u;
-    aaaa1[1] = 2u; aaaa1[2] = 3u; aaaa1[3] = 4u;
-    for (i = 4u; i < 16u; ++i) {
-        aaaa0[i] = (uint8_t)i;
-        aaaa1[i] = (uint8_t)(i + 16u);
+    aaaa0[1] = 0u; aaaa0[2] = 16u;
+    for (i = 3u; i < 16u; ++i) {
+        aaaa0[i] = (uint8_t)(i - 3u);
     }
+    aaaa1[1] = 13u; aaaa1[2] = 14u; aaaa1[3] = 15u;
     /* A 16-byte payload needs two 15-byte fragments with a 2-byte length. */
     len = start_message(packet, qname, sizeof(qname), 28u, 2u);
     len = add_answer(packet, len, owner, sizeof(owner), 28u, 1u,
@@ -233,7 +232,7 @@ static void test_a_aaaa_indexed_fragment_assembly(void) {
                      aaaa0, sizeof(aaaa0));
     assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
                                      28u, output, sizeof(output), &out_len) == 0);
-    assert(out_len == 16u);
+    assert(out_len == 16u);\n    for (i = 0u; i < 16u; ++i) assert(output[i] == (uint8_t)i);
 }
 
 static void test_rejects_question_rr_and_capacity_errors(void) {
