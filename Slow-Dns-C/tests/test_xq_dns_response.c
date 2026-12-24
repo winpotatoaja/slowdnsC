@@ -325,7 +325,7 @@ static void test_compressed_name_rdata_and_section_skips(void) {
         1u, '0', 5u, 'd','n','s','t','t',
         7u, 'i','n','v','a','l','i','d', 0u
     };
-    static const uint8_t matching_owner[] = {0xc0u, 0x0cu};
+    static const uint8_t matching_owner[] = {0xc0u, 0x14u};
     static const uint8_t unrelated_owner[] = {
         1u, 'x', 1u, '0', 5u, 'd','n','s','t','t',
         7u, 'i','n','v','a','l','i','d', 0u
@@ -334,9 +334,9 @@ static void test_compressed_name_rdata_and_section_skips(void) {
     static const uint8_t authority_rdata[] = {0u};
     static const uint8_t root_owner[] = {0u};
     static const uint8_t empty_rdata[] = {0u};
-    static const uint8_t mx_compressed[] = {0u, 10u, 0xc0u, 0x0cu};
+    static const uint8_t mx_compressed[] = {0u, 10u, 5u, 'A','E','B','A','G', 0xc0u, 0x14u};
     static const uint8_t srv_compressed[] = {
-        0u, 0u, 0u, 0u, 0u, 7u, 0xc0u, 0x0cu
+        0u, 0u, 0u, 0u, 0u, 7u, 5u, 'A','E','B','A','G', 0xc0u, 0x14u
     };
     uint8_t packet[DNS_MAX], output[64];
     const uint16_t types[] = {15u, 33u};
