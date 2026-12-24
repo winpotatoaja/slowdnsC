@@ -489,8 +489,7 @@ int sd_xq_sender_rtt_sample(sd_xq_sender *sender, uint64_t sample_ns) {
 int sd_xq_sender_set_retransmission_rto_bounds(
     sd_xq_sender *sender, uint64_t minimum_ns,
     uint64_t maximum_ns, uint64_t default_ns) {
-    if (sender == NULL || minimum_ns > maximum_ns ||
-        default_ns < minimum_ns || default_ns > maximum_ns)
+    if (sender == NULL || minimum_ns > maximum_ns)
         return -1;
 
     sender->retransmission_rto_min_ns = minimum_ns;
