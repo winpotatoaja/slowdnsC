@@ -8,12 +8,13 @@ The following experimental host-side pieces are implemented and covered by the c
 - Receive reordering, contiguous delivery, and SACK page generation: `include/xq_receiver.h` / `src/xq_receiver.c`.
 - Sender cumulative ACK, ACK-edge loss handling, SACK bitmap processing, FIFO loss queue, RTT estimator, delivery watermark, retransmission eligibility, and tail-probe state: `include/xq_sender.h` / `src/xq_sender.c`.
 - Deterministic packet/receiver/sender integration harness: `tests/test_xq_endpoint.c`.
+- Host-only resolver-path selection model: `include/xq_paths.h` / `src/xq_paths.c`, with `tests/test_xq_paths.c`. This was added after Run #19; the new path test is pending CI validation.
 
-Native findings now cover the SACK bitmap and cursor, signed 16-bit sequence arithmetic, the single implicit loss candidate at the cumulative-ACK edge for a non-empty SACK-bearing ACK, FIFO loss scheduling, RTT/RTO formulas, the delivery watermark, and tail-probe pending lifecycle. The implicit ACK-edge rule is deliberately narrower than marking the entire interval up to `SackBase`.
+Native findings now cover the SACK bitmap and cursor, signed 16-bit sequence arithmetic, the single implicit loss candidate at the cumulative-ACK edge for a non-empty SACK-bearing ACK, FIFO loss scheduling, RTT/RTO formulas, the delivery watermark, tail-probe pending lifecycle, and multi-resolver path selection. A path is preferred only after a response within the preceding 15 seconds. `WriteTo` fans out when no path is currently healthy and on calls 1, 17, 33, ...; otherwise it selects an active path by a rotating index and `writeOne` tries subsequent active paths if a write fails. The implicit ACK-edge rule is deliberately narrower than marking the entire interval up to `SackBase`.
 
 Validation:
-- GitHub Actions Run #19: [complete C regression and sanitizer tests](https://github.com/winpotatoaja/superlite_core/actions/runs/51555193488) — PASS.
-- Packet codec, receiver, sender, and endpoint integration binaries passed in both the normal and ASan/UBSan runs.
+- GitHub Actions Run #19: [complete C regression and sanitizer tests](https://github.com/winpotatoaja/superlite_core/actions/runs/51555193488) — PASS for the packet, receiver, sender, and endpoint integration modules present at that time.
+- The new resolver-path scheduler test has not yet run in CI.
 - The workflow is manual-only.
 
 **Scope boundary:** all XQ C modules remain host-test-only. They are not linked into `build/slowdns`, the OpenWrt package, or production workflows. The legacy DNSTT/KCP path is unchanged. These results do not prove live Engine B server interoperability.
@@ -23,7 +24,7 @@ Validation:
 1. Establish the server-side meaning of the XQ packet `counter`. The inspected client increments/emits it but does not consume it in `HandlePacket`; client request/response timing correlation uses a separate DNS transaction ID.
 2. Finish the downstream semantics of `STATE` and `REJECT`. The client stores STATE as a boolean only when the endpoint option is enabled; REJECT increments a counter and returns an error before ACK/DATA processing. The effect of peer-state on the enclosing tunnel and the tunnel's reaction to REJECT still need confirmation.
 3. Recover native min/max/default retransmission timeout initialization, any higher-level retry/termination ceiling, and full congestion/window adaptation. A first upload-window pass found 256-reply batches, 256-unit steps, and a 0–1536 clamp; exact feedback thresholds remain open.
-4. Complete resolver-path arbitration. The client uses persistent UDP socket paths under `multiUDPConn`; `WriteTo` dispatches through one-path or fanout helpers, and `writeOne` rotates through paths. Exact per-path health/cooldown conditions and failover rules remain open.
+4. Finish resolver-path fidelity: the 15-second response-age health window, 16-call periodic fanout, rotating active-path start index, and fallback order are now statically recovered and modeled host-side. Remaining: trace path creation/buffer sizing, distinguish per-path RTT from health timestamps, and establish the exact effects of `SC_XQ_MAXOUT` on adaptive upload-window behavior.
 5. Verify the real client write boundaries and Noise NK/IK selection in the Android runtime, then exercise the full DNS carrier → XQ → Noise → smux path against the Engine B server.
 
 The next implementation step should target items 1–2 through focused static disassembly and tests. Do not attach the XQ model to the production executable until those control-plane rules and the DNS-carrier integration have been established.
@@ -198,6 +199,26 @@ A more detailed comparison of the ARM64 `nextWithLimit` and `tailProbe` assembly
 The C sender now exposes separate ordinary retransmission and tail-probe timeout functions, uses the configured ordinary default before RTT is available, and applies the caller's payload-size cap to tail probes. Unit tests exercise the formulas, config clamps/default, and tail-probe size gate.
 
 The module is still host-test-only, not linked into `build/slowdns` or OpenWrt packaging. No live Engine B interoperability has been established.
+
+
+## Phase 11: multi-resolver path selection model
+
+Static disassembly of `multiUDPConn.ReadFrom`, `WriteTo`, `writeAll`, and `writeOne` recovered the client-side path policy:
+
+- Each persistent UDP path stores the monotonic time of its last received datagram.
+- A path is preferred only while a response has been observed within the preceding 15 seconds.
+- If no path is healthy, or on the first and every sixteenth WriteTo call (1, 17, 33, ...), the client fans the packet out to all configured paths.
+- Other calls select one healthy path using a rotating index. The one-path helper tries subsequent healthy paths if a write fails.
+
+The host-only model in `include/xq_paths.h`, `src/xq_paths.c`, and `tests/test_xq_paths.c` captures the eligibility window, fanout cadence, active-path ordering, rotating start, and retry order. It does not create sockets or reproduce the Go resolver implementation. It is not linked into `build/slowdns` or OpenWrt packaging. CI validation is pending.
+
+Native construction also exposes these environment controls:
+- `SC_XQ_SOCKET`: default 8, range 1–16.
+- `SC_XQ_WINDOW`: default 2048, range 16–8192.
+- `SC_XQ_MAXOUT`: default 512, range 1–4096.
+- `SC_XQ_ADDR_NAME_MAX`: A/AAAA default 240, range 64–255; other QTYPEs use 255 in the inspected branch.
+
+The adaptive upload-window helper batches 256 replies and adjusts its internal window in 256-unit steps, clamped to 0–1536. The exact timing predicate and complete relationship between `SC_XQ_MAXOUT` and this adaptive window remain open.
 
 
 ## Phase 10: ACK delivery watermark for loss retransmission
