@@ -293,3 +293,32 @@ A host-only endpoint harness now composes the packet codec, receiver, and sender
 The integration scenario encodes and parses DATA packets, simulates loss of an intermediate sequence, returns a receiver-generated cumulative ACK/SACK packet, schedules the sender's eligible retransmission, fills the receive gap, drains buffered data in stream order, rejects a duplicate, and retires the sender window. A second scenario exercises sequence wrap across 65535 to 0 through the packet/receiver/sender path.
 
 The new binary is part of the complete `make test` suite, including the CI sanitizer pass. This is a deterministic in-memory transport simulation. It does not yet exercise UDP sockets, DNS QNAME/RDATA framing, Noise handshake, smux, Engine B server code, or live interoperability. The new target is host-test-only and is not linked into `build/slowdns` or OpenWrt.
+
+## Engine B XQ runtime integration (first C runtime pass)
+
+The work has moved beyond standalone unit fixtures. The experimental runtime path is now represented by:
+
+- `include/xq_tunnel.h` / `src/xq_tunnel.c`: persistent UDP DNS paths; Engine B's ClientID/seed/SplitMix64/Base32 carrier; the mandatory literal `0` QNAME label; DNS query construction and response decode; XQ packet, sender, receiver, ACK/SACK, DNS RTT, path selection, and upload-window state.
+- `include/engineb_xq_session.h` / `src/engineb_xq_session.c`: completes the Noise NK handshake over the XQ byte stream and passes the encrypted byte stream into smux v2.
+- `include/smux_session.h` / `src/smux_session.c`: smux v2 now accepts generic read/write/shutdown/close transport callbacks. The existing Noise/KCP constructor is retained as an adapter, so legacy entry points continue to use their prior transport.
+- `src/engineb_xq_probe.c`: opens an Engine B profile transport, opens a smux stream, sends an SSH identification string, and waits for the remote SSH identification banner.
+- `make -C Slow-Dns-C engineb-xq-runtime`: builds the diagnostic runtime separately. It is deliberately not part of `all`, `test`, `build/slowdns`, or the OpenWrt package.
+
+The first runtime implementation intentionally uses serialized DNS exchanges and short receive polls so the smux reader does not monopolize the XQ state lock while an application writer is trying to send. This is a bootstrap implementation, not yet a claim that all native concurrency, loss scheduling, retransmission, tail-probe, resolver cooldown, or AUTO-selection behavior has been reproduced. AUTO remains explicitly unsupported in the C runtime until the native probe selection behavior is resolved.
+
+### Live-probe correction
+
+A review of the earlier Python live probes found they encoded Base32 carrier labels directly followed by the zone suffix. The Engine B client instead inserts a literal one-character `0` DNS label between those components. The C query builder had already implemented the label; the earlier Python probes had not. Therefore the prior zero-ACK/empty-payload live reports are not valid evidence that the Engine B server rejected the correct XQ protocol. The shared Python QNAME helper has now been corrected, and the live workflow uses that corrected helper.
+
+### Runtime validation gates
+
+The intended progression is now functional rather than another sequence of small unit suites:
+
+1. Build the isolated C runtime.
+2. Confirm an XQ response with DATA and a valid cumulative ACK.
+3. Complete and authenticate the Noise NK response against the configured server public key.
+4. Establish smux v2 and open a client stream.
+5. Receive the remote `SSH-2.0-` or `SSH-1.99-` identification banner through that stream.
+
+A successful Python probe is useful carrier evidence, but does not substitute for the C runtime result. A successful Noise NK handshake does not by itself prove smux or SSH. The runtime is still experimental and remains outside the production executable and package until the end-to-end gate has passed.
+
