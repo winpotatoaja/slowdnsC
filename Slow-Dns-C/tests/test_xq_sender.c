@@ -287,6 +287,8 @@ static void test_tail_probe_idle_gate_and_latest_slot(void) {
                &tx, 501u, 1250000000u) == 0);
     assert(tx.retransmissions == 1u);
     assert(tx.tail_probe_pending == 1);
+    assert(sd_xq_sender_note_tail_probe_sent(
+               &tx, 501u, 1300000000u) != 0);
     /* A probe is not repeated until an ACKed slot is delivered. */
     assert(sd_xq_sender_tail_probe_candidate(
                &tx, 1450000000u, 1, 64u, &sequence) == 0);
