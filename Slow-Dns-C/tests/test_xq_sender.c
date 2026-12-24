@@ -411,7 +411,7 @@ static void test_retransmission_rto_uses_four_variances_and_config_bounds(void) 
                &tx, 500u, 100u, 200u) != 0);
     /* Default timeout is an independent pre-RTT fallback, not clamped. */
     assert(sd_xq_sender_set_retransmission_rto_bounds(
-               &tx, 100u, 500u, 600u) == 0);
+               &tx, 100000000u, 500000000u, 600000000u) == 0);
     /* Once RTT exists, the default field is no longer consulted. */
     assert(sd_xq_sender_rto_ns(&tx) == 300000000u);
     sd_xq_sender_destroy(&tx);
