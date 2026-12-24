@@ -257,30 +257,6 @@ static int sd_xq_build_packet_wire(const sd_xq_packet *packet,
     return sd_xq_packet_build(packet, wire, capacity, wire_len);
 }
 
-static int sd_xq_build_dns_query(sd_xq_tunnel *t, const sd_xq_packet *xq,
-                                 uint16_t dns_id, uint8_t *query,
-                                 size_t query_capacity, size_t *query_len) {
-    uint8_t packet_wire[SD_XQ_RUNTIME_PACKET_MAX];
-    char carrier[SD_XQ_RUNTIME_CARRIER_MAX];
-    size_t packet_len = 0u;
-    size_t carrier_len = 0u;
-
-    if (sd_xq_build_packet_wire(xq, packet_wire, sizeof(packet_wire),
-                                &packet_len) != 0)
-        return -1;
-    if (sd_xq_carrier_encode(t->client_id, dns_id, packet_wire, packet_len,
-                             carrier, sizeof(carrier), &carrier_len) != 0)
-        return -1;
-    if (sd_xq_dns_query_build(dns_id, t->qtype, carrier, carrier_len,
-                              t->domain_wire, t->domain_wire_len,
-                              query, query_capacity, query_len) != 0)
-        return -1;
-    if (*query_len < 27u ||
-        (*query_len - 27u) > t->max_qname_wire)
-        return -1;
-    return 0;
-}
-
 static size_t sd_xq_measure_max_payload(sd_xq_tunnel *t) {
     uint8_t dummy[1024];
     uint8_t packet_wire[SD_XQ_RUNTIME_PACKET_MAX];
