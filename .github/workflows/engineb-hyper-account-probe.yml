@@ -1,0 +1,96 @@
+name: Engine B new account hyper DNS and Noise probe
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/scripts/engineb_hyper_account_probe.py"
+
+permissions:
+  contents: read
+
+jobs:
+  hyper-account-probe:
+    name: Verify hyper delegated DNS, XQ, Noise NK and SSH port
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install diagnostic dependencies
+        run: python -m pip install --disable-pip-version-check cryptography dnspython
+
+      - name: Compile host-side diagnostic
+        run: |
+          python -m py_compile \
+            .github/scripts/engineb_hyper_account_probe.py \
+            .github/scripts/engineb_live_noise_probe.py \
+            .github/scripts/engineb_live_qtype_probe.py \
+            .github/scripts/engineb_direct_authority_split_noise_probe.py
+
+      - name: Probe new Engine B account endpoint
+        env:
+          SERVER_PUBKEY: e56dd3df74e2e9a681a787f67d2cb062c44dfe96853630a0eba5fd6235c30d65
+        run: |
+          echo "::add-mask::$SERVER_PUBKEY"
+          python3 .github/scripts/engineb_hyper_account_probe.py \
+            --domain "ns-hyper.sunekvpn.cc.cd" \
+            --expected-ns "ns-hyper.sunekvpn.cc.cd" \
+            --ssh-host "hyper.sunekvpn.cc.cd" \
+            --ssh-port 22 \
+            --timeout 3 \
+            --report engineb-hyper-account-report.json \
+            --capture-dir engineb-hyper-account-captures
+
+      - name: Publish diagnostic summary
+        if: always()
+        run: |
+          if [ -f engineb-hyper-account-report.json ]; then
+            python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          r=json.loads(Path("engineb-hyper-account-report.json").read_text())
+          print("## New account endpoint: hyper.sunekvpn.cc.cd")
+          print()
+          print("- Delegation verified: " + str(r.get("delegation",{}).get("verified")))
+          print("- Nameserver: " + str(r.get("delegation",{}).get("expected_ns")))
+          print("- Target IPs: " + ", ".join(r.get("delegation",{}).get("target_ips",[])))
+          print("- XQ control: " + str(r.get("xq_control",{}).get("status")))
+          print("- Noise sequence statuses: " + " → ".join(x.get("status","") for x in r.get("noise_session",{}).get("responses",[])))
+          print("- Final XQ ACK: " + str(r.get("noise_session",{}).get("peer_cumulative_ack")))
+          print("- Noise NK authenticated: " + str(r.get("noise_session",{}).get("noise_nk_authenticated")))
+          print("- SSH TCP status: " + ", ".join(x.get("status","") for x in r.get("ssh_probe",[])))
+          print()
+          print("### DNS direct baseline")
+          print("| Transport | Query | Status | RCODE | AA | RTT ms |")
+          print("|---|---|---|---:|---|---:|")
+          for x in r.get("dns_baseline",[]):
+              d=x.get("dns",{})
+              print("| "+str(x.get("transport",""))+" | "+str(x.get("type",""))+" "+str(x.get("name",""))+" | "+str(x.get("status",""))+" | "+str(d.get("rcode",""))+" | "+str(d.get("aa",""))+" | "+str(x.get("elapsed_ms",""))+" |")
+          print()
+          print("### Interpretation limits")
+          for x in r.get("limitations",[]): print("- "+x)
+          PY
+          else
+            echo "No report produced; inspect probe logs." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload DNS captures and report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: engineb-hyper-account-probe
+          path: |
+            engineb-hyper-account-report.json
+            engineb-hyper-account-captures/
+          if-no-files-found: warn
+          retention-days: 7
