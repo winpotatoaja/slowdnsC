@@ -124,3 +124,20 @@ The sender module now exposes explicit RTT sample update, RTO calculation, and t
 Tests cover initialization, EWMA updates, minimum sample, RTO, tick clamping/default, and arithmetic extremes. These are host tests only.
 
 Still not implemented: per-slot sent-at tracking, retransmission attempt state, exact `nextWithLimit` selection and pacing, tail-probe packet lifecycle, retry limits, and DNS path/resolver scheduling. Do not treat the RTT estimator alone as a complete XQ sender.
+
+
+## Phase 6: timestamped retransmission and tail-probe model
+
+Additional ARM64 inspection of `xq.(*Sender).tailProbe` and `xq.(*Sender).nextWithLimit` shows that eligibility depends on each outstanding slot's send timestamp as well as its SACK/loss flags. Tail-probe eligibility also checks the feature flag, initialized RTT state, remaining outstanding data, sender idle time against the RTO threshold, and the newest slot's SACK/timestamp state.
+
+The host-only C sender now tracks:
+- first and most recent send timestamps and transmission count per slot;
+- timestamped initial send and retransmission recording;
+- per-slot RTO-age selection that excludes SACKed slots;
+- RTT sample eligibility only for one-transmission slots;
+- tail-probe eligibility and emitted-probe recording;
+- a conservative caller/byte-window send cap.
+
+Tests were added for exact RTO boundaries, payload caps, retransmitted-sample suppression, tail-probe idle/new-tail behavior, SACK exclusion, and send-window limits.
+
+The exact native retry ceiling, full retransmission arbitration, and pacing policy are not yet established. The C scheduler is an experimental host-test model only; it is not linked into `build/slowdns` or OpenWrt packaging. No live Engine B interoperability is claimed.
