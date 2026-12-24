@@ -41,7 +41,6 @@ typedef struct sd_xq_sender {
     uint16_t last_tail_probe_sequence;
     int tail_probe_sent;
     uint64_t retransmissions;
-    uint64_t timeout_retransmissions;
 } sd_xq_sender;
 
 /*
