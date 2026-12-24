@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Host-side diagnostic for a newly supplied Engine B DNS/XQ/SSH endpoint."""
+# The tunnel suffix (ns-hyper...) is distinct from its delegated NS host (hyper...).
 from __future__ import annotations
 
 import argparse
