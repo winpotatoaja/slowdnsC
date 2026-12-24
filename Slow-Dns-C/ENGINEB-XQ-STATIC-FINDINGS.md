@@ -23,6 +23,23 @@ Known flags: DATA `0x01`, SACK `0x02`, REJECT `0x04`, STATE `0x08`, COUNTER `0x1
 
 The packet codec committed in this branch matches this layout. Its tests establish encoder/parser consistency, not server interoperability.
 
+## Confirmed inbound DNS response decoding
+
+The client-side `dns.DecodeTunnelResponse` routine parses the complete DNS message and applies the following validations before extracting a payload:
+
+- The DNS flags check is `Flags & 0x820f == 0x8000`: QR must be set, TC must be clear, and the low four RCODE bits must be zero. QDCOUNT must equal one, and the question QTYPE must equal the active tunnel record type.
+- The question name must end with the configured XQ question suffix at a DNS label boundary. The caller handles DNS transaction-ID correlation separately through the pending map. The decoder's question check does not compare QCLASS; accepted answer records must have QCLASS=IN.
+- Answer owner names are compared to the full question name case-insensitively. Non-matching answer records are skipped on the multi-record paths.
+
+Record-specific payload formats recovered from the response decoder:
+
+- TXT (16), NULL (10), CERT (37), SSHFP (44), TLSA (52), and OPENPGPKEY (61) use a single matching answer. TXT concatenates its DNS character strings; the other five types return RDATA directly.
+- NS (2), CNAME (5), MX (15), and SRV (33) carry Base32 payload text in an RDATA domain name ending in the fixed suffix `dnstt.invalid`. MX has a two-byte prefix and SRV has a six-byte prefix before that name. Name decompression must use offsets in the original DNS message; parsing the RDATA copy alone would break compression pointers.
+- SVCB (64) and HTTPS (65) use a service-binding RDATA shape: the target name is the root label, the private SvcParam key is 65280 (`0xff00`), and its two-byte length must equal the trailing payload length. The extracted payload begins after the seven-byte fixed prefix.
+- A (1) and AAAA (28) return multiple indexed RDATA fragments. Each RDATA is four or sixteen bytes respectively: the first byte is the fragment index, the remaining three or fifteen bytes carry the framed stream. The concatenated fragments start with a two-byte big-endian total payload length. Identical duplicate indices are tolerated; conflicting duplicates and missing indices are rejected.
+
+The new C host model reproduces these layouts, including name decompression and indexed fragment assembly. It is an independent implementation model, not yet a proven live server exchange. Its CI validation is pending.
+
 ## Confirmed outbound DNS query envelope
 
 The native newXqTunnel and xqTunnel.sendLocked disassembly establishes the following client-side query structure:
