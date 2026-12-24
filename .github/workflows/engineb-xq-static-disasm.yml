@@ -1,6 +1,12 @@
 name: Engine B XQ native static disassembly
 
 on:
+  push:
+    branches:
+      - feature/slowdns-xq-packet-codec
+    paths:
+      - ".github/scripts/engineb_gosym_map.go"
+      - ".github/workflows/engineb-xq-static-disasm.yml"
   workflow_dispatch:
 
 permissions:
@@ -48,6 +54,14 @@ jobs:
             --binary work/libdnstt-arm64.so \
             --out work/engineb-xq-static
 
+      - name: Recover Go function and source-line map from pclntab
+        run: |
+          go run .github/scripts/engineb_gosym_map.go \
+            --binary work/libdnstt-arm64.so \
+            --out work/engineb-xq-static
+          test -s work/engineb-xq-static/function-map.txt
+          test -s work/engineb-xq-static/source-line-map.tsv
+
       - name: Add analysis summary
         if: always()
         run: |
@@ -62,6 +76,13 @@ jobs:
             echo
             if [ -s work/engineb-xq-static/tool-status.json ]; then
               cat work/engineb-xq-static/tool-status.json
+            fi
+            if [ -s work/engineb-xq-static/function-map.txt ]; then
+              echo
+              echo "Recovered Go function map: present"
+              wc -l work/engineb-xq-static/function-map.txt
+              echo "XQ source-line map: present"
+              wc -l work/engineb-xq-static/source-line-map.tsv
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
