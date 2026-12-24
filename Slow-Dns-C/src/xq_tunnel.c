@@ -464,7 +464,7 @@ static int sd_xq_select_auto_qtype(sd_xq_tunnel *t) {
                     continue;
                 received = recv(t->paths[i].fd, dns_response,
                                 sizeof(dns_response), 0);
-                if (received <= 0)
+                if (received < 0)
                     continue;
 
                 /* Path health tracks datagrams from every persistent path. */
@@ -810,8 +810,8 @@ static int sd_xq_exchange(sd_xq_tunnel *t, const uint8_t *xq_wire,
                 continue;
             received = recv(t->paths[i].fd, dns_response,
                             sizeof(dns_response), 0);
-            if (received <= 0)
-                continue;
+            if (received < 0)
+                    continue;
             (void)sd_xq_path_note_response(&t->paths[i].state,
                                            sd_xq_now_ns());
             if (sent_mask[i] == 0u || received < 12)
