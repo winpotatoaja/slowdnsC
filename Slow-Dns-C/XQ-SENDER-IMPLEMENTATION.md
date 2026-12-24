@@ -1,54 +1,63 @@
-# Engine B XQ sender ACK/SACK state model
+# Engine B XQ sender reliability model
 
-The sender disassembly exposes the following state transitions:
+This document records both recovered ARM64 behavior and the deliberately conservative host-test model. The C model is not asserted to be a bit-for-bit reconstruction of every native scheduling decision.
 
-- Cumulative ACK is checked against the sender's current `base` and `end` with signed 16-bit serial differences. An ACK beyond `end` is counted as out-of-window and ignored; a stale ACK does not advance the base. A forward ACK retires slots from the current base up to (but excluding) the ACK value.
-- SACK reports whose `SackBase` is not strictly greater than the cumulative ACK boundary are skipped.
-- Bitmap traversal is LSB-first. Each bit describes the absolute sequence `SackBase + byteIndex*8 + bitIndex`, limited to slots currently outstanding in the send window.
-- A set bit marks the slot selectively acknowledged. A zero bit marks a gap/loss candidate only if that slot is outstanding and has not already been marked or selectively acknowledged.
-- The native scheduler checks the per-slot SACK/loss flags when selecting data for retransmission. This module does not recreate its timer, retry, congestion, or tail-probe policy.
+## ACK and SACK state
 
-## Experimental C module
+The sender disassembly exposes these transitions:
+
+- Cumulative ACK uses signed 16-bit serial comparisons against the outstanding `[base, end]` sequence span. An ACK beyond `end` is counted as out-of-window; a stale ACK does not move `base`; forward ACK retires slots in `[base, ACK)`.
+- SACK pages whose `SackBase` is not strictly beyond cumulative ACK are skipped.
+- Bitmap order is LSB-first. A set bit marks an outstanding slot selectively acknowledged. A zero bit marks a gap/loss candidate only if the slot is outstanding and not already SACKed or marked.
+- The scheduler considers the per-slot flags and send timestamps; a SACK hole alone does not make the packet immediately eligible for retransmission.
+
+## RTT, RTO, and client tick
+
+The ARM64 ACK and timer paths establish:
+
+- RTT samples are floored to 1 ms.
+- First sample: `SRTT = sample`, `RTTVAR = sample / 2`.
+- Later samples: `RTTVAR = (3*old_RTTVAR + abs(sample-old_SRTT))/4`, then `SRTT = (7*old_SRTT + sample)/8`.
+- Time threshold: `RTO = SRTT + max(SRTT/4, 2*RTTVAR)`.
+- Client tick interval: `clamp(3*SRTT, 500 ms, 3 s)`; before a sample the base SRTT defaults to 1 s, so the interval is 3 s.
+
+RTT sampling is restricted to a single-transmission, non-retransmitted slot. The C helper `sd_xq_sender_rtt_sample_for_ack` enforces the transmission-count gate and computes the sample from the first-send timestamp.
+
+## Timestamped sender model
 
 Files:
 - `include/xq_sender.h`
 - `src/xq_sender.c`
 - `tests/test_xq_sender.c`
 
-The host-only state model provides sequential send-slot registration, cumulative retirement, selective-ACK bookkeeping, loss-candidate lookup, wrap-safe sequence arithmetic, and bounded ring-window validation.
+Each host-test slot tracks first-send time, most recent send time, and transmission count. The model provides:
 
-The implementation intentionally stops before scheduling retransmissions. In particular, it does not claim the native RTO, retry budget, pacing, or multi-path policy has been replicated. It is not linked into `build/slowdns` or the OpenWrt package.
+- timestamped initial send and retransmission recording;
+- an RTO-age scan that skips SACKed slots and returns the earliest outstanding sequence whose most recent send is at least one RTO old, subject to a caller payload cap;
+- RTT sample eligibility tied to a one-transmission slot;
+- a conservative byte limit equal to the minimum of queued bytes, caller cap, and remaining in-flight byte budget.
 
+The age scan and byte limit are isolated helpers to make the state machine testable. The exact native arbitration order, congestion policy, and pacing behavior are not claimed to have been fully recovered.
 
-## CI validation
+## Tail probe model
 
-The module is wired into the host-only `make test` suite and passed GitHub Actions Run #4:
+The native `Sender.tailProbe` path checks that tail probing is enabled, RTT state exists, outstanding data remains, the sender has been idle for at least the RTO threshold, and the newest outstanding slot is not SACKed and is old enough. The C model exposes:
 
-- full C regression suite: success;
-- full AddressSanitizer + UndefinedBehaviorSanitizer suite: success;
-- `Engine B XQ sender ACK/SACK tests: PASS`.
+- `sd_xq_sender_tail_probe_candidate` for eligibility;
+- `sd_xq_sender_note_tail_probe_sent` to record an emitted probe and update the slot timestamp.
 
-This validates the C implementation against its unit tests and sanitizer instrumentation. It does not validate an exchange with the live Engine B server and does not validate retransmission timing.
+The C model conservatively avoids repeating a probe for the same tail sequence until a newer tail sequence is sent. This guard is a testable safety policy, not yet claimed as an exact reproduction of the native retry/probe lifecycle.
 
+## Validation boundary
 
-## RTT estimator recovered from the native sender and client timer
+Host tests cover ACK/SACK state, sequence wrap, RTT EWMA/RTO, timestamp deadlines, SACK exclusion, retransmission counts, RTT gating after retransmission, tail-probe eligibility, and byte-window caps. Full regression and sanitizer workflow is the validation target for these changes.
 
-The ARM64 ACK and client timer paths establish these calculations:
+This module remains host-test-only. It is not linked into `build/slowdns` or OpenWrt packaging, and no live Engine B/server exchange has yet validated interoperability.
 
-- RTT samples are floored to 1 ms.
-- First sample: `SRTT = sample`, `RTTVAR = sample / 2`.
-- Later samples: `RTTVAR = (3*old_RTTVAR + abs(sample-old_SRTT))/4`, then `SRTT = (7*old_SRTT + sample)/8`.
-- Retransmission threshold: `RTO = SRTT + max(SRTT/4, 2*RTTVAR)`.
-- Client tick interval: `clamp(3*SRTT, 500 ms, 3 s)`; before any valid sample the base SRTT defaults to 1 s, yielding the 3 s upper bound.
+## Still unresolved
 
-The ACK assembly only updates RTT on a restricted one-segment, non-retransmitted sample path. The C API therefore exposes `sd_xq_sender_rtt_sample` as an explicit feed operation: its caller remains responsible for applying the native sample-eligibility gate. This avoids accidentally training RTT with retransmitted or ambiguous samples.
-
-The new helpers are:
-
-- `sd_xq_sender_rtt_sample`
-- `sd_xq_sender_rto_ns`
-- `sd_xq_sender_tick_interval_ns`
-
-Arithmetic is saturating to avoid unsigned overflow. Unit tests cover first-sample initialization, alpha/beta updates, 1 ms floor, RTO formula, tick clamps, default interval, and extreme values.
-
-This still does not implement the native per-slot send scheduler, retry counter, retransmission bookkeeping, loss recovery pacing, tail-probe send policy, or resolver-path scheduler. The RTO and tick calculations are now represented, but full retransmission behavior is not yet claimed.
+- Exact maximum retry budget and whether it is per slot, per path, or session-wide.
+- Precise native retransmission-vs-new-data priority and all `nextWithLimit` branches.
+- Full pacing/congestion behavior and interaction with SACK loss flags.
+- DNS resolver/path scheduling, concurrent reply handling, upload-window policy, and failover.
+- Counter replay/wrap rules and STATE/REJECT transitions.
