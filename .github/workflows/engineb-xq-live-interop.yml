@@ -46,22 +46,6 @@ jobs:
           python-version: "3.12"
       - name: Install cryptography
         run: python -m pip install --disable-pip-version-check cryptography
-      - name: Install C runtime dependencies
-        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y build-essential libssl-dev
-      - name: Build C Engine B XQ runtime (isolated target)
-        run: make -C Slow-Dns-C engineb-xq-runtime
-      - name: Run C XQ + Noise NK + smux + SSH banner probe
-        env:
-          SERVER_PUBKEY: ${{ inputs.server_pubkey || '0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12' }}
-          DNS_DOMAIN: ${{ inputs.domain || 'ns-sgt.vipreem.my.id' }}
-          DNS_RESOLVERS: ${{ inputs.resolvers || '1.1.1.1,8.8.8.8' }}
-        run: |
-          echo "::add-mask::$SERVER_PUBKEY"
-          set -o pipefail
-          timeout --signal=TERM --kill-after=10s 240s \
-            Slow-Dns-C/build/engineb-xq-probe \
-            "$DNS_RESOLVERS" "$DNS_DOMAIN" "$SERVER_PUBKEY" "1FT5" 8 3000 \
-            2>&1 | tee engineb-xq-c-runtime.log
       - name: Run live Engine B XQ + Noise NK probe
         env:
           SERVER_PUBKEY: ${{ inputs.server_pubkey || '0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12' }}
@@ -79,6 +63,22 @@ jobs:
             --delay 0.25 \
             --capture-dir engineb-xq-live-captures \
             --report engineb-xq-live-report.json
+      - name: Install C runtime dependencies
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y build-essential libssl-dev
+      - name: Build C Engine B XQ runtime (isolated target)
+        run: make -C Slow-Dns-C engineb-xq-runtime
+      - name: Run C XQ + Noise NK + smux + SSH banner probe
+        env:
+          SERVER_PUBKEY: ${{ inputs.server_pubkey || '0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12' }}
+          DNS_DOMAIN: ${{ inputs.domain || 'ns-sgt.vipreem.my.id' }}
+          DNS_RESOLVERS: ${{ inputs.resolvers || '1.1.1.1,8.8.8.8' }}
+        run: |
+          echo "::add-mask::$SERVER_PUBKEY"
+          set -o pipefail
+          timeout --signal=TERM --kill-after=10s 240s \
+            Slow-Dns-C/build/engineb-xq-probe \
+            "$DNS_RESOLVERS" "$DNS_DOMAIN" "$SERVER_PUBKEY" "1FT5" 8 3000 \
+            2>&1 | tee engineb-xq-c-runtime.log
       - name: Publish live result
         if: always()
         run: |
