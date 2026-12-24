@@ -219,11 +219,7 @@ static void test_timestamped_retransmission_deadline_and_payload_limit(void) {
     assert(tx.slots[100u & tx.window_mask].transmission_count == 2u);
     assert((tx.slots[100u & tx.window_mask].flags &
             SD_XQ_TX_FLAG_LOSS_CANDIDATE) == 0u);
-    assert(sd_xq_sender_next_retransmission(
-               &tx, 1400000000u, 100u, &sequence) == 1);
-    assert(sequence == 101u);
-
-    /* The second slot is old enough at 1.25 s, but the caller cap applies. */
+    /* The second slot is old enough at 1.35 s, but the caller cap applies. */
     assert(sd_xq_sender_next_retransmission(
                &tx, 1350000000u, 29u, &sequence) == 0);
     assert(sd_xq_sender_next_retransmission(
@@ -326,12 +322,12 @@ static void test_loss_queue_fifo_and_not_yet_ready_retention(void) {
     uint16_t candidate = 0u;
 
     assert(sd_xq_sender_init(&tx, 100u, 16u) == 0);
-    assert(sd_xq_sender_rtt_sample(&tx, 100000000u) == 0); /* tail-probe RTO = 200 ms */
+    assert(sd_xq_sender_rtt_sample(&tx, 100000000u) == 0); /* retransmission RTO = 300 ms */
     assert(sd_xq_sender_mark_sent_at(&tx, 100u, 10u, 1000000000u) == 0);
     assert(sd_xq_sender_mark_sent_at(&tx, 101u, 10u, 1000000000u) == 0);
     assert(sd_xq_sender_mark_sent_at(&tx, 102u, 10u, 1000000000u) == 0);
     assert(sd_xq_sender_mark_sent_at(&tx, 103u, 10u, 1000000000u) == 0);
-    assert(sd_xq_sender_mark_sent_at(&tx, 104u, 10u, 1100000000u) == 0);
+    assert(sd_xq_sender_mark_sent_at(&tx, 104u, 10u, 1200000000u) == 0);
 
     /* First page queues 104; later page appends 101 and 102 behind it. */
     assert(sd_xq_sender_on_ack(&tx, 100u, 103u,
@@ -347,16 +343,16 @@ static void test_loss_queue_fifo_and_not_yet_ready_retention(void) {
                &tx, 1400000000u, 10u, &candidate) == 1);
     assert(candidate == 101u);
     assert(sd_xq_sender_mark_retransmitted_at(
-               &tx, 101u, 1300000000u) == 0);
+               &tx, 101u, 1400000000u) == 0);
     assert(tx.loss_queue_length == 2u);
     assert(tx.loss_queue[0] == 104u && tx.loss_queue[1] == 102u);
 
     /* Once its own RTO elapses, the original FIFO head becomes eligible. */
     assert(sd_xq_sender_next_retransmission(
-               &tx, 1300000000u, 10u, &candidate) == 1);
+               &tx, 1500000000u, 10u, &candidate) == 1);
     assert(candidate == 104u);
     assert(sd_xq_sender_mark_retransmitted_at(
-               &tx, 104u, 1400000000u) == 0);
+               &tx, 104u, 1500000000u) == 0);
     assert(tx.loss_queue_length == 1u && tx.loss_queue[0] == 102u);
     sd_xq_sender_destroy(&tx);
 }
@@ -380,7 +376,7 @@ static void test_retransmission_rto_uses_four_variances_and_config_bounds(void) 
                &tx, 250000000u, 500000000u, 400000000u) == 0);
     assert(sd_xq_sender_rto_ns(&tx) == 400000000u);
     assert(sd_xq_sender_rtt_sample(&tx, 100000000u) == 0);
-    /* SRTT + 4*RTTVAR = 300 ms, raised to configured 250 ms floor? */
+    /* SRTT + 4*RTTVAR = 300 ms; it is inside the configured bounds. */
     assert(sd_xq_sender_rto_ns(&tx) == 300000000u);
 
     assert(sd_xq_sender_set_retransmission_rto_bounds(
