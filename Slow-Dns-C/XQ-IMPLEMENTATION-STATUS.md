@@ -17,6 +17,8 @@ Validation:
 - GitHub Actions Run #19: [complete C regression and sanitizer tests](https://github.com/winpotatoaja/superlite_core/actions/runs/51555193488) — PASS.
 - GitHub Actions Run #20: [complete C regression and sanitizer tests, including resolver-path model](https://github.com/winpotatoaja/superlite_core/actions/runs/51559325143) — PASS in normal and ASan/UBSan runs.
 - GitHub Actions Run #21: [complete C regression and sanitizer tests, including adaptive upload-window model](https://github.com/winpotatoaja/superlite_core/actions/runs/51561090079) — PASS in normal and ASan/UBSan runs.
+- GitHub Actions Run #22: [revised adaptive upload-window model](https://github.com/winpotatoaja/superlite_core/actions/runs/51580035203) — PASS in normal and ASan/UBSan runs, including a test proving that reply 256 uses the current RTT target rather than a target captured at batch start.
+- GitHub Actions Run #5: [Engine B XQ native static disassembly](https://github.com/winpotatoaja/superlite_core/actions/runs/51574850262) — PASS; the exact APK hash was verified and the ARM64 disassembly/function-map artifact was uploaded.
 - The test workflow is manual-only; the static-disassembly workflow is also restored to manual-only after its scoped artifact run is triggered.
 
 **Scope boundary:** all XQ C modules remain host-test-only. They are not linked into `build/slowdns`, the OpenWrt package, or production workflows. The legacy DNSTT/KCP path is unchanged. These results do not prove live Engine B server interoperability.
