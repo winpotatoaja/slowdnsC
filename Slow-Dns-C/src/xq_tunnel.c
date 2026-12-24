@@ -704,13 +704,25 @@ static int sd_xq_exchange(sd_xq_tunnel *t, const uint8_t *xq_wire,
         }
     }
 
-    for (i = 0u; i < send_count; ++i) {
-        size_t path_index = send_order[i];
-        ssize_t sent = send(t->paths[path_index].fd, query, query_len, 0);
-        if (sent == (ssize_t)query_len)
-            sent_mask[path_index] = 1u;
-        else if (plan.mode == SD_XQ_PATH_SEND_FANOUT)
-            continue;
+    if (plan.mode == SD_XQ_PATH_SEND_FANOUT) {
+        for (i = 0u; i < send_count; ++i) {
+            size_t path_index = send_order[i];
+            ssize_t sent = send(t->paths[path_index].fd, query, query_len, 0);
+            if (sent == (ssize_t)query_len)
+                sent_mask[path_index] = 1u;
+        }
+        next_send = send_count;
+    } else {
+        /* writeOne tries the active paths in order until one UDP send succeeds. */
+        for (i = 0u; i < send_count; ++i) {
+            size_t path_index = send_order[i];
+            ssize_t sent = send(t->paths[path_index].fd, query, query_len, 0);
+            if (sent == (ssize_t)query_len) {
+                sent_mask[path_index] = 1u;
+                next_send = i + 1u;
+                break;
+            }
+        }
     }
     for (i = 0u; i < t->path_count; ++i) {
         if (sent_mask[i] != 0u)
@@ -725,7 +737,6 @@ static int sd_xq_exchange(sd_xq_tunnel *t, const uint8_t *xq_wire,
     fallback_step_ms = send_count > 1u ? timeout_ms / (unsigned int)send_count : timeout_ms;
     if (fallback_step_ms < 100u)
         fallback_step_ms = 100u;
-    next_send = plan.mode == SD_XQ_PATH_SEND_ONE ? 1u : send_count;
     next_fallback_ns = started_ns + (uint64_t)fallback_step_ms * UINT64_C(1000000);
 
     while (!atomic_load(&t->stopped)) {
