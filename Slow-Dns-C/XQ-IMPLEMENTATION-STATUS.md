@@ -107,3 +107,20 @@ GitHub Actions Run #4 passed:
 Run: https://github.com/winpotatoaja/superlite_core/actions/runs/51539724876
 
 The workflow was restored to `workflow_dispatch` only. All XQ code remains excluded from the production `build/slowdns` target and OpenWrt packaging.
+
+
+## Phase 5: RTT estimator and adaptive timer interval
+
+Further ARM64 disassembly of `Sender.OnAck`, `Sender.nextWithLimit`, `xqTunnel.tick`, and `xqTunnel.timerLoop` established the RTT calculations:
+
+- first RTT sample: `SRTT = sample`, `RTTVAR = sample/2`;
+- sample floor: 1 ms;
+- subsequent sample update: `RTTVAR = (3*RTTVAR + abs(sample-SRTT))/4`, `SRTT = (7*SRTT + sample)/8`;
+- loss/tail-probe time threshold: `SRTT + max(SRTT/4, 2*RTTVAR)`;
+- tick interval: `3*SRTT`, clamped to 500 ms–3 s; before the first sample the base defaults to 1 s.
+
+The sender module now exposes explicit RTT sample update, RTO calculation, and tick interval calculation. The caller must still enforce native sample eligibility (the ACK path filters to a one-segment, non-retransmitted sample). Saturating arithmetic is used for large values.
+
+Tests cover initialization, EWMA updates, minimum sample, RTO, tick clamping/default, and arithmetic extremes. These are host tests only.
+
+Still not implemented: per-slot sent-at tracking, retransmission attempt state, exact `nextWithLimit` selection and pacing, tail-probe packet lifecycle, retry limits, and DNS path/resolver scheduling. Do not treat the RTT estimator alone as a complete XQ sender.
