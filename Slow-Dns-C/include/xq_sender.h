@@ -11,6 +11,9 @@
 typedef struct sd_xq_tx_slot {
     uint16_t sequence;
     size_t payload_length;
+    uint64_t first_sent_at_ns;
+    uint64_t last_sent_at_ns;
+    uint32_t transmission_count;
     uint8_t flags;
     int occupied;
 } sd_xq_tx_slot;
@@ -33,6 +36,12 @@ typedef struct sd_xq_sender {
     uint64_t srtt_ns;
     uint64_t rttvar_ns;
     int rtt_initialized;
+    uint64_t last_send_at_ns;
+    uint64_t last_tail_probe_sent_at_ns;
+    uint16_t last_tail_probe_sequence;
+    int tail_probe_sent;
+    uint64_t retransmissions;
+    uint64_t timeout_retransmissions;
 } sd_xq_sender;
 
 /*
@@ -48,9 +57,46 @@ int sd_xq_sender_init(sd_xq_sender *sender, uint16_t initial_sequence,
                       size_t window_size);
 void sd_xq_sender_destroy(sd_xq_sender *sender);
 
-/* Register the next sequential DATA segment as sent. Returns 0 or -1. */
+/* Register the next sequential DATA segment as sent. Legacy untimed wrapper. */
 int sd_xq_sender_mark_sent(sd_xq_sender *sender, uint16_t sequence,
                            size_t payload_length);
+
+/* Timestamped initial send; time values are monotonic nanoseconds. */
+int sd_xq_sender_mark_sent_at(sd_xq_sender *sender, uint16_t sequence,
+                              size_t payload_length, uint64_t now_ns);
+
+/* Record a retransmission of an outstanding, not-SACKed segment. */
+int sd_xq_sender_mark_retransmitted_at(sd_xq_sender *sender,
+                                       uint16_t sequence, uint64_t now_ns);
+
+/*
+ * Select the oldest outstanding segment whose last-send time is at least
+ * one RTO old. SACKed slots are skipped. max_payload_bytes is a caller cap.
+ * Returns 1 with a sequence, 0 when none is eligible, or -1 on bad state.
+ */
+int sd_xq_sender_next_retransmission(const sd_xq_sender *sender,
+                                     uint64_t now_ns,
+                                     size_t max_payload_bytes,
+                                     uint16_t *sequence);
+
+/* Apply a per-slot ACK RTT sample only to a single-transmission slot. */
+int sd_xq_sender_rtt_sample_for_ack(sd_xq_sender *sender,
+                                    uint16_t sequence, uint64_t now_ns);
+
+/* Conservative byte-window cap: min(queue, caller cap, remaining byte window). */
+size_t sd_xq_sender_send_limit(const sd_xq_sender *sender,
+                               size_t queued_bytes,
+                               size_t caller_limit_bytes,
+                               size_t window_limit_bytes);
+
+/* Check whether the native-style idle-tail probe condition is met. */
+int sd_xq_sender_tail_probe_candidate(const sd_xq_sender *sender,
+                                      uint64_t now_ns, int enabled,
+                                      uint16_t *sequence);
+
+/* Call only after a tail-probe retransmission was actually emitted. */
+int sd_xq_sender_note_tail_probe_sent(sd_xq_sender *sender,
+                                      uint16_t sequence, uint64_t now_ns);
 
 /*
  * Apply cumulative ACK and SACK report.
