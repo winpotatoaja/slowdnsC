@@ -85,7 +85,7 @@ static void test_reject_invalid_inputs_and_capacity(void) {
                                  packet, sizeof(packet), &packet_len) != 0);
     assert(sd_xq_dns_query_build(1u, 16u, "ABCD", 4u,
                                  valid_suffix, sizeof(valid_suffix),
-                                 packet, 50u, &packet_len) != 0);
+                                 packet, 37u, &packet_len) != 0);
     assert(sd_xq_dns_query_build(1u, 16u, "ABCD", 4u,
                                  valid_suffix, sizeof(valid_suffix),
                                  packet, sizeof(packet), NULL) != 0);
