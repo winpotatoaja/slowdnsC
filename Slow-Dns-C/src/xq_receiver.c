@@ -306,7 +306,7 @@ int sd_xq_receiver_append_sack(sd_xq_receiver *receiver,
             serial_diff(receiver->sack_cursor, receiver->next_expected) - 1;
         cursor_after_highest =
             serial_diff(receiver->sack_cursor, receiver->highest_seen) - 1;
-        if (cursor_after_expected > 0 && cursor_after_highest <= 0)
+        if (cursor_after_expected > 0 && cursor_after_highest < 0)
             start = receiver->sack_cursor;
     }
 
