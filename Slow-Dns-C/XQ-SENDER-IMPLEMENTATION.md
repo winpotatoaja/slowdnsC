@@ -30,14 +30,15 @@ Files:
 - `src/xq_sender.c`
 - `tests/test_xq_sender.c`
 
-Each host-test slot tracks first-send time, most recent send time, and transmission count. The model provides:
+Each host-test slot tracks first-send time, most recent send time, and a 16-bit transmission count. The sender also keeps a FIFO queue of sequence numbers marked missing by SACK. The model provides:
 
 - timestamped initial send and retransmission recording, with retransmission candidates rearmed by SACK rather than timeouts alone;
+- FIFO loss-queue behavior: append on first SACK hole, retain not-yet-eligible entries in order, drop stale/SACKed entries, and remove a candidate when its retransmission is recorded;
 - an RTO-age scan that requires the native SACK loss-candidate flag, skips SACKed slots, and returns the earliest outstanding sequence whose most recent send is at least one RTO old, subject to a caller payload cap; retransmitting the slot clears its loss-candidate flag;
 - RTT sample eligibility tied to a one-transmission slot;
 - a conservative byte limit equal to the minimum of queued bytes, caller cap, and remaining in-flight byte budget.
 
-The age scan and byte limit are isolated helpers to make the state machine testable. The exact native arbitration order, congestion policy, and pacing behavior are not claimed to have been fully recovered.
+The age scan and byte limit are isolated helpers to make the state machine testable. The observed `nextWithLimit` path contains no fixed retry-count comparison before selecting a queued loss slot; it increments a 16-bit per-slot transmission counter. The counter wraps at 16 bits in the C model. This does not prove that no higher layer or session timeout can terminate retries. The exact native arbitration order beyond this path, congestion policy, and resolver pacing are not claimed to have been fully recovered.
 
 ## Tail probe model
 
@@ -50,7 +51,7 @@ The recovered sender path sets a sender-level pending flag when `nextWithLimit` 
 
 ## Validation boundary
 
-Host tests cover ACK/SACK state, sequence wrap, RTT EWMA/RTO, timestamp deadlines, SACK loss-candidate gating, candidate clearing after retransmission, retransmission counts, RTT gating after retransmission, one-pending-tail-probe behavior, tail-probe clearing on cumulative/SACK delivery, and byte-window caps. Full regression and sanitizer workflow is the validation target for these changes.
+Host tests cover ACK/SACK state, sequence wrap, RTT EWMA/RTO, timestamp deadlines, SACK loss-candidate gating, FIFO queue ordering and retention, candidate clearing after retransmission, 16-bit counter wrap, RTT gating after retransmission, one-pending-tail-probe behavior, tail-probe clearing on cumulative/SACK delivery, and byte-window caps. Full regression and sanitizer workflow is the validation target for these changes.
 
 This module remains host-test-only. It is not linked into `build/slowdns` or OpenWrt packaging, and no live Engine B/server exchange has yet validated interoperability.
 
