@@ -278,6 +278,7 @@ static void test_rejects_question_rr_and_capacity_errors(void) {
                                      10u, output, sizeof(output), NULL) != 0);
 }
 
+/* Complete DNS response fixture suite for the native Engine B record layouts. */
 int main(void) {
     test_txt_and_raw_record_types();
     test_null_txt_malformed_and_flags();
