@@ -132,8 +132,7 @@ int sd_xq_sender_next_retransmission(const sd_xq_sender *sender,
         if (!slot->occupied || slot->sequence != candidate ||
             (slot->flags & SD_XQ_TX_FLAG_SACKED) != 0u)
             continue;
-        if (slot->last_sent_at_ns == 0u ||
-            now_ns < slot->last_sent_at_ns ||
+        if (now_ns < slot->last_sent_at_ns ||
             now_ns - slot->last_sent_at_ns < rto ||
             slot->payload_length > max_payload_bytes)
             continue;
@@ -159,7 +158,6 @@ int sd_xq_sender_rtt_sample_for_ack(sd_xq_sender *sender,
     /* Karn-style gate recovered from the ACK path: do not sample a
        segment that has already been retransmitted. */
     if (slot->transmission_count != 1u ||
-        slot->first_sent_at_ns == 0u ||
         now_ns < slot->first_sent_at_ns)
         return 0;
 
@@ -198,7 +196,7 @@ int sd_xq_sender_tail_probe_candidate(const sd_xq_sender *sender,
     if (sender == NULL || sequence == NULL || sender->slots == NULL)
         return -1;
     if (!enabled || !sender->rtt_initialized ||
-        sender->outstanding_count == 0u || sender->last_send_at_ns == 0u)
+        sender->outstanding_count == 0u)
         return 0;
 
     rto = sd_xq_sender_rto_ns(sender);
@@ -216,7 +214,6 @@ int sd_xq_sender_tail_probe_candidate(const sd_xq_sender *sender,
 
     if (!slot->occupied || slot->sequence != candidate ||
         (slot->flags & SD_XQ_TX_FLAG_SACKED) != 0u ||
-        slot->last_sent_at_ns == 0u ||
         now_ns < slot->last_sent_at_ns ||
         now_ns - slot->last_sent_at_ns < rto)
         return 0;
