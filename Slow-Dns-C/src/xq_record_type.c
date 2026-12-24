@@ -11,6 +11,7 @@ typedef struct sd_xq_record_type_entry {
 /*
  * Exact string-to-QTYPE map recovered from Engine B's chooseRecordType.
  * Keep these labels case-sensitive and distinct from canonical RR names.
+ * This host-only table does not alter the production slowdns executable.
  */
 static const sd_xq_record_type_entry sd_xq_record_types[] = {
     {"1FT5",  4u, 16u},
