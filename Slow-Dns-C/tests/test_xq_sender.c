@@ -200,13 +200,23 @@ static void test_timestamped_retransmission_deadline_and_payload_limit(void) {
     assert(sd_xq_sender_rtt_sample(&tx, 100000000u) == 0); /* retransmit RTO = 300 ms */
     assert(sd_xq_sender_mark_sent_at(&tx, 100u, 20u, 1000000000u) == 0);
     assert(sd_xq_sender_mark_sent_at(&tx, 101u, 30u, 1050000000u) == 0);
+    assert(sd_xq_sender_mark_sent_at(&tx, 102u, 40u, 1200000000u) == 0);
 
-    /* A timed-out slot is not retransmitted until SACK marks a hole. */
-    assert(sd_xq_sender_next_retransmission(
-               &tx, 1200000000u, 100u, &sequence) == 0);
+    /* Losses queue, but cannot retransmit until an acknowledged slot seeds
+       the native (lastSentAt, sequence) delivery watermark. */
     assert(sd_xq_sender_on_ack(&tx, 99u, 100u,
                                (const uint8_t[]){0x00}, 1u) == 0);
-    assert(tx.loss_candidates == 2u);
+    assert(tx.loss_candidates == 3u);
+    assert(tx.delivery_anchor_initialized == 0);
+    assert(sd_xq_sender_next_retransmission(
+               &tx, 1400000000u, 100u, &sequence) == 0);
+
+    /* ACK only seq102. It establishes an anchor newer than the two losses. */
+    assert(sd_xq_sender_on_ack(&tx, 99u, 100u,
+                               (const uint8_t[]){0x04}, 1u) == 0);
+    assert(tx.delivery_anchor_initialized == 1);
+    assert(tx.delivery_anchor_at_ns == 1200000000u);
+    assert(tx.delivery_anchor_sequence == 102u);
 
     assert(sd_xq_sender_next_retransmission(
                &tx, 1299999999u, 100u, &sequence) == 0);
@@ -219,16 +229,19 @@ static void test_timestamped_retransmission_deadline_and_payload_limit(void) {
     assert(tx.slots[100u & tx.window_mask].transmission_count == 2u);
     assert((tx.slots[100u & tx.window_mask].flags &
             SD_XQ_TX_FLAG_LOSS_CANDIDATE) == 0u);
-    /* The second slot is old enough at 1.35 s, but the caller cap applies. */
+
+    /* Seq101 is next in FIFO and now old enough; caller payload cap applies. */
     assert(sd_xq_sender_next_retransmission(
                &tx, 1350000000u, 29u, &sequence) == 0);
     assert(sd_xq_sender_next_retransmission(
                &tx, 1350000000u, 30u, &sequence) == 1);
     assert(sequence == 101u);
 
-    /* Retransmitting an already SACKed slot is invalid. */
+    /* ACK seq101; it must not move the watermark backward from seq102. */
     assert(sd_xq_sender_on_ack(&tx, 99u, 100u,
-                               (const uint8_t[]){0x02}, 1u) == 0);
+                               (const uint8_t[]){0x06}, 1u) == 0);
+    assert(tx.delivery_anchor_at_ns == 1200000000u);
+    assert(tx.delivery_anchor_sequence == 102u);
     assert(sd_xq_sender_mark_retransmitted_at(&tx, 101u, 1400000000u) != 0);
     sd_xq_sender_destroy(&tx);
 }
@@ -330,17 +343,21 @@ static void test_loss_queue_fifo_and_not_yet_ready_retention(void) {
     assert(sd_xq_sender_mark_sent_at(&tx, 102u, 10u, 1000000000u) == 0);
     assert(sd_xq_sender_mark_sent_at(&tx, 103u, 10u, 1000000000u) == 0);
     assert(sd_xq_sender_mark_sent_at(&tx, 104u, 10u, 1200000000u) == 0);
+    assert(sd_xq_sender_mark_sent_at(&tx, 105u, 10u, 1300000000u) == 0);
 
-    /* First page queues 104; later page appends 101 and 102 behind it. */
+    /* First page queues 104 and delivers 103. Second page appends 101/102
+       and delivers 105, advancing the delivery watermark to 1.3 s / seq105. */
     assert(sd_xq_sender_on_ack(&tx, 100u, 103u,
                                (const uint8_t[]){0x01}, 1u) == 0);
     assert(sd_xq_sender_on_ack(&tx, 100u, 101u,
-                               (const uint8_t[]){0x00}, 1u) == 0);
+                               (const uint8_t[]){0x10}, 1u) == 0);
     assert(tx.loss_queue_length == 3u);
+    assert(tx.delivery_anchor_at_ns == 1300000000u);
+    assert(tx.delivery_anchor_sequence == 105u);
     assert(sd_xq_sender_first_loss_candidate(&tx, &candidate) == 1);
     assert(candidate == 104u);
 
-    /* Head 104 is too young, so the scheduler selects the next eligible item. */
+    /* Head 104 is too young and newer than the watermark; seq101 is eligible. */
     assert(sd_xq_sender_next_retransmission(
                &tx, 1400000000u, 10u, &candidate) == 1);
     assert(candidate == 101u);
@@ -349,7 +366,7 @@ static void test_loss_queue_fifo_and_not_yet_ready_retention(void) {
     assert(tx.loss_queue_length == 2u);
     assert(tx.loss_queue[0] == 104u && tx.loss_queue[1] == 102u);
 
-    /* Once its own RTO elapses, the original FIFO head becomes eligible. */
+    /* At 1.5 s, seq104 has aged 300 ms and is now older than the watermark. */
     assert(sd_xq_sender_next_retransmission(
                &tx, 1500000000u, 10u, &candidate) == 1);
     assert(candidate == 104u);
@@ -407,8 +424,9 @@ static void test_retransmission_without_rtt_uses_default_timeout(void) {
     assert(sd_xq_sender_set_retransmission_rto_bounds(
                &tx, 100000000u, 2000000000u, 500000000u) == 0);
     assert(sd_xq_sender_mark_sent_at(&tx, 50u, 10u, 1000000000u) == 0);
+    assert(sd_xq_sender_mark_sent_at(&tx, 51u, 10u, 1100000000u) == 0);
     assert(sd_xq_sender_on_ack(&tx, 49u, 50u,
-                               (const uint8_t[]){0x00}, 1u) == 0);
+                               (const uint8_t[]){0x02}, 1u) == 0);
     assert(sd_xq_sender_next_retransmission(
                &tx, 1499999999u, 10u, &sequence) == 0);
     assert(sd_xq_sender_next_retransmission(
