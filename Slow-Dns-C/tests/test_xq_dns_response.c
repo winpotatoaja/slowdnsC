@@ -1,0 +1,277 @@
+#include "xq_dns_response.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#define DNS_MAX 4096u
+
+static void put_u16(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)(v >> 8);
+    p[1] = (uint8_t)v;
+}
+
+static size_t add_question(uint8_t *p, size_t off,
+                           const uint8_t *name, size_t name_len,
+                           uint16_t qtype) {
+    memcpy(p + off, name, name_len);
+    off += name_len;
+    put_u16(p + off, qtype);
+    put_u16(p + off + 2u, 1u);
+    return off + 4u;
+}
+
+static size_t add_answer(uint8_t *p, size_t off, const uint8_t *owner,
+                         size_t owner_len, uint16_t type, uint16_t class_code,
+                         const uint8_t *rdata, size_t rdata_len) {
+    memcpy(p + off, owner, owner_len);
+    off += owner_len;
+    put_u16(p + off, type);
+    put_u16(p + off + 2u, class_code);
+    memset(p + off + 4u, 0, 4u);
+    put_u16(p + off + 8u, (uint16_t)rdata_len);
+    off += 10u;
+    memcpy(p + off, rdata, rdata_len);
+    return off + rdata_len;
+}
+
+static size_t start_message(uint8_t *p, const uint8_t *qname,
+                            size_t qname_len, uint16_t qtype,
+                            uint16_t ancount) {
+    memset(p, 0, 12u);
+    put_u16(p, 0x1234u);
+    put_u16(p + 2u, 0x8000u);
+    put_u16(p + 4u, 1u);
+    put_u16(p + 6u, ancount);
+    return add_question(p, 12u, qname, qname_len, qtype);
+}
+
+static void test_txt_and_raw_record_types(void) {
+    static const uint8_t qname[] = {
+        1u, 'q', 1u, '0', 7u, 'e','x','a','m','p','l','e', 3u, 'c','o','m', 0u
+    };
+    static const uint8_t suffix[] = {
+        1u, '0', 7u, 'e','x','a','m','p','l','e', 3u, 'c','o','m', 0u
+    };
+    static const uint8_t owner[] = {0xc0u, 0x0cu};
+    static const uint8_t txt[] = {2u, 'h','i', 3u, 'x','y','z'};
+    static const uint8_t raw[] = {0u, 1u, 2u, 0xffu};
+    const uint16_t types[] = {16u, 10u, 37u, 44u, 52u, 61u};
+    uint8_t packet[DNS_MAX], output[64];
+    size_t len, out_len = 0u, i;
+
+    len = start_message(packet, qname, sizeof(qname), 16u, 1u);
+    len = add_answer(packet, len, owner, sizeof(owner), 16u, 1u,
+                     txt, sizeof(txt));
+    assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                     16u, output, sizeof(output), &out_len) == 0);
+    assert(out_len == 5u && memcmp(output, "hixyz", 5u) == 0);
+
+    for (i = 0u; i < sizeof(types) / sizeof(types[0]); ++i) {
+        uint16_t type = types[i];
+        const uint8_t *data = type == 16u ? txt : raw;
+        size_t data_len = type == 16u ? sizeof(txt) : sizeof(raw);
+
+        len = start_message(packet, qname, sizeof(qname), type, 1u);
+        len = add_answer(packet, len, owner, sizeof(owner), type, 1u,
+                         data, data_len);
+        assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                         type, output, sizeof(output), &out_len) == 0);
+        if (type == 16u) {
+            assert(out_len == 5u);
+        } else {
+            assert(out_len == sizeof(raw) &&
+                   memcmp(output, raw, sizeof(raw)) == 0);
+        }
+    }
+}
+
+static void test_null_txt_malformed_and_flags(void) {
+    static const uint8_t qname[] = {1u, 'q', 1u, '0', 3u, 'c','o','m', 0u};
+    static const uint8_t suffix[] = {1u, '0', 3u, 'c','o','m', 0u};
+    static const uint8_t owner[] = {0xc0u, 0x0cu};
+    static const uint8_t malformed_txt[] = {4u, 'a'};
+    static const uint8_t raw[] = {1u, 2u};
+    uint8_t packet[DNS_MAX], output[64];
+    size_t len, out_len = 0u;
+
+    len = start_message(packet, qname, sizeof(qname), 16u, 1u);
+    len = add_answer(packet, len, owner, sizeof(owner), 16u, 1u,
+                     malformed_txt, sizeof(malformed_txt));
+    assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                     16u, output, sizeof(output), &out_len) != 0);
+
+    len = start_message(packet, qname, sizeof(qname), 10u, 1u);
+    len = add_answer(packet, len, owner, sizeof(owner), 10u, 1u,
+                     raw, sizeof(raw));
+    packet[2] |= 0x02u; /* TC=1 is rejected by native mask 0x820f. */
+    assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                     10u, output, sizeof(output), &out_len) != 0);
+
+    packet[2] = 0x80u;
+    packet[3] = 0x03u; /* NXDOMAIN. */
+    assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                     10u, output, sizeof(output), &out_len) != 0);
+}
+
+static void test_base32_name_carriers_and_compression(void) {
+    static const uint8_t qname[] = {
+        1u, 'q', 1u, '0', 5u, 'd','n','s','t','t',
+        7u, 'i','n','v','a','l','i','d', 0u
+    };
+    static const uint8_t suffix[] = {
+        1u, '0', 5u, 'd','n','s','t','t',
+        7u, 'i','n','v','a','l','i','d', 0u
+    };
+    static const uint8_t owner[] = {0xc0u, 0x0cu};
+    static const uint8_t cname_uncompressed[] = {
+        5u, 'A','E','B','A','G',
+        5u, 'd','n','s','t','t',
+        7u, 'i','n','v','a','l','i','d',
+        0u
+    };
+    static const uint8_t cname_compressed[] = {
+        5u, 'A','E','B','A','G', 0xc0u, 0x10u
+    };
+    uint8_t packet[DNS_MAX], output[64];
+    size_t len, out_len = 0u;
+
+    len = start_message(packet, qname, sizeof(qname), 5u, 1u);
+    len = add_answer(packet, len, owner, sizeof(owner), 5u, 1u,
+                     cname_uncompressed, sizeof(cname_uncompressed));
+    assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                     5u, output, sizeof(output), &out_len) == 0);
+    assert(out_len == 3u && output[0] == 1u && output[1] == 2u && output[2] == 3u);
+
+    /* In qname, the suffix "dnstt.invalid" begins at offset 16 (0x10). */
+    len = start_message(packet, qname, sizeof(qname), 5u, 1u);
+    len = add_answer(packet, len, owner, sizeof(owner), 5u, 1u,
+                     cname_compressed, sizeof(cname_compressed));
+    assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                     5u, output, sizeof(output), &out_len) == 0);
+    assert(out_len == 3u && output[0] == 1u && output[1] == 2u && output[2] == 3u);
+}
+
+static void test_mx_srv_prefix_and_svcb_https(void) {
+    static const uint8_t qname[] = {1u, 'q', 1u, '0', 3u, 'c','o','m', 0u};
+    static const uint8_t suffix[] = {1u, '0', 3u, 'c','o','m', 0u};
+    static const uint8_t owner[] = {0xc0u, 0x0cu};
+    static const uint8_t mx[] = {
+        0u, 10u, 3u, 'A','E','B', 5u, 'd','n','s','t','t',
+        7u, 'i','n','v','a','l','i','d', 0u
+    };
+    static const uint8_t srv[] = {
+        0u, 0u, 0u, 0u, 0u, 7u, 3u, 'A','E','B',
+        5u, 'd','n','s','t','t', 7u, 'i','n','v','a','l','i','d', 0u
+    };
+    static const uint8_t svcb[] = {
+        0u, 1u, 0u, 0xffu, 0u, 0u, 3u, 'x','y','z'
+    };
+    uint8_t packet[DNS_MAX], output[64];
+    size_t len, out_len = 0u;
+
+    len = start_message(packet, qname, sizeof(qname), 15u, 1u);
+    len = add_answer(packet, len, owner, sizeof(owner), 15u, 1u, mx, sizeof(mx));
+    assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                     15u, output, sizeof(output), &out_len) == 0);
+    assert(out_len == 2u && output[0] == 1u && output[1] == 2u);
+
+    len = start_message(packet, qname, sizeof(qname), 33u, 1u);
+    len = add_answer(packet, len, owner, sizeof(owner), 33u, 1u, srv, sizeof(srv));
+    assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                     33u, output, sizeof(output), &out_len) == 0);
+    assert(out_len == 2u && output[0] == 1u && output[1] == 2u);
+
+    for (uint16_t type = 64u; type <= 65u; ++type) {
+        len = start_message(packet, qname, sizeof(qname), type, 1u);
+        len = add_answer(packet, len, owner, sizeof(owner), type, 1u, svcb, sizeof(svcb));
+        assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                         type, output, sizeof(output), &out_len) == 0);
+        assert(out_len == 3u && memcmp(output, "xyz", 3u) == 0);
+    }
+}
+
+static void test_a_aaaa_indexed_fragment_assembly(void) {
+    static const uint8_t qname[] = {1u, 'q', 1u, '0', 3u, 'c','o','m', 0u};
+    static const uint8_t suffix[] = {1u, '0', 3u, 'c','o','m', 0u};
+    static const uint8_t owner[] = {0xc0u, 0x0cu};
+    uint8_t packet[DNS_MAX], output[64];
+    uint8_t a0[] = {0u, 0u, 5u, 1u};
+    uint8_t a1[] = {1u, 2u, 3u, 4u};
+    uint8_t a_conflict[] = {1u, 2u, 3u, 9u};
+    uint8_t aaaa0[16] = {0u};
+    uint8_t aaaa1[16] = {1u};
+    size_t len, out_len = 0u;
+    size_t i;
+
+    len = start_message(packet, qname, sizeof(qname), 1u, 2u);
+    len = add_answer(packet, len, owner, sizeof(owner), 1u, 1u, a1, sizeof(a1));
+    len = add_answer(packet, len, owner, sizeof(owner), 1u, 1u, a0, sizeof(a0));
+    assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                     1u, output, sizeof(output), &out_len) == 0);
+    assert(out_len == 5u && output[0] == 1u && output[1] == 2u &&
+           output[2] == 3u && output[3] == 4u && output[4] == 0u);
+
+    len = start_message(packet, qname, sizeof(qname), 1u, 2u);
+    len = add_answer(packet, len, owner, sizeof(owner), 1u, 1u, a0, sizeof(a0));
+    len = add_answer(packet, len, owner, sizeof(owner), 1u, 1u,
+                     a_conflict, sizeof(a_conflict));
+    assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                     1u, output, sizeof(output), &out_len) != 0);
+
+    aaaa0[1] = 0u; aaaa0[2] = 3u; aaaa0[3] = 1u;
+    aaaa1[1] = 2u; aaaa1[2] = 3u; aaaa1[3] = 4u;
+    for (i = 4u; i < 16u; ++i) {
+        aaaa0[i] = (uint8_t)i;
+        aaaa1[i] = (uint8_t)(i + 16u);
+    }
+    /* A 16-byte payload needs two 15-byte fragments with a 2-byte length. */
+    len = start_message(packet, qname, sizeof(qname), 28u, 2u);
+    len = add_answer(packet, len, owner, sizeof(owner), 28u, 1u,
+                     aaaa1, sizeof(aaaa1));
+    len = add_answer(packet, len, owner, sizeof(owner), 28u, 1u,
+                     aaaa0, sizeof(aaaa0));
+    assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                     28u, output, sizeof(output), &out_len) == 0);
+    assert(out_len == 16u);
+}
+
+static void test_rejects_question_rr_and_capacity_errors(void) {
+    static const uint8_t qname[] = {1u, 'q', 1u, '0', 3u, 'c','o','m', 0u};
+    static const uint8_t suffix[] = {1u, '0', 3u, 'c','o','m', 0u};
+    static const uint8_t wrong_suffix[] = {1u, '0', 3u, 'n','e','t', 0u};
+    static const uint8_t owner[] = {0xc0u, 0x0cu};
+    static const uint8_t raw[] = {1u, 2u};
+    uint8_t packet[DNS_MAX], output[64];
+    size_t len, out_len = 77u;
+
+    len = start_message(packet, qname, sizeof(qname), 10u, 1u);
+    len = add_answer(packet, len, owner, sizeof(owner), 10u, 1u, raw, sizeof(raw));
+    assert(sd_xq_dns_response_decode(packet, len, wrong_suffix, sizeof(wrong_suffix),
+                                     10u, output, sizeof(output), &out_len) != 0);
+    assert(out_len == 77u);
+
+    len = start_message(packet, qname, sizeof(qname), 10u, 1u);
+    len = add_answer(packet, len, owner, sizeof(owner), 10u, 3u, raw, sizeof(raw));
+    assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                     10u, output, sizeof(output), &out_len) != 0);
+
+    len = start_message(packet, qname, sizeof(qname), 10u, 1u);
+    len = add_answer(packet, len, owner, sizeof(owner), 10u, 1u, raw, sizeof(raw));
+    assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                     10u, output, 1u, &out_len) != 0);
+
+    assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                     10u, output, sizeof(output), NULL) != 0);
+}
+
+int main(void) {
+    test_txt_and_raw_record_types();
+    test_null_txt_malformed_and_flags();
+    test_base32_name_carriers_and_compression();
+    test_mx_srv_prefix_and_svcb_https();
+    test_a_aaaa_indexed_fragment_assembly();
+    test_rejects_question_rr_and_capacity_errors();
+    puts("Engine B XQ DNS response decoder tests: PASS");
+    return 0;
+}
