@@ -58,7 +58,7 @@ static void test_sack_marks_received_and_missing_slots(void) {
     assert(tx.in_flight_count == 3u);
     assert(tx.in_flight_bytes == 10u + 30u + 50u);
     assert(tx.selectively_acked == 2u);
-    /* Native OnAck queues the cumulative-ACK edge (200), then bitmap holes. */
+    /* Native OnAck queues the ACK-edge gap (200) before the bitmap holes. */
     assert(tx.loss_candidates == 3u);
 
     assert(sd_xq_sender_first_loss_candidate(&tx, &candidate) == 1);
