@@ -1,5 +1,35 @@
 # Engine B XQ implementation status
 
+## Current snapshot (2026-12-24)
+
+The following experimental host-side pieces are implemented and covered by the complete C regression suite:
+
+- Packet envelope codec: `include/xq_packet.h` / `src/xq_packet.c`.
+- Receive reordering, contiguous delivery, and SACK page generation: `include/xq_receiver.h` / `src/xq_receiver.c`.
+- Sender cumulative ACK, ACK-edge loss handling, SACK bitmap processing, FIFO loss queue, RTT estimator, delivery watermark, retransmission eligibility, and tail-probe state: `include/xq_sender.h` / `src/xq_sender.c`.
+- Deterministic packet/receiver/sender integration harness: `tests/test_xq_endpoint.c`.
+
+Native findings now cover the SACK bitmap and cursor, signed 16-bit sequence arithmetic, the single implicit loss candidate at the cumulative-ACK edge for a non-empty SACK-bearing ACK, FIFO loss scheduling, RTT/RTO formulas, the delivery watermark, and tail-probe pending lifecycle. The implicit ACK-edge rule is deliberately narrower than marking the entire interval up to `SackBase`.
+
+Validation:
+- GitHub Actions Run #19: [complete C regression and sanitizer tests](https://github.com/winpotatoaja/superlite_core/actions/runs/51555193488) — PASS.
+- Packet codec, receiver, sender, and endpoint integration binaries passed in both the normal and ASan/UBSan runs.
+- The workflow is manual-only.
+
+**Scope boundary:** all XQ C modules remain host-test-only. They are not linked into `build/slowdns`, the OpenWrt package, or production workflows. The legacy DNSTT/KCP path is unchanged. These results do not prove live Engine B server interoperability.
+
+### Remaining reverse-engineering work
+
+1. Determine whether the packet `counter` is only an RTT correlation value or has acceptance, duplicate/replay, and wrap semantics elsewhere in the client path.
+2. Recover the complete `STATE` and `REJECT` transitions and how peer-state changes affect send/receive scheduling.
+3. Recover native min/max/default retransmission timeout initialization, any higher-level retry/termination ceiling, and full congestion/window adaptation.
+4. Recover resolver-path arbitration, per-path RTT/failure state, persistent socket reuse, and failover behavior.
+5. Verify the real client write boundaries and Noise NK/IK selection in the Android runtime, then exercise the full DNS carrier → XQ → Noise → smux path against the Engine B server.
+
+The next implementation step should target items 1–2 through focused static disassembly and tests. Do not attach the XQ model to the production executable until those control-plane rules and the DNS-carrier integration have been established.
+
+---
+
 ## Phase 1: packet framing codec
 
 The experimental C module is kept separate from the existing legacy DNSTT/KCP path:
@@ -21,7 +51,7 @@ cumulative_ack:u16                  always present
 
 The known flag values are DATA (0x01), SACK (0x02), REJECT (0x04), STATE (0x08), and COUNTER (0x10). Bits 5-7 are rejected as reserved. The recovered initial client packet uses COUNTER|DATA (0x11), counter 1, cumulative ACK 0, and DATA sequence 0.
 
-The SACK bytes are parsed and preserved, but their bitmap bit order and acknowledgement semantics are intentionally not interpreted yet. Likewise, this module does not infer counter replay-window rules, sequence wrap behavior, congestion/flow control, retransmission timers, path scheduling, or peer-state transitions.
+The packet codec preserves and parses the SACK fields. SACK interpretation, receiver reordering, sender ACK/retransmission behavior, and sequence wrap are implemented in separate host-only modules documented below. Counter/replay semantics, complete congestion/window control, path scheduling, and peer-state transitions remain outside the codec.
 
 ## Validation
 
@@ -36,18 +66,9 @@ The module is not linked into `build/slowdns`, the OpenWrt package, or any produ
 
 These tests establish codec consistency against the recovered layout; they do not establish live Engine B interoperability or a complete XQ reliability implementation.
 
-## Next phase
+## Historical initial phase plan
 
-Before adding retransmission/session state, independently establish:
-
-1. counter acceptance, duplicate suppression, and wrap rules;
-2. cumulative ACK meaning and wrap comparisons;
-3. SACK base/bitmap bit ordering and relation to cumulative ACK;
-4. receive reordering and delivery rules;
-5. retransmission schedule, retry budget, and path selection;
-6. peer/state and REJECT transition semantics.
-
-Only then should the codec feed a separate XQ session engine and then the DNS carrier adapter.
+The initial plan below preceded the subsequent receiver/sender reverse-engineering phases. Its completed items are summarized in the current snapshot above; counter/replay semantics, complete path scheduling, and STATE/REJECT transitions remain open.
 
 
 ## Phase 2: static Engine B disassembly
@@ -78,7 +99,7 @@ The ARM64 receiver disassembly now establishes the receive window and SACK rules
 
 It mirrors signed 16-bit sequence comparisons, geometric ring growth, out-of-order buffering, duplicate/stale rejection, contiguous drain into a stream queue, and LSB-first SACK bitmap pages. The SACK cursor boundary was checked against the native comparison: a cursor equal to `highest_seen + 1` is outside the reusable range and causes the page to restart from `next_expected + 1`.
 
-The sender disassembly also partially establishes ACK/SACK semantics: cumulative ACK advances the sender base while retiring earlier slots; SACK set bits mark selectively acknowledged outstanding slots, while zero-bit gaps can be marked for retransmission handling. Full timer, tail-probe, path scheduling, counter/replay, and complete slot-state policies remain unresolved.
+The sender disassembly and later follow-up work establish cumulative ACK retirement, SACK bitmap handling, the single implicit ACK-edge loss candidate, FIFO loss scheduling, RTT/RTO calculations, the delivery watermark, and tail-probe lifecycle. Counter/replay and path scheduling remain unresolved.
 
 The C receiver is still host-test-only and is not integrated into `build/slowdns` or OpenWrt. It must pass regression and sanitizer tests before further modules are added; these tests still do not prove live server interoperability.
 
