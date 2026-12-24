@@ -58,7 +58,8 @@ static void test_sack_marks_received_and_missing_slots(void) {
     assert(tx.in_flight_count == 3u);
     assert(tx.in_flight_bytes == 10u + 30u + 50u);
     assert(tx.selectively_acked == 2u);
-    /* Seq200 is the implicit gap before sack_base; seq202/204 are bitmap holes. */
+    /* Engine B's SACK page starts after the implicit cumulative-ACK gap. */
+    /* Seq200 is that gap; seq202/204 are bitmap holes. */
     assert(tx.loss_candidates == 3u);
 
     assert(sd_xq_sender_first_loss_candidate(&tx, &candidate) == 1);
