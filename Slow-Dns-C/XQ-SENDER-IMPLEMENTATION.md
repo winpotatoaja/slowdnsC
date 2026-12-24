@@ -7,7 +7,7 @@ This document separates behavior recovered from the Engine B ARM64 binary from t
 - Cumulative ACK uses signed 16-bit serial comparisons against the outstanding `[base, end]` sequence span. An ACK beyond `end` is out-of-window; a stale ACK does not advance `base`; a forward ACK retires slots in `[base, ACK)`.
 - SACK pages with `SackBase` not strictly beyond the cumulative ACK boundary are ignored.
 - Bitmap order is LSB-first. A set bit marks an outstanding slot SACKed. A zero bit marks a loss candidate only when the slot is outstanding and not already SACKed or marked.
-- Newly detected loss sequences are appended to the sender's FIFO loss queue. The scheduler removes stale/retired/SACKed/cleared entries and preserves not-yet-eligible entries in queue order. It selects the first candidate that passes its size and age checks.
+- Newly detected loss sequences are appended to the sender's FIFO loss queue. The scheduler removes stale/retired/SACKed/cleared entries and preserves not-yet-eligible entries in queue order. It selects the first candidate that passes its size and age checks and is strictly older than the delivery watermark.
 - When a loss candidate is actually retransmitted, the sender updates its last-send timestamp, increments its 16-bit transmission counter, and clears the loss flag. A later SACK report can re-arm it.
 
 ## RTT estimator and two distinct timeout formulas
@@ -21,8 +21,8 @@ RTT sampling:
 Normal SACK-loss retransmission, in `nextWithLimit`:
 - If RTT is initialized, threshold is `SRTT + 4*RTTVAR`, clamped between the sender's configured minimum and maximum timeout values.
 - Before RTT initialization, it uses the sender's configured default timeout.
-- The slot must also be the first eligible candidate reached in the FIFO loss queue, not SACKed, marked as loss, old enough, and within the caller's byte cap.
-- The native constructor/config values for the min, max, and default fields are not yet recovered.
+- The slot must also be the first eligible candidate reached in the FIFO loss queue, not SACKed, marked as loss, strictly older than the delivery watermark, old enough, and within the caller's byte cap.
+- The native constructor/config values for the min, max, and default fields are not yet recovered. The fields are read at sender offsets `0x20` (min), `0x28` (max), and `0x30` (default); the C model exposes an override rather than guessing those values.
 
 Tail probe, in `tailProbe`:
 - Uses a different threshold: `SRTT + max(SRTT/4, 2*RTTVAR)`.
@@ -49,7 +49,7 @@ The experimental model includes:
 
 The initial 1 s default in `sd_xq_sender_init` is only a provisional host-test fallback, not a recovered Engine B default. Callers can override the min/max/default values with `sd_xq_sender_set_retransmission_rto_bounds`.
 
-The observed `nextWithLimit` branch increments a 16-bit transmission count but does not compare it to a fixed retry ceiling. This does not rule out a higher-level session timeout or termination policy. Full resolver pacing, concurrency, congestion policy, and exact configuration defaults remain unresolved.
+The delivery watermark uses sender offsets `0xe0` (timestamp), `0xe8` (sequence), and `0xea` (initialized flag); the separate tail-probe-pending flag is at `0x110`. The observed `nextWithLimit` branch increments a 16-bit transmission count but does not compare it to a fixed retry ceiling. This does not rule out a higher-level session timeout or termination policy. Full resolver pacing, concurrency, congestion policy, and exact configuration defaults remain unresolved.
 
 ## Validation boundary
 
