@@ -462,7 +462,12 @@ def run_session(target: str, domain: str, label: str, noise,
 
                 # If a chunk response is lost, poll the same ClientID before deciding
                 # whether the receiver cumulatively accepted the chunk.
-                if not terminal_reject and state["peer_ack"] < next_sequence:
+                must_poll_between_nk_47_and_final_byte = (
+                    label == "nk-boundary-47-plus-1" and chunk_index == 0
+                )
+                if not terminal_reject and (
+                    state["peer_ack"] < next_sequence or must_poll_between_nk_47_and_final_byte
+                ):
                     poll = transact(next_counter, f"{label}-poll-after-chunk-{chunk_index+1}", None, delay_before=0.5)
                     next_counter += 1
 
