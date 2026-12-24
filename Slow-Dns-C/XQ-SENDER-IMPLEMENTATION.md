@@ -33,7 +33,7 @@ Files:
 Each host-test slot tracks first-send time, most recent send time, and transmission count. The model provides:
 
 - timestamped initial send and retransmission recording;
-- an RTO-age scan that skips SACKed slots and returns the earliest outstanding sequence whose most recent send is at least one RTO old, subject to a caller payload cap;
+- an RTO-age scan that requires the native SACK loss-candidate flag, skips SACKed slots, and returns the earliest outstanding sequence whose most recent send is at least one RTO old, subject to a caller payload cap; retransmitting the slot clears its loss-candidate flag;
 - RTT sample eligibility tied to a one-transmission slot;
 - a conservative byte limit equal to the minimum of queued bytes, caller cap, and remaining in-flight byte budget.
 
@@ -44,13 +44,13 @@ The age scan and byte limit are isolated helpers to make the state machine testa
 The native `Sender.tailProbe` path checks that tail probing is enabled, RTT state exists, outstanding data remains, the sender has been idle for at least the RTO threshold, and the newest outstanding slot is not SACKed and is old enough. The C model exposes:
 
 - `sd_xq_sender_tail_probe_candidate` for eligibility;
-- `sd_xq_sender_note_tail_probe_sent` to record an emitted probe and update the slot timestamp.
+- `sd_xq_sender_note_tail_probe_sent` to record an emitted probe, update the slot timestamp, and set the pending-probe gate.
 
-The C model conservatively avoids repeating a probe for the same tail sequence until a newer tail sequence is sent. This guard is a testable safety policy, not yet claimed as an exact reproduction of the native retry/probe lifecycle.
+The recovered sender path sets a sender-level pending flag when `nextWithLimit` emits a tail probe. The delivery helper clears that flag when an acknowledged slot is delivered, either cumulatively or selectively. The C model mirrors this gate, rather than allowing repeated probes on every RTO tick without an intervening ACKed delivery.
 
 ## Validation boundary
 
-Host tests cover ACK/SACK state, sequence wrap, RTT EWMA/RTO, timestamp deadlines, SACK exclusion, retransmission counts, RTT gating after retransmission, tail-probe eligibility, and byte-window caps. Full regression and sanitizer workflow is the validation target for these changes.
+Host tests cover ACK/SACK state, sequence wrap, RTT EWMA/RTO, timestamp deadlines, SACK loss-candidate gating, candidate clearing after retransmission, retransmission counts, RTT gating after retransmission, one-pending-tail-probe behavior, tail-probe clearing on cumulative/SACK delivery, and byte-window caps. Full regression and sanitizer workflow is the validation target for these changes.
 
 This module remains host-test-only. It is not linked into `build/slowdns` or OpenWrt packaging, and no live Engine B/server exchange has yet validated interoperability.
 
