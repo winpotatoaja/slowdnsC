@@ -2,6 +2,10 @@ name: Engine B XQ native static disassembly
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/engineb-xq-static-disasm.yml"
 
 permissions:
   contents: read
