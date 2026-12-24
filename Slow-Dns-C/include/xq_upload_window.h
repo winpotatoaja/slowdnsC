@@ -10,7 +10,6 @@
 
 typedef struct sd_xq_upload_window {
     uint64_t batch_started_at_ns;
-    uint64_t target_interval_ns;
     size_t replies_in_batch;
     size_t window;
     int batch_active;
@@ -18,15 +17,15 @@ typedef struct sd_xq_upload_window {
 
 /*
  * Host-only model of Engine B's xqUploadWindow.reply.
- * initial_window is supplied by the caller; the native constructor value
- * has not yet been established. Valid range is 0..1536.
+ * The native embedded window starts at zero (Go zero-value initialization).
  */
-int sd_xq_upload_window_init(sd_xq_upload_window *state,
-                             size_t initial_window);
+int sd_xq_upload_window_init(sd_xq_upload_window *state);
 
 /*
- * Record one reply at monotonic now_ns with the target interval used for the
- * current batch. The first reply starts a batch. At 256 replies:
+ * Record one reply at monotonic now_ns. target_interval_ns is the current
+ * DNS-RTT EWMA supplied on this invocation. The first reply starts a batch;
+ * it does not snapshot the target interval. On reply 256, the current call's
+ * target is used:
  *   elapsed <= 3/4 target: window += 256, capped at 1536;
  *   elapsed <= target:     unchanged;
  *   elapsed > target:      window -= 256, floored at 0.
