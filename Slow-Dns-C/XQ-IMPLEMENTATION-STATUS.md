@@ -177,3 +177,12 @@ A more detailed comparison of the ARM64 `nextWithLimit` and `tailProbe` assembly
 The C sender now exposes separate ordinary retransmission and tail-probe timeout functions, uses the configured ordinary default before RTT is available, and applies the caller's payload-size cap to tail probes. Unit tests exercise the formulas, config clamps/default, and tail-probe size gate.
 
 The module is still host-test-only, not linked into `build/slowdns` or OpenWrt packaging. No live Engine B interoperability has been established.
+
+
+## Phase 10: ACK delivery watermark for loss retransmission
+
+The sender's `deliver` path maintains three related fields: a timestamp, a 16-bit sequence, and an initialized flag. On each delivered/ACKed slot, it updates this watermark to the lexicographically latest `(slot.lastSentAt, slot.sequence)` pair. The `nextWithLimit` loss-queue scan only considers candidates strictly older than this watermark. If no slot has yet been delivered, SACK loss candidates remain queued and are not retransmitted yet. This check is in addition to SACK/loss flags, FIFO order, RTO age, and caller byte limit.
+
+The host C sender now tracks this delivery watermark, advances it on cumulative retirement and newly SACKed delivery, and requires a loss candidate to be older before selection. Tests cover the no-watermark gate, later anchor initialization, and preservation of a newer anchor when an older delayed SACK arrives.
+
+This is a separate sender guard from the tail-probe-pending flag. The model remains experimental and host-test-only.
