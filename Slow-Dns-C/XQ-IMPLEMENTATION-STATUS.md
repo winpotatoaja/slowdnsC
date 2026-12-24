@@ -48,3 +48,21 @@ Before adding retransmission/session state, independently establish:
 6. peer/state and REJECT transition semantics.
 
 Only then should the codec feed a separate XQ session engine and then the DNS carrier adapter.
+
+
+## Phase 2: static Engine B disassembly
+
+The exact 1FTunnel 0.7.26 APK and ARM64 `libdnstt.so` were re-downloaded and SHA-256 verified in the static-analysis workflow. The stripped Go ELF still has a readable `.gopclntab`; function names and source line mappings were recovered with `debug/gosym`.
+
+See [ENGINEB-XQ-STATIC-FINDINGS.md](ENGINEB-XQ-STATIC-FINDINGS.md) for verified packet, endpoint, and tunnel findings.
+
+Confirmed from native `Parse` and `Packet.AppendTo`:
+
+- flags byte, optional big-endian counter, mandatory big-endian cumulative ACK;
+- optional SACK length/base/bitmap;
+- optional DATA sequence followed by payload;
+- reserved upper flag bits rejected.
+
+Endpoint disassembly also confirms optional counter and SACK construction, queued DATA extraction, and DATA sequence advancement. Client disassembly confirms a queued stream writer, pump/send path, receive loop, reply handler, and periodic tick function.
+
+Do not implement unverified SACK bitmap semantics, sequence/counter wrap, duplicate suppression, or retransmission timers by assumption. These remain the next reverse-engineering targets. The C codec still is not linked into the production slowdns executable or OpenWrt package.
