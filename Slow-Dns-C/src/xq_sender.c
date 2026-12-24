@@ -34,8 +34,8 @@ void sd_xq_sender_destroy(sd_xq_sender *sender) {
     memset(sender, 0, sizeof(*sender));
 }
 
-int sd_xq_sender_mark_sent(sd_xq_sender *sender, uint16_t sequence,
-                           size_t payload_length) {
+int sd_xq_sender_mark_sent_at(sd_xq_sender *sender, uint16_t sequence,
+                              size_t payload_length, uint64_t now_ns) {
     int32_t outstanding;
     size_t index;
     sd_xq_tx_slot *slot;
@@ -58,13 +58,187 @@ int sd_xq_sender_mark_sent(sd_xq_sender *sender, uint16_t sequence,
 
     slot->sequence = sequence;
     slot->payload_length = payload_length;
+    slot->first_sent_at_ns = now_ns;
+    slot->last_sent_at_ns = now_ns;
+    slot->transmission_count = 1u;
     slot->flags = 0u;
     slot->occupied = 1;
     sender->outstanding_count++;
     sender->in_flight_count++;
     sender->outstanding_bytes += payload_length;
     sender->in_flight_bytes += payload_length;
+    sender->last_send_at_ns = now_ns;
     sender->next_sequence = (uint16_t)(sender->next_sequence + 1u);
+    return 0;
+}
+
+int sd_xq_sender_mark_sent(sd_xq_sender *sender, uint16_t sequence,
+                           size_t payload_length) {
+    return sd_xq_sender_mark_sent_at(sender, sequence, payload_length, 0u);
+}
+
+int sd_xq_sender_mark_retransmitted_at(sd_xq_sender *sender,
+                                       uint16_t sequence, uint64_t now_ns) {
+    size_t index;
+    sd_xq_tx_slot *slot;
+
+    if (sender == NULL || sender->slots == NULL)
+        return -1;
+    index = (size_t)sequence & sender->window_mask;
+    slot = &sender->slots[index];
+    if (!slot->occupied || slot->sequence != sequence ||
+        (slot->flags & SD_XQ_TX_FLAG_SACKED) != 0u ||
+        now_ns < slot->last_sent_at_ns)
+        return -1;
+
+    if (slot->transmission_count != UINT32_MAX)
+        slot->transmission_count++;
+    slot->last_sent_at_ns = now_ns;
+    sender->last_send_at_ns = now_ns;
+    sender->retransmissions++;
+    return 0;
+}
+
+int sd_xq_sender_next_retransmission(const sd_xq_sender *sender,
+                                     uint64_t now_ns,
+                                     size_t max_payload_bytes,
+                                     uint16_t *sequence) {
+    uint64_t rto;
+    uint64_t cutoff;
+    int32_t outstanding;
+    int32_t i;
+
+    if (sender == NULL || sequence == NULL || sender->slots == NULL)
+        return -1;
+    if (!sender->rtt_initialized)
+        return 0;
+
+    rto = sd_xq_sender_rto_ns(sender);
+    if (rto == 0u || now_ns < rto)
+        return 0;
+    cutoff = now_ns - rto;
+
+    outstanding = serial_diff(sender->next_sequence, sender->base);
+    if (outstanding < 0 || (size_t)outstanding > sender->window_size)
+        return -1;
+
+    /* The native path records SACK holes as loss candidates, but still
+       consults each slot's send time before it is selected. */
+    for (i = 0; i < outstanding; ++i) {
+        uint16_t candidate = (uint16_t)(sender->base + (uint16_t)i);
+        size_t index = (size_t)candidate & sender->window_mask;
+        const sd_xq_tx_slot *slot = &sender->slots[index];
+
+        if (!slot->occupied || slot->sequence != candidate ||
+            (slot->flags & SD_XQ_TX_FLAG_SACKED) != 0u)
+            continue;
+        if (slot->last_sent_at_ns == 0u ||
+            slot->last_sent_at_ns > cutoff ||
+            slot->payload_length > max_payload_bytes)
+            continue;
+
+        *sequence = candidate;
+        return 1;
+    }
+    return 0;
+}
+
+int sd_xq_sender_rtt_sample_for_ack(sd_xq_sender *sender,
+                                    uint16_t sequence, uint64_t now_ns) {
+    size_t index;
+    const sd_xq_tx_slot *slot;
+
+    if (sender == NULL || sender->slots == NULL)
+        return -1;
+    index = (size_t)sequence & sender->window_mask;
+    slot = &sender->slots[index];
+    if (!slot->occupied || slot->sequence != sequence)
+        return -1;
+
+    /* Karn-style gate recovered from the ACK path: do not sample a
+       segment that has already been retransmitted. */
+    if (slot->transmission_count != 1u ||
+        slot->first_sent_at_ns == 0u ||
+        now_ns < slot->first_sent_at_ns)
+        return 0;
+
+    if (sd_xq_sender_rtt_sample(sender,
+                                now_ns - slot->first_sent_at_ns) != 0)
+        return -1;
+    return 1;
+}
+
+size_t sd_xq_sender_send_limit(const sd_xq_sender *sender,
+                               size_t queued_bytes,
+                               size_t caller_limit_bytes,
+                               size_t window_limit_bytes) {
+    size_t limit = queued_bytes;
+    size_t available;
+
+    if (sender == NULL || sender->in_flight_bytes >= window_limit_bytes)
+        return 0u;
+    if (caller_limit_bytes < limit)
+        limit = caller_limit_bytes;
+    available = window_limit_bytes - sender->in_flight_bytes;
+    if (available < limit)
+        limit = available;
+    return limit;
+}
+
+int sd_xq_sender_tail_probe_candidate(const sd_xq_sender *sender,
+                                      uint64_t now_ns, int enabled,
+                                      uint16_t *sequence) {
+    uint64_t rto;
+    uint64_t cutoff;
+    uint16_t candidate;
+    int32_t outstanding;
+    size_t index;
+    const sd_xq_tx_slot *slot;
+
+    if (sender == NULL || sequence == NULL || sender->slots == NULL)
+        return -1;
+    if (!enabled || !sender->rtt_initialized ||
+        sender->outstanding_count == 0u || sender->last_send_at_ns == 0u)
+        return 0;
+
+    rto = sd_xq_sender_rto_ns(sender);
+    if (rto == 0u || now_ns < rto ||
+        now_ns < sender->last_send_at_ns ||
+        now_ns - sender->last_send_at_ns < rto)
+        return 0;
+    cutoff = now_ns - rto;
+
+    outstanding = serial_diff(sender->next_sequence, sender->base);
+    if (outstanding <= 0 || (size_t)outstanding > sender->window_size)
+        return 0;
+    candidate = (uint16_t)(sender->next_sequence - 1u);
+    index = (size_t)candidate & sender->window_mask;
+    slot = &sender->slots[index];
+
+    if (!slot->occupied || slot->sequence != candidate ||
+        (slot->flags & SD_XQ_TX_FLAG_SACKED) != 0u ||
+        slot->last_sent_at_ns == 0u ||
+        slot->last_sent_at_ns > cutoff)
+        return 0;
+
+    /* Avoid re-probing the same tail slot until a newer tail/send epoch
+       exists. Sequence comparison is wrap-safe within the active window. */
+    if (sender->tail_probe_sent &&
+        slot->last_sent_at_ns <= sender->last_tail_probe_sent_at_ns &&
+        serial_diff(candidate, sender->last_tail_probe_sequence) <= 0)
+        return 0;
+
+    *sequence = candidate;
+    return 1;
+}
+
+int sd_xq_sender_note_tail_probe_sent(sd_xq_sender *sender,
+                                      uint16_t sequence, uint64_t now_ns) {
+    if (sd_xq_sender_mark_retransmitted_at(sender, sequence, now_ns) != 0)
+        return -1;
+    sender->last_tail_probe_sent_at_ns = now_ns;
+    sender->last_tail_probe_sequence = sequence;
+    sender->tail_probe_sent = 1;
     return 0;
 }
 
