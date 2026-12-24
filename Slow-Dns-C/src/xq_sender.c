@@ -41,7 +41,8 @@ int sd_xq_sender_mark_sent_at(sd_xq_sender *sender, uint16_t sequence,
     sd_xq_tx_slot *slot;
 
     if (sender == NULL || sender->slots == NULL ||
-        sequence != sender->next_sequence)
+        sequence != sender->next_sequence ||
+        (sender->outstanding_count != 0u && now_ns < sender->last_send_at_ns))
         return -1;
     if (payload_length > (size_t)-1 - sender->outstanding_bytes ||
         payload_length > (size_t)-1 - sender->in_flight_bytes)
@@ -88,7 +89,8 @@ int sd_xq_sender_mark_retransmitted_at(sd_xq_sender *sender,
     slot = &sender->slots[index];
     if (!slot->occupied || slot->sequence != sequence ||
         (slot->flags & SD_XQ_TX_FLAG_SACKED) != 0u ||
-        now_ns < slot->last_sent_at_ns)
+        now_ns < slot->last_sent_at_ns ||
+        now_ns < sender->last_send_at_ns)
         return -1;
 
     if (slot->transmission_count != UINT32_MAX)
