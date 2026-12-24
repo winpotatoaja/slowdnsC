@@ -105,6 +105,21 @@ The host-only model in `include/xq_upload_window.h`, `src/xq_upload_window.c`, a
 
 ---
 
+## DNS QTYPE allow-list and the post-XQ Noise/smux stack
+
+The XQ entry path includes a QTYPE gate and then wraps the XQ stream with Noise and smux:
+
+- `main.scRunXQ` receives the requested 16-bit DNS QTYPE and validates it before building the DNS carrier. The accepted values observed in its inlined `dns/sc_records.go` validation are **1, 2, 5, 10, 15, 16, 28, 33, 37, 44, 52, 61, 64, and 65**. Other values take the unsupported-QTYPE error path. These are DNS QTYPE numbers, not a textual prefix/suffix convention.
+- `main.xqDial` creates the XQ tunnel, checks that the configured server public key is exactly 32 bytes, and passes the tunnel plus that key to `noise.NewClient`. The NewClient call completes the client-side Noise handshake before the returned stream is passed to `smux.Client`.
+- The linked Noise package documentation identifies the pattern as `Noise_NK_25519_ChaChaPoly_BLAKE2s`. Its stream adapter prefixes each Noise message with a two-byte big-endian length. The matching ARM64 `readMessage` implementation reads the full two-byte prefix and then the declared number of bytes; `writeMessage` rejects lengths that do not fit in u16 and emits the prefix with the same BigEndian encoding.
+- The Noise socket writer splits application plaintext into chunks no larger than **4096 bytes** before calling the Noise cipher state's Encrypt method and writing the resulting record through the length-prefixed stream adapter. This is a Noise plaintext chunk limit; it is distinct from XQ packet payload sizes and smux frame sizes.
+- `xqDial` supplies an explicit `smux.Config` rather than using the library defaults. The initialized fields are: Version 2; KeepAliveDisabled false (zero value); KeepAliveInterval 10 seconds; KeepAliveTimeout 120 seconds; MaxFrameSize 32768 bytes; MaxReceiveBuffer 4194304 bytes (4 MiB); and MaxStreamBuffer 1048576 bytes (1 MiB). The field meanings match the v1.5.24 smux Config declaration, while the concrete values are from the inspected client binary.
+- The observed layering is therefore **DNS carrier → XQ tunnel → Noise NK stream → smux v2 session**. This establishes the client-side construction order and configuration, not successful interoperability with the Engine B server.
+
+Relevant bodies: `main.scRunXQ` `0x719790` (QTYPE gate `0x7197f4–0x719880`); `main.xqDial` `0x719360`; `noise.readMessage` `0x6e8150`; `noise.writeMessage` `0x6e8270`; `noise.(*socket).Write` `0x6e8590`; `noise.NewClient` `0x6e8750`; `smux.VerifyConfig` `0x6ddc90`; `smux.Client` `0x6ddf80`.
+
+---
+
 ## Tunnel lifecycle, read backoff, and unsupported detection
 
 The outer client tunnel has failure handling that is separate from the sender's per-slot RTO:
@@ -156,7 +171,7 @@ The static inspection completed here does **not** yet establish:
 2. The downstream effect of the stored peer-state boolean, and whether server-side COUNTER, STATE, or REJECT semantics differ from this client implementation.
 3. Every transition in the sender slot lifecycle, complete congestion/pacing adaptation, and how concurrent ACK/timer paths interact under load. The native RTO defaults, 60-second outstanding-slot close guard, and initial unsupported-detection thresholds are now recovered.
 4. The full resolver-path failure/cooldown policy and all error-classification branches in the receive loop.
-5. End-to-end Noise NK/IK selection and write-boundary behavior in the Android runtime, followed by a real DNS carrier → XQ → Noise → smux exchange against the Engine B server.
+5. Verify the Engine B server's matching Noise/smux settings and exercise the full DNS carrier → XQ → Noise NK → smux v2 path against that server. Client-side Noise NK, framing, chunk size, smux version, and smux buffer/keepalive settings are now statically recovered.
 
 These still need recovery before claiming a compatible XQ reliability state machine. The host-side C tests establish regression/sanitizer safety for the modeled subset; they do not establish Engine B wire interoperability.
 
