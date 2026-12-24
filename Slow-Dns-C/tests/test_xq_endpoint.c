@@ -126,7 +126,7 @@ static void test_bidirectional_codec_receiver_sender_recovery(void) {
     assert(receiver.out_of_order_count == 1u);
     send_receiver_ack(&sender, &receiver);
 
-    /* The SACK for 102 exposes 101 as a hole and advances the delivery anchor. */
+    /* The receiver's SACK base at 102 exposes the implicit gap at 101. */
     assert(sender.base == 101u);
     assert(sender.loss_candidates == 1u);
     assert(sender.delivery_anchor_initialized == 1);
