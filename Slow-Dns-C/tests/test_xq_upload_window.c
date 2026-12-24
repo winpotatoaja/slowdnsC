@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <stdio.h>
 
+/* Feed exactly one 256-reply feedback batch. */
 static int complete_batch(sd_xq_upload_window *state,
                           uint64_t start_ns, uint64_t elapsed_ns,
                           uint64_t target_ns) {
