@@ -277,11 +277,18 @@ static int sd_xq_select_auto_qtype(sd_xq_tunnel *t) {
         uint8_t expected_qname[255];
         size_t expected_qname_len = 0u;
         uint8_t sent_mask[SD_XQ_RUNTIME_MAX_PATHS] = {0};
+        size_t active_indices[SD_XQ_RUNTIME_MAX_PATHS];
+        size_t active_count = 0u;
+        size_t send_order[SD_XQ_RUNTIME_MAX_PATHS];
+        size_t send_count = 0u;
+        size_t next_send = 0u;
+        sd_xq_path_plan plan;
         uint16_t qtype = candidates[candidate_index];
         uint16_t dns_id;
         uint64_t started_ns;
         uint64_t deadline_ns;
-        size_t sent_count = 0u;
+        uint64_t next_fallback_ns;
+        unsigned int fallback_step_ms;
         size_t i;
 
         if (RAND_bytes(random_bytes, sizeof(random_bytes)) != 1 ||
@@ -296,39 +303,111 @@ static int sd_xq_select_auto_qtype(sd_xq_tunnel *t) {
         }
         dns_id = (uint16_t)(((uint16_t)random_bytes[0] << 8) |
                             (uint16_t)random_bytes[1]);
+        started_ns = sd_xq_now_ns();
+        deadline_ns = started_ns + UINT64_C(5000000000);
 
         /*
-         * At startup no resolver path has a successful-response timestamp.
-         * The native multiUDPConn therefore fans this discovery packet over
-         * its available paths; do the same before recording any path health.
+         * Use the same 1-based multiUDPConn.WriteTo planner as normal XQ
+         * exchanges. The first write fans out while no path is known healthy;
+         * later writes can use a recently responsive path and its fallback
+         * order. AUTO probe reads update path health for every datagram,
+         * including DNS answers that the decoder subsequently rejects.
          */
-        for (i = 0u; i < t->path_count; ++i) {
-            ssize_t sent;
-            if (t->paths[i].fd < 0)
-                continue;
-            sent = send(t->paths[i].fd, query, query_len, 0);
-            if (sent == (ssize_t)query_len) {
-                sent_mask[i] = 1u;
-                ++sent_count;
+        ++t->write_count;
+        {
+            sd_xq_path_state states[SD_XQ_RUNTIME_MAX_PATHS];
+            for (i = 0u; i < t->path_count; ++i)
+                states[i] = t->paths[i].state;
+            if (sd_xq_paths_plan(states, t->path_count, t->write_count,
+                                 started_ns, active_indices,
+                                 SD_XQ_RUNTIME_MAX_PATHS, &active_count,
+                                 &plan) != 0) {
+                sd_xq_set_error(t, "could not build AUTO resolver path plan");
+                return -1;
             }
         }
-        if (sent_count == 0u) {
+
+        if (plan.mode == SD_XQ_PATH_SEND_FANOUT) {
+            for (i = 0u; i < t->path_count; ++i)
+                send_order[send_count++] = i;
+        } else {
+            for (i = 0u; i < active_count; ++i) {
+                size_t index = 0u;
+                if (sd_xq_paths_attempt_index(active_indices, active_count,
+                                              plan.start_offset, i,
+                                              &index) == 0)
+                    send_order[send_count++] = index;
+            }
+        }
+        if (send_count == 0u) {
+            for (i = 0u; i < t->path_count; ++i)
+                send_order[send_count++] = i;
+        }
+
+        if (plan.mode == SD_XQ_PATH_SEND_FANOUT) {
+            for (i = 0u; i < send_count; ++i) {
+                size_t path_index = send_order[i];
+                ssize_t sent = send(t->paths[path_index].fd,
+                                    query, query_len, 0);
+                if (sent == (ssize_t)query_len)
+                    sent_mask[path_index] = 1u;
+            }
+            next_send = send_count;
+        } else {
+            /* writeOne: try active paths in order until one send succeeds. */
+            for (i = 0u; i < send_count; ++i) {
+                size_t path_index = send_order[i];
+                ssize_t sent = send(t->paths[path_index].fd,
+                                    query, query_len, 0);
+                if (sent == (ssize_t)query_len) {
+                    sent_mask[path_index] = 1u;
+                    next_send = i + 1u;
+                    break;
+                }
+            }
+        }
+
+        if (next_send == 0u && plan.mode == SD_XQ_PATH_SEND_ONE) {
+            sd_xq_set_error(t, "all active resolver paths failed to send AUTO probe");
+            return -1;
+        }
+        for (i = 0u; i < t->path_count; ++i) {
+            if (sent_mask[i] != 0u)
+                break;
+        }
+        if (i == t->path_count) {
             sd_xq_set_error(t, "all resolver paths failed to send AUTO DNS probe");
             return -1;
         }
 
-        started_ns = sd_xq_now_ns();
-        deadline_ns = started_ns + UINT64_C(5000000000);
+        fallback_step_ms = send_count > 1u
+                           ? 5000u / (unsigned int)send_count : 5000u;
+        if (fallback_step_ms < 100u)
+            fallback_step_ms = 100u;
+        next_fallback_ns = started_ns +
+            (uint64_t)fallback_step_ms * UINT64_C(1000000);
+
         while (!atomic_load(&t->stopped)) {
             fd_set read_fds;
             struct timeval wait_time;
             uint64_t now_ns = sd_xq_now_ns();
-            uint64_t remaining_ns;
+            uint64_t wait_ns;
             int max_fd = -1;
             int ready;
 
             if (now_ns >= deadline_ns)
                 break;
+
+            if (plan.mode == SD_XQ_PATH_SEND_ONE &&
+                next_send < send_count && now_ns >= next_fallback_ns) {
+                size_t path_index = send_order[next_send++];
+                ssize_t sent = send(t->paths[path_index].fd,
+                                    query, query_len, 0);
+                if (sent == (ssize_t)query_len)
+                    sent_mask[path_index] = 1u;
+                next_fallback_ns +=
+                    (uint64_t)fallback_step_ms * UINT64_C(1000000);
+            }
 
             FD_ZERO(&read_fds);
             for (i = 0u; i < t->path_count; ++i) {
@@ -349,11 +428,18 @@ static int sd_xq_select_auto_qtype(sd_xq_tunnel *t) {
             now_ns = sd_xq_now_ns();
             if (now_ns >= deadline_ns)
                 break;
-            remaining_ns = deadline_ns - now_ns;
+            wait_ns = deadline_ns - now_ns;
+            if (plan.mode == SD_XQ_PATH_SEND_ONE &&
+                next_send < send_count && next_fallback_ns < deadline_ns) {
+                uint64_t until_fallback = next_fallback_ns > now_ns
+                                          ? next_fallback_ns - now_ns : 0u;
+                if (until_fallback < wait_ns)
+                    wait_ns = until_fallback;
+            }
             wait_time.tv_sec =
-                (time_t)(remaining_ns / UINT64_C(1000000000));
+                (time_t)(wait_ns / UINT64_C(1000000000));
             wait_time.tv_usec =
-                (suseconds_t)((remaining_ns % UINT64_C(1000000000)) / 1000u);
+                (suseconds_t)((wait_ns % UINT64_C(1000000000)) / 1000u);
 
             ready = select(max_fd + 1, &read_fds, NULL, NULL, &wait_time);
             if (ready < 0) {
@@ -373,13 +459,18 @@ static int sd_xq_select_auto_qtype(sd_xq_tunnel *t) {
                 size_t decoded_len = 0u;
                 ssize_t received;
                 uint16_t response_id;
-                uint64_t response_at_ns;
 
                 if (sent_mask[i] == 0u ||
                     !FD_ISSET(t->paths[i].fd, &read_fds))
                     continue;
                 received = recv(t->paths[i].fd, dns_response,
                                 sizeof(dns_response), 0);
+                if (received <= 0)
+                    continue;
+
+                /* Path health tracks received datagrams, not decoder success. */
+                (void)sd_xq_path_note_response(&t->paths[i].state,
+                                               sd_xq_now_ns());
                 if (received < 12)
                     continue;
                 response_id = (uint16_t)(((uint16_t)dns_response[0] << 8) |
@@ -388,9 +479,8 @@ static int sd_xq_select_auto_qtype(sd_xq_tunnel *t) {
                     continue;
 
                 /*
-                 * A valid AUTO answer is just a successfully decoded DNS
-                 * tunnel response. Its RDATA is not an XQ packet and must not
-                 * be passed to sd_xq_packet_parse().
+                 * AUTO discovery ends at successful DNS decoding. The
+                 * returned TXT/NULL RDATA is not an XQ packet.
                  */
                 if (sd_xq_dns_response_decode_exact(
                         dns_response, (size_t)received,
@@ -399,13 +489,11 @@ static int sd_xq_select_auto_qtype(sd_xq_tunnel *t) {
                         &decoded_len) != 0)
                     continue;
 
-                response_at_ns = sd_xq_now_ns();
-                sd_xq_path_note_response(&t->paths[i].state, response_at_ns);
                 t->qtype = qtype;
                 return 0;
             }
         }
-        /* Five seconds elapsed without any fully decodable answer: try next. */
+        /* Five seconds elapsed without a fully decodable answer: try next. */
     }
 
     sd_xq_set_error(t, "Engine B AUTO discovery timed out for TXT and NULL");
@@ -472,8 +560,8 @@ static void sd_xq_fill_sack(sd_xq_tunnel *t, sd_xq_packet *packet,
 
 static int sd_xq_process_answer(sd_xq_tunnel *t,
                                 const uint8_t *wire, size_t wire_len,
-                                size_t path_index, uint64_t sent_at_ns,
-                                int has_data, uint16_t data_sequence) {
+                                uint64_t sent_at_ns, int has_data,
+                                uint16_t data_sequence) {
     uint8_t decoded[SD_XQ_RUNTIME_PACKET_MAX];
     size_t decoded_len = 0u;
     sd_xq_packet response;
@@ -500,9 +588,6 @@ static int sd_xq_process_answer(sd_xq_tunnel *t,
         atomic_store(&t->stopped, 1);
         return -2;
     }
-
-    if (path_index < t->path_count)
-        sd_xq_path_note_response(&t->paths[path_index].state, now_ns);
 
     sample_ns = now_ns >= sent_at_ns ? now_ns - sent_at_ns : 0u;
     if (!t->dns_rtt_initialized) {
@@ -710,6 +795,10 @@ static int sd_xq_exchange(sd_xq_tunnel *t, const uint8_t *xq_wire,
                 continue;
             received = recv(t->paths[i].fd, dns_response,
                             sizeof(dns_response), 0);
+            if (received <= 0)
+                continue;
+            (void)sd_xq_path_note_response(&t->paths[i].state,
+                                           sd_xq_now_ns());
             if (received < 12)
                 continue;
             response_len = (size_t)received;
@@ -718,7 +807,7 @@ static int sd_xq_exchange(sd_xq_tunnel *t, const uint8_t *xq_wire,
                 continue;
 
             processed = sd_xq_process_answer(t, dns_response, response_len,
-                                               i, started_ns, has_data,
+                                               started_ns, has_data,
                                                data_sequence);
             if (processed == -2)
                 return -2;
