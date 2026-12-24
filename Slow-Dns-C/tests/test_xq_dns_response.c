@@ -249,6 +249,73 @@ static void test_a_aaaa_indexed_fragment_assembly(void) {
     for (i = 0u; i < 16u; ++i) assert(output[i] == (uint8_t)i);
 }
 
+static void test_a_aaaa_fragment_edge_cases(void) {
+    static const uint8_t qname[] = {1u, 'q', 1u, '0', 3u, 'c','o','m', 0u};
+    static const uint8_t suffix[] = {1u, '0', 3u, 'c','o','m', 0u};
+    static const uint8_t owner[] = {0xc0u, 0x0cu};
+    uint8_t packet[DNS_MAX], output[64];
+    uint8_t a0[] = {0u, 0u, 4u, 1u};
+    uint8_t a1[] = {1u, 2u, 3u, 4u};
+    uint8_t a2[] = {2u, 3u, 4u, 5u};
+    uint8_t a_oversized[] = {0u, 0xffu, 0xffu, 1u};
+    uint8_t a_empty[] = {0u, 0u, 0u, 0u};
+    size_t len, out_len;
+
+    /* An identical duplicate index is accepted, as in the native collector. */
+    len = start_message(packet, qname, sizeof(qname), 1u, 3u);
+    len = add_answer(packet, len, owner, sizeof(owner), 1u, 1u, a0, sizeof(a0));
+    len = add_answer(packet, len, owner, sizeof(owner), 1u, 1u, a1, sizeof(a1));
+    len = add_answer(packet, len, owner, sizeof(owner), 1u, 1u, a0, sizeof(a0));
+    out_len = 77u;
+    assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                     1u, output, sizeof(output), &out_len) == 0);
+    assert(out_len == 4u && memcmp(output, (uint8_t[]){1u, 2u, 3u, 4u}, 4u) == 0);
+
+    /* A gap in the fragment index sequence is rejected. */
+    len = start_message(packet, qname, sizeof(qname), 1u, 2u);
+    len = add_answer(packet, len, owner, sizeof(owner), 1u, 1u, a0, sizeof(a0));
+    len = add_answer(packet, len, owner, sizeof(owner), 1u, 1u, a2, sizeof(a2));
+    out_len = 77u;
+    assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                     1u, output, sizeof(output), &out_len) != 0);
+    assert(out_len == 77u);
+
+    /* A single fragment cannot satisfy a header declaring four payload bytes. */
+    len = start_message(packet, qname, sizeof(qname), 1u, 1u);
+    len = add_answer(packet, len, owner, sizeof(owner), 1u, 1u, a0, sizeof(a0));
+    out_len = 77u;
+    assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                     1u, output, sizeof(output), &out_len) != 0);
+    assert(out_len == 77u);
+
+    /* A declared length larger than the assembled fragment bytes is rejected. */
+    len = start_message(packet, qname, sizeof(qname), 1u, 1u);
+    len = add_answer(packet, len, owner, sizeof(owner), 1u, 1u,
+                     a_oversized, sizeof(a_oversized));
+    out_len = 77u;
+    assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                     1u, output, sizeof(output), &out_len) != 0);
+    assert(out_len == 77u);
+
+    /* The native framing can represent a zero-byte payload in one fragment. */
+    len = start_message(packet, qname, sizeof(qname), 1u, 1u);
+    len = add_answer(packet, len, owner, sizeof(owner), 1u, 1u,
+                     a_empty, sizeof(a_empty));
+    out_len = 77u;
+    assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                     1u, output, sizeof(output), &out_len) == 0);
+    assert(out_len == 0u);
+
+    /* Output capacity is checked after successful reassembly. */
+    len = start_message(packet, qname, sizeof(qname), 1u, 2u);
+    len = add_answer(packet, len, owner, sizeof(owner), 1u, 1u, a1, sizeof(a1));
+    len = add_answer(packet, len, owner, sizeof(owner), 1u, 1u, a0, sizeof(a0));
+    out_len = 77u;
+    assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                     1u, output, 3u, &out_len) != 0);
+    assert(out_len == 77u);
+}
+
 static void test_native_qclass_behavior_and_malformed_wire(void) {
     static const uint8_t qname[] = {1u, 'q', 1u, '0', 3u, 'c','o','m', 0u};
     static const uint8_t suffix[] = {1u, '0', 3u, 'c','o','m', 0u};
@@ -333,6 +400,7 @@ int main(void) {
     test_base32_name_carriers_and_compression();
     test_mx_srv_prefix_and_svcb_https();
     test_a_aaaa_indexed_fragment_assembly();
+    test_a_aaaa_fragment_edge_cases();
     test_native_qclass_behavior_and_malformed_wire();
     test_rejects_question_rr_and_capacity_errors();
     puts("Engine B XQ DNS response decoder tests: PASS");
