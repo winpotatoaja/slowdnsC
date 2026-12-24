@@ -1,11 +1,6 @@
 name: Engine B delegated DNS reachability baseline
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - ".github/workflows/engineb-dns-reachability.yml"
   workflow_dispatch:
 
 permissions:
