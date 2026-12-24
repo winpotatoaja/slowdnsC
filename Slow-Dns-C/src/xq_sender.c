@@ -130,7 +130,8 @@ int sd_xq_sender_next_retransmission(const sd_xq_sender *sender,
         const sd_xq_tx_slot *slot = &sender->slots[index];
 
         if (!slot->occupied || slot->sequence != candidate ||
-            (slot->flags & SD_XQ_TX_FLAG_SACKED) != 0u)
+            (slot->flags & SD_XQ_TX_FLAG_SACKED) != 0u ||
+            (slot->flags & SD_XQ_TX_FLAG_LOSS_CANDIDATE) == 0u)
             continue;
         if (now_ns < slot->last_sent_at_ns ||
             now_ns - slot->last_sent_at_ns < rto ||
