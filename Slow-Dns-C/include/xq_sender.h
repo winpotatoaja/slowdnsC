@@ -37,18 +37,14 @@ typedef struct sd_xq_sender {
     uint64_t rttvar_ns;
     int rtt_initialized;
     uint64_t last_send_at_ns;
-    uint64_t last_tail_probe_sent_at_ns;
-    uint16_t last_tail_probe_sequence;
-    int tail_probe_sent;
     uint64_t retransmissions;
 } sd_xq_sender;
 
 /*
- * Host-testable subset of Engine B XQ Sender.OnAck.
- *
- * This module tracks sequence slots, cumulative ACK retirement, selective
- * ACK marks, and SACK-reported holes. It deliberately does not implement
- * send pacing, retransmission timers, tail probes, or DNS path scheduling.
+ * Host-testable Engine B XQ sender state and conservative scheduling model.
+ * It tracks ACK/SACK state, per-slot timestamps, RTO-age retransmission
+ * selection, RTT eligibility, and tail-probe eligibility. Exact native
+ * retry ceilings, arbitration, pacing, and DNS path scheduling remain open.
  *
  * window_size must be a power of two in [16, SD_XQ_TX_MAX_WINDOW].
  */
@@ -88,12 +84,12 @@ size_t sd_xq_sender_send_limit(const sd_xq_sender *sender,
                                size_t caller_limit_bytes,
                                size_t window_limit_bytes);
 
-/* Check whether the native-style idle-tail probe condition is met. */
+/* Check whether the recovered idle-tail probe conditions are met. */
 int sd_xq_sender_tail_probe_candidate(const sd_xq_sender *sender,
                                       uint64_t now_ns, int enabled,
                                       uint16_t *sequence);
 
-/* Call only after a tail-probe retransmission was actually emitted. */
+/* Record that a tail-probe retransmission was actually emitted. */
 int sd_xq_sender_note_tail_probe_sent(sd_xq_sender *sender,
                                       uint16_t sequence, uint64_t now_ns);
 
