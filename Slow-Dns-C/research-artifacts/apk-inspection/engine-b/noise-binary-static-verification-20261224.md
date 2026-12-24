@@ -71,7 +71,18 @@ With the prologue now confirmed, a client/server prologue mismatch is no longer 
 
 The random-static-key IK diagnostic was not a full test of the official Engine B IK identity. It must not be used to conclude that IK is unsupported.
 
-## 5. Next decisive evidence
+## 5. Server public-key input path
+
+The successful static-disassembly artifact for this exact APK (Run #5, APK SHA-256 `518d5ff51d47542d7cb7f44f6ba9426aafcddcfb858ebb7954eec5c227214819`) provides additional key-input evidence:
+
+- The ELF contains the CLI usage string requiring either `-pubkey` or `-pubkey-file`; another embedded message says these two options are mutually exclusive.
+- The function map contains `main.readKeyFromFile` in `dnstt-client/main.go` and `main.xqDial` in `sc_xq_client.go`.
+- In `main.xqDial` (function range `0x719260–0x719690`), the configured key byte slice is checked for a 32-byte length before it is passed to `noise.NewClient` (call site near `0x7194f0`). This is a configured input, not a value discovered from the DNS carrier.
+- The APK's `-pubkey-file` option is a plausible route for supplying the same configured key to the client, but this static pass has not yet traced the app/profile serialization field all the way into the global byte slice used by `xqDial`. Do not claim the exported 1FTunnel profile key field or its encoding is confirmed from the CLI usage string alone.
+
+The C probe currently has a separate interface: `engineb_xq_probe` takes a 64-character hex key argument and converts it into 32 bytes. It does not parse the APK's profile syntax or read the APK's configured key file format. The remaining actionable item is to tie a known exported profile/key file to the exact 32-byte key passed into the probe. No private key was extracted or needed.
+
+## 6. Next decisive evidence
 
 Do not repeat the same host-side NK/IK probes yet. Determine the actual installed APK path on the Android test device and, if possible, capture the first Noise stream frame from a known-good official Engine B session.
 
