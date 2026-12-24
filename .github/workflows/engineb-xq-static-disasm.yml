@@ -2,10 +2,6 @@ name: Engine B XQ native static disassembly
 
 on:
   workflow_dispatch:
-  push:
-    branches: [feature/slowdns-xq-packet-codec]
-    paths:
-      - 'Slow-Dns-C/XQ-IMPLEMENTATION-STATUS.md'
 
 permissions:
   contents: read
