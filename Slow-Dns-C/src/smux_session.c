@@ -63,7 +63,7 @@ struct sd_smux_session {
     int rx_started;
     int keepalive_started;
     atomic_int stop;
-    atomic_int data_ready;
+    atomic_int data_ready; /* RX activity since the previous keepalive timeout tick. */
     int failed;
     uint32_t conv;
     uint32_t next_client_stream_id;
