@@ -38,7 +38,9 @@ Record-specific payload formats recovered from the response decoder:
 - SVCB (64) and HTTPS (65) use a service-binding RDATA shape: the target name is the root label, the private SvcParam key is 65280 (`0xff00`), and its two-byte length must equal the trailing payload length. The extracted payload begins after the seven-byte fixed prefix.
 - A (1) and AAAA (28) return multiple indexed RDATA fragments. Each RDATA is four or sixteen bytes respectively: the first byte is the fragment index, the remaining three or fifteen bytes carry the framed stream. The concatenated fragments start with a two-byte big-endian total payload length. Identical duplicate indices are tolerated; conflicting duplicates and missing indices are rejected.
 
-The new C host model reproduces these layouts, including name decompression and indexed fragment assembly. It is an independent implementation model, not yet a proven live server exchange. Its CI validation is pending.
+The new C host model reproduces these layouts, including name decompression and indexed fragment assembly. Its complete C regression suite and ASan/UBSan suite passed in GitHub Actions Run #34. This is validation of the host model, not proof of a live Engine B server exchange.
+
+The corresponding ARM64 function is `www.bamsoftware.com/git/dnstt.git/dns.DecodeTunnelResponse`, mapped at `0x530010–0x530d90`. Direct inspection confirms the flags mask and one-question/QTYPE checks above; the decoder does not compare the question QCLASS, while answer records must be IN class. The fragment collector indexes on the first RDATA byte, tolerates an identical repeated fragment, rejects conflicting bytes for an existing index, and verifies the count implied by the two-byte total-length prefix. The C regression now includes the same QCLASS behavior and malformed-wire rejection checks; those additional hardening cases are being validated in a separate run.
 
 ## Confirmed outbound DNS query envelope
 
