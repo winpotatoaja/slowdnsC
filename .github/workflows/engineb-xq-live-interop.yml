@@ -1,44 +1,7 @@
 name: Engine B XQ live interoperability (correct QNAME)
 
 on:
-  push:
-    branches:
-      - feature/slowdns-xq-packet-codec
-    paths:
-      - ".github/workflows/engineb-xq-live-interop.yml"
-      - "Slow-Dns-C/src/xq_tunnel.c"
-      - "Slow-Dns-C/src/engineb_xq_session.c"
-      - "Slow-Dns-C/src/engineb_xq_probe.c"
-      - "Slow-Dns-C/src/smux_session.c"
-      - "Slow-Dns-C/Makefile"
   workflow_dispatch:
-    inputs:
-      domain:
-        description: Engine B SlowDNS zone suffix
-        required: true
-        default: ns-sgt.vipreem.my.id
-        type: string
-      server_pubkey:
-        description: Engine B Noise NK server public key (64 hex characters)
-        required: true
-        default: 0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12
-        type: string
-      resolvers:
-        description: Comma-separated IPv4 DNS resolvers
-        required: true
-        default: 1.1.1.1,8.8.8.8
-        type: string
-      attempts:
-        description: Maximum polls per QTYPE
-        required: true
-        default: "5"
-        type: string
-      timeout:
-        description: Timeout per DNS exchange, seconds
-        required: true
-        default: "3.0"
-        type: string
-
 permissions:
   contents: read
 
