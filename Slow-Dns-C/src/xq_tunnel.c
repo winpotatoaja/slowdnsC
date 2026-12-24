@@ -646,7 +646,7 @@ static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
                 break;
             }
             fprintf(stderr,
-                    "Engine B XQ TX: flags=0x%02x counter=%u ack=%u seq=%u data_len=%zu\\n",
+                    "Engine B XQ TX: flags=0x%02x counter=%u ack=%u seq=%u data_len=%zu\n",
                     packet.flags, (unsigned int)packet.counter,
                     (unsigned int)packet.cumulative_ack,
                     (unsigned int)packet.data_sequence, packet.data_len);
