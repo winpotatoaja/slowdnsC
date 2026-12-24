@@ -8,6 +8,30 @@
 typedef struct sd_smux_session sd_smux_session;
 typedef struct sd_smux_stream sd_smux_stream;
 
+/*
+ * Generic byte-stream transport used by smux v2. The caller transfers
+ * ownership of transport_ctx to sd_smux_session_open_transport(); close()
+ * is invoked after the RX/keepalive workers have stopped.
+ */
+typedef int (*sd_smux_transport_read_fn)(void *transport_ctx, void *buffer,
+                                         size_t capacity, size_t *read_len);
+typedef int (*sd_smux_transport_write_fn)(void *transport_ctx,
+                                          const void *buffer, size_t length);
+typedef void (*sd_smux_transport_shutdown_fn)(void *transport_ctx);
+typedef void (*sd_smux_transport_close_fn)(void *transport_ctx);
+
+typedef struct sd_smux_transport_ops {
+    sd_smux_transport_read_fn read;
+    sd_smux_transport_write_fn write;
+    sd_smux_transport_shutdown_fn shutdown;
+    sd_smux_transport_close_fn close;
+} sd_smux_transport_ops;
+
+/* Takes ownership of transport_ctx on every call, including failure. */
+sd_smux_session *sd_smux_session_open_transport(
+    void *transport_ctx, const sd_smux_transport_ops *transport_ops,
+    uint32_t transport_id);
+
 /* Version-2 multiplexed client session over Noise/KCP/DNSTT NS. */
 sd_smux_session *sd_smux_session_open(const char *resolver, const char *domain,
                                       const uint8_t server_pubkey[32],
