@@ -345,10 +345,10 @@ static void test_loss_queue_fifo_and_not_yet_ready_retention(void) {
     assert(sd_xq_sender_mark_sent_at(&tx, 104u, 10u, 1200000000u) == 0);
     assert(sd_xq_sender_mark_sent_at(&tx, 105u, 10u, 1300000000u) == 0);
 
-    /* First page queues 104 and delivers 103. Second page appends 101/102
-       and delivers 105, advancing the delivery watermark to 1.3 s / seq105. */
+    /* First page queues 104 and delivers 103/105, advancing the watermark
+       to 1.3 s / seq105. Second page appends 101/102 behind 104. */
     assert(sd_xq_sender_on_ack(&tx, 100u, 103u,
-                               (const uint8_t[]){0x01}, 1u) == 0);
+                               (const uint8_t[]){0x05}, 1u) == 0);
     assert(sd_xq_sender_on_ack(&tx, 100u, 101u,
                                (const uint8_t[]){0x10}, 1u) == 0);
     assert(tx.loss_queue_length == 3u);
