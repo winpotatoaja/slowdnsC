@@ -1,4 +1,4 @@
-name: SlowDNS-C Noise oracle
+name: SlowDNS-C Noise and smux regression
 
 on:
   workflow_dispatch:
@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   noise-oracle:
-    name: C Noise NK vs flynn/noise v1.0.0
+    name: C Noise NK and smux v2 keepalive regression
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -27,7 +27,10 @@ jobs:
           sudo apt-get install --no-install-recommends -y libssl-dev
 
       - name: Build SlowDNS-C Noise test binary
-        run: make -C Slow-Dns-C build/test_noise
+        run: make -C Slow-Dns-C build/test_noise build/test_smux_keepalive
 
       - name: Run independent NK handshake and record round-trip
         run: sh Slow-Dns-C/tests/run_noise_interop.sh
+
+      - name: Run smux v2 keepalive interval and timeout regression
+        run: ./Slow-Dns-C/build/test_smux_keepalive
