@@ -197,3 +197,93 @@ int sd_xq_sender_first_loss_candidate(const sd_xq_sender *sender,
     }
     return 0;
 }
+
+static uint64_t weighted_average(uint64_t old_value, uint64_t sample,
+                                 uint64_t old_weight, uint64_t total_weight) {
+    uint64_t old_q = old_value / total_weight;
+    uint64_t old_r = old_value % total_weight;
+    uint64_t sample_q = sample / total_weight;
+    uint64_t sample_r = sample % total_weight;
+
+    return old_weight * old_q + sample_q +
+           (old_weight * old_r + sample_r) / total_weight;
+}
+
+static uint64_t saturating_add_u64(uint64_t a, uint64_t b) {
+    return b > UINT64_MAX - a ? UINT64_MAX : a + b;
+}
+
+static uint64_t saturating_mul2_u64(uint64_t value) {
+    return value > UINT64_MAX / 2u ? UINT64_MAX : value * 2u;
+}
+
+static uint64_t saturating_mul3_u64(uint64_t value) {
+    return value > UINT64_MAX / 3u ? UINT64_MAX : value * 3u;
+}
+
+int sd_xq_sender_rtt_sample(sd_xq_sender *sender, uint64_t sample_ns) {
+    const uint64_t minimum_sample_ns = 1000000u; /* 1 ms */
+    uint64_t difference;
+
+    if (sender == NULL)
+        return -1;
+
+    if (sample_ns < minimum_sample_ns)
+        sample_ns = minimum_sample_ns;
+
+    if (!sender->rtt_initialized) {
+        sender->srtt_ns = sample_ns;
+        sender->rttvar_ns = sample_ns / 2u;
+        sender->rtt_initialized = 1;
+        return 0;
+    }
+
+    difference = sample_ns >= sender->srtt_ns
+                     ? sample_ns - sender->srtt_ns
+                     : sender->srtt_ns - sample_ns;
+
+    /* RTTVAR = 3/4 * RTTVAR + 1/4 * |sample - old SRTT|. */
+    sender->rttvar_ns = weighted_average(
+        sender->rttvar_ns, difference, 3u, 4u);
+
+    /* SRTT = 7/8 * SRTT + 1/8 * sample. */
+    sender->srtt_ns = weighted_average(
+        sender->srtt_ns, sample_ns, 7u, 8u);
+    return 0;
+}
+
+uint64_t sd_xq_sender_rto_ns(const sd_xq_sender *sender) {
+    uint64_t variance_term;
+    uint64_t srtt_floor;
+    uint64_t margin;
+
+    if (sender == NULL || !sender->rtt_initialized)
+        return 0u;
+
+    variance_term = saturating_mul2_u64(sender->rttvar_ns);
+    srtt_floor = sender->srtt_ns / 4u;
+    margin = variance_term > srtt_floor ? variance_term : srtt_floor;
+    return saturating_add_u64(sender->srtt_ns, margin);
+}
+
+uint64_t sd_xq_sender_tick_interval_ns(const sd_xq_sender *sender) {
+    const uint64_t default_srtt_ns = 1000000000u; /* 1 s */
+    const uint64_t minimum_tick_ns = 500000000u;   /* 500 ms */
+    const uint64_t maximum_tick_ns = 3000000000u;  /* 3 s */
+    uint64_t srtt;
+    uint64_t interval;
+
+    if (sender == NULL)
+        return 0u;
+
+    srtt = sender->rtt_initialized ? sender->srtt_ns : default_srtt_ns;
+    if (srtt >= 1000000000u)
+        return maximum_tick_ns;
+
+    interval = saturating_mul3_u64(srtt);
+    if (interval < minimum_tick_ns)
+        interval = minimum_tick_ns;
+    if (interval > maximum_tick_ns)
+        interval = maximum_tick_ns;
+    return interval;
+}
