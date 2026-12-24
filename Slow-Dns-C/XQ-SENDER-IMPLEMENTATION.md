@@ -56,3 +56,6 @@ The delivery watermark uses sender offsets `0xe0` (timestamp), `0xe8` (sequence)
 Tests cover cumulative/SACK state, wrap-safe sequence handling, FIFO queue order and retention, no retransmission before the delivery watermark exists, lexicographic watermark advancement, ordinary retransmission RTO formula and config clamps, pre-RTT default timeout, separate tail-probe threshold, tail-probe pending/ACK reset, caller size limits for loss and tail probe, retransmission counter wrap, and RTT sampling suppression after retransmission.
 
 This sender model remains host-test-only. It is not linked into `build/slowdns` or OpenWrt packaging. No live Engine B/server exchange has yet validated interoperability.
+
+
+The timeout-boundary regression test uses nanosecond units consistently: 100 ms minimum, 500 ms maximum, and 600 ms pre-RTT default. This is a test-fixture correction; no sender timeout formula changed in this patch.
