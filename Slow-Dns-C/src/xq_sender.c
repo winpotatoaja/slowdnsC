@@ -383,47 +383,40 @@ int sd_xq_sender_on_ack(sd_xq_sender *sender,
         }
     }
 
-    /*
-     * Native Sender.OnAck ignores SACK pages whose base is not strictly
-     * beyond the cumulative ACK boundary. Engine B's receiver normally emits
-     * SackBase = nextExpected + 1.
-     */
-    if (sack_length == 0u ||
-        serial_diff(sack_base, cumulative_ack) <= 0)
+    if (sack_length == 0u)
         return 0;
 
     /*
-     * The receiver starts a SACK page at next_expected + 1. Therefore,
-     * when sack_base is ahead of the cumulative ACK boundary, the sequence
-     * interval [cumulative_ack, sack_base) is an implicit hole: it is not
-     * represented by a bitmap bit, but remains outstanding at the sender.
+     * Native Sender.OnAck treats the current cumulative-ACK boundary itself
+     * as one implicit loss candidate when a SACK-bearing ACK arrives. It does
+     * not mark every sequence between cumulative_ack and sack_base: SACK
+     * pagination can move sack_base farther ahead than the first gap.
      */
     {
         uint16_t sequence = cumulative_ack;
-        int32_t gap_count = serial_diff(sack_base, cumulative_ack);
-        int32_t gap_index;
+        int32_t distance = serial_diff(sequence, sender->base);
+        int32_t outstanding_now =
+            serial_diff(sender->next_sequence, sender->base);
+        size_t index;
+        sd_xq_tx_slot *slot;
 
-        for (gap_index = 0; gap_index < gap_count; ++gap_index) {
-            int32_t distance = serial_diff(sequence, sender->base);
-            size_t index;
-            sd_xq_tx_slot *slot;
-
-            if (distance >= 0 &&
-                distance < serial_diff(sender->next_sequence, sender->base)) {
-                index = (size_t)sequence & sender->window_mask;
-                slot = &sender->slots[index];
-                if (slot->occupied && slot->sequence == sequence &&
-                    (slot->flags & (SD_XQ_TX_FLAG_SACKED |
-                                    SD_XQ_TX_FLAG_LOSS_CANDIDATE)) == 0u) {
-                    if (append_loss_queue(sender, sequence) != 0)
-                        return -1;
-                    slot->flags |= SD_XQ_TX_FLAG_LOSS_CANDIDATE;
-                    sender->loss_candidates++;
-                }
+        if (distance >= 0 && distance < outstanding_now) {
+            index = (size_t)sequence & sender->window_mask;
+            slot = &sender->slots[index];
+            if (slot->occupied && slot->sequence == sequence &&
+                (slot->flags & (SD_XQ_TX_FLAG_SACKED |
+                                SD_XQ_TX_FLAG_LOSS_CANDIDATE)) == 0u) {
+                if (append_loss_queue(sender, sequence) != 0)
+                    return -1;
+                slot->flags |= SD_XQ_TX_FLAG_LOSS_CANDIDATE;
+                sender->loss_candidates++;
             }
-            sequence = (uint16_t)(sequence + 1u);
         }
     }
+
+    /* A stale SACK page is ignored after the implicit ACK-edge check. */
+    if (serial_diff(sack_base, cumulative_ack) <= 0)
+        return 0;
 
     for (i = 0; i < sack_length * 8u; ++i) {
         uint16_t sequence = (uint16_t)(sack_base + (uint16_t)i);
