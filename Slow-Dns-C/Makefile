@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Wpedantic
 CPPFLAGS += -Ivendor/kcp
 .PHONY: test clean
-all: build/test_blake2s build/slowdns build/test_httpcustom build/test_autosc_carriers build/test_autosc_dns build/test_autosc_udp_interop build/test_autosc_go_udp_client build/autosc_reference_server build/test_autosc_calibration build/test_xq_packet build/test_xq_receiver build/test_xq_sender build/test_xq_endpoint build/test_xq_paths build/test_httpcustom_udp build/test_kcp build/test_kcp_interop build/test_kcp_tunnel build/test_noise_kcp build/test_noise build/test_smux build/test_smux_session
+all: build/test_blake2s build/slowdns build/test_httpcustom build/test_autosc_carriers build/test_autosc_dns build/test_autosc_udp_interop build/test_autosc_go_udp_client build/autosc_reference_server build/test_autosc_calibration build/test_xq_packet build/test_xq_receiver build/test_xq_sender build/test_xq_endpoint build/test_xq_paths build/test_xq_upload_window build/test_httpcustom_udp build/test_kcp build/test_kcp_interop build/test_kcp_tunnel build/test_noise_kcp build/test_noise build/test_smux build/test_smux_session
 
 test: all
 	./build/test_blake2s
@@ -18,6 +18,7 @@ test: all
 	./build/test_xq_sender
 	./build/test_xq_endpoint
 	./build/test_xq_paths
+	./build/test_xq_upload_window
 	./tests/run_httpcustom_udp.sh
 	./build/test_kcp
 	./tests/run_kcp_interop.sh
@@ -84,6 +85,10 @@ build/test_xq_endpoint: src/xq_packet.c src/xq_receiver.c src/xq_sender.c tests/
 # Experimental Engine B multi-resolver path selection model; host-only.
 build/test_xq_paths: src/xq_paths.c tests/test_xq_paths.c include/xq_paths.h | build
 	$(CC) -Iinclude $(CFLAGS) -Werror src/xq_paths.c tests/test_xq_paths.c -o $@
+
+# Experimental Engine B adaptive upload-window model; host-only.
+build/test_xq_upload_window: src/xq_upload_window.c tests/test_xq_upload_window.c include/xq_upload_window.h | build
+	$(CC) -Iinclude $(CFLAGS) -Werror src/xq_upload_window.c tests/test_xq_upload_window.c -o $@
 
 build/test_kcp_interop: vendor/kcp/ikcp.c vendor/kcp/ikcp.h tests/test_kcp_interop.c | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) vendor/kcp/ikcp.c tests/test_kcp_interop.c -o $@
