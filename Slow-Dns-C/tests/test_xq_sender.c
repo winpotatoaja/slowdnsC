@@ -215,7 +215,8 @@ static void test_timestamped_retransmission_deadline_and_payload_limit(void) {
     assert((tx.slots[100u & tx.window_mask].flags &
             SD_XQ_TX_FLAG_LOSS_CANDIDATE) == 0u);
     assert(sd_xq_sender_next_retransmission(
-               &tx, 1400000000u, 100u, &sequence) == 0);
+               &tx, 1400000000u, 100u, &sequence) == 1);
+    assert(sequence == 101u);
 
     /* The second slot is old enough at 1.25 s, but the caller cap applies. */
     assert(sd_xq_sender_next_retransmission(
