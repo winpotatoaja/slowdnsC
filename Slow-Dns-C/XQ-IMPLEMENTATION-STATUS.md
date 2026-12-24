@@ -67,7 +67,7 @@ The next reverse-engineering step is to finish the unresolved server-side COUNTE
 
 The new host-only `xq_qname` helper takes the uppercase Base32 carrier payload plus the suffix already encoded as an uncompressed DNS wire name. It emits length-prefixed Base32 labels of at most 63 octets, appends the suffix labels and terminal root byte, and enforces the 255-octet DNS expanded-name limit. It rejects malformed/compressed suffix encodings, invalid Base32 characters, missing root terminators, and insufficient output buffers.
 
-This models only the expanded QNAME. It does not yet build the DNS header, question QTYPE/QCLASS, EDNS OPT record, or UDP packet; those remain separate work until the corresponding native fields are fully reconciled.
+This helper models the normal XQ carrier-name form. The separate `xq_dns_query` module builds its DNS header, question QTYPE/QCLASS, and EDNS OPT record. It also has a dedicated AUTO probe builder because the discovery QNAME uses a padded lowercase random label and omits the normal `0` carrier label.
 
 ## Engine B XQ DNS carrier model
 
