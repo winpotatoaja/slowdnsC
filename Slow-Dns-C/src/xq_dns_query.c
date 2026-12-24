@@ -29,6 +29,7 @@ int sd_xq_dns_query_build(uint16_t transaction_id, uint16_t qtype,
                           size_t domain_suffix_wire_len,
                           uint8_t *output, size_t output_capacity,
                           size_t *output_len) {
+    /* Native newXqTunnel places the one-character carrier label before the suffix. */
     static const uint8_t engineb_carrier_label[2] = {1u, (uint8_t)'0'};
     uint8_t effective_suffix[SD_XQ_DNS_NAME_MAX];
     uint8_t qname[SD_XQ_DNS_NAME_MAX];
