@@ -71,16 +71,21 @@ With the prologue now confirmed, a client/server prologue mismatch is no longer 
 
 The random-static-key IK diagnostic was not a full test of the official Engine B IK identity. It must not be used to conclude that IK is unsupported.
 
-## 5. Server public-key input path
+## 5. Server public-key input path and file encoding
 
-The successful static-disassembly artifact for this exact APK (Run #5, APK SHA-256 `518d5ff51d47542d7cb7f44f6ba9426aafcddcfb858ebb7954eec5c227214819`) provides additional key-input evidence:
+The successful static-disassembly artifact for this exact APK (Run #5, APK SHA-256 `518d5ff51d47542d7cb7f44f6ba9426aafcddcfb858ebb7954eec5c227214819`) gives the following key-input evidence:
 
-- The ELF contains the CLI usage string requiring either `-pubkey` or `-pubkey-file`; another embedded message says these two options are mutually exclusive.
-- The function map contains `main.readKeyFromFile` in `dnstt-client/main.go` and `main.xqDial` in `sc_xq_client.go`.
-- In `main.xqDial` (function range `0x719260–0x719690`), the configured key byte slice is checked for a 32-byte length before it is passed to `noise.NewClient` (call site near `0x7194f0`). This is a configured input, not a value discovered from the DNS carrier.
-- The APK's `-pubkey-file` option is a plausible route for supplying the same configured key to the client, but this static pass has not yet traced the app/profile serialization field all the way into the global byte slice used by `xqDial`. Do not claim the exported 1FTunnel profile key field or its encoding is confirmed from the CLI usage string alone.
+- The ELF contains the client usage options `-pubkey` and `-pubkey-file`, and a message says the two options are mutually exclusive.
+- The function map contains `main.readKeyFromFile`, `noise.ReadKey`, `noise.DecodeKey`, and `main.xqDial`.
+- The ARM64 `readKeyFromFile` body calls `noise.ReadKey`. The corresponding reader loads text from a file, removes one trailing LF if present, and passes the remaining bytes to `noise.DecodeKey`.
+- The `noise.DecodeKey` body calls the hex decoder and requires the decoded output to be exactly 32 bytes. The supported text representation is therefore 64 hexadecimal digits, optionally followed by one newline. It is not Base32 or Base64.
+- In `main.xqDial` (function-map range `0x719260–0x719690`; the disassembly view uses the corresponding +0x100 text-address offset), the configured key byte slice is checked for a 32-byte length before it is passed to `noise.NewClient`. This key is a configured input, not a value discovered from the DNS carrier.
 
-The C probe currently has a separate interface: `engineb_xq_probe` takes a 64-character hex key argument and converts it into 32 bytes. It does not parse the APK's profile syntax or read the APK's configured key file format. The remaining actionable item is to tie a known exported profile/key file to the exact 32-byte key passed into the probe. No private key was extracted or needed.
+This is consistent with the dnstt Noise key format documentation, which specifies a 64-digit hexadecimal key and a key file containing those digits with an optional newline. The generic client source also documents mutually exclusive `-pubkey` and `-pubkey-file` inputs.
+
+The C probe's `engineb_xq_probe` accepts a 64-character hex key and converts it to 32 bytes, so its current input encoding matches the native dnstt key representation. It does not yet import a 1FTunnel export/profile file. This native-library artifact does not contain the Android UI/profile serialization code (`classes.dex`), so the mapping from the exported 1FTunnel profile field to this native configured byte slice remains unproven. Do not assume that a profile export file itself is directly the native key file.
+
+No private key was extracted or needed.
 
 ## 6. Next decisive evidence
 
