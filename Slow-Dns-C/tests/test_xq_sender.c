@@ -139,6 +139,9 @@ static void test_rtt_estimator_and_native_rto(void) {
 
     assert(sd_xq_sender_init(&tx, 0u, 16u) == 0);
     assert(tx.rtt_initialized == 0);
+    assert(tx.retransmission_rto_min_ns == SD_XQ_DEFAULT_RTO_MIN_NS);
+    assert(tx.retransmission_rto_max_ns == SD_XQ_DEFAULT_RTO_MAX_NS);
+    assert(tx.retransmission_rto_default_ns == SD_XQ_DEFAULT_RTO_INITIAL_NS);
     assert(sd_xq_sender_rto_ns(&tx) == 1000000000u);
     assert(sd_xq_sender_tail_probe_rto_ns(&tx) == 0u);
     assert(sd_xq_sender_tick_interval_ns(&tx) == 3000000000u);
@@ -169,7 +172,8 @@ static void test_rtt_minimum_and_tick_clamps(void) {
     assert(sd_xq_sender_rtt_sample(&tx, 0u) == 0);
     assert(tx.srtt_ns == 1000000u);
     assert(tx.rttvar_ns == 500000u);
-    assert(sd_xq_sender_rto_ns(&tx) == 3000000u);
+    /* Raw SRTT + 4*RTTVAR is 3 ms; native min-RTO clamps to 300 ms. */
+    assert(sd_xq_sender_rto_ns(&tx) == 300000000u);
     assert(sd_xq_sender_tail_probe_rto_ns(&tx) == 2000000u);
     assert(sd_xq_sender_tick_interval_ns(&tx) == 500000000u);
 
@@ -191,7 +195,8 @@ static void test_rtt_arithmetic_saturates(void) {
     assert(sd_xq_sender_init(&tx, 0u, 16u) == 0);
     assert(sd_xq_sender_rtt_sample(&tx, UINT64_MAX) == 0);
     assert(tx.srtt_ns == UINT64_MAX);
-    assert(sd_xq_sender_rto_ns(&tx) == UINT64_MAX);
+    /* Arithmetic saturates, then the native maximum RTO clamps at 3 s. */
+    assert(sd_xq_sender_rto_ns(&tx) == SD_XQ_DEFAULT_RTO_MAX_NS);
     assert(sd_xq_sender_tail_probe_rto_ns(&tx) == UINT64_MAX);
     assert(sd_xq_sender_tick_interval_ns(&tx) == 3000000000u);
 
