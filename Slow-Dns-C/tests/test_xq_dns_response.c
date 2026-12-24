@@ -170,6 +170,13 @@ static void test_mx_srv_prefix_and_svcb_https(void) {
     uint8_t packet[DNS_MAX], output[64];
     size_t len, out_len = 0u;
 
+    len = start_message(packet, qname, sizeof(qname), 2u, 1u);
+    len = add_answer(packet, len, owner, sizeof(owner), 2u, 1u,
+                     cname_uncompressed, sizeof(cname_uncompressed));
+    assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
+                                     2u, output, sizeof(output), &out_len) == 0);
+    assert(out_len == 3u && output[0] == 1u && output[1] == 2u && output[2] == 3u);
+
     len = start_message(packet, qname, sizeof(qname), 15u, 1u);
     len = add_answer(packet, len, owner, sizeof(owner), 15u, 1u, mx, sizeof(mx));
     assert(sd_xq_dns_response_decode(packet, len, suffix, sizeof(suffix),
