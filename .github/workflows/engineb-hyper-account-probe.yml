@@ -2,10 +2,6 @@ name: Engine B new account hyper DNS and Noise probe
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - ".github/scripts/engineb_hyper_account_probe.py"
 
 permissions:
   contents: read
