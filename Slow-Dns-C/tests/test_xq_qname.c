@@ -8,7 +8,7 @@ static void test_single_payload_label_and_suffix(void) {
     static const char payload[] = "AERUKZ4JVPG66NCKIG3AJSKLWL7OJXQEHFGU5VRYWI";
     static const uint8_t suffix[] = {
         3u, 'n', 's', '1',
-        6u, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
+        7u, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
         3u, 'n', 'e', 't',
         0u
     };
@@ -18,7 +18,7 @@ static void test_single_payload_label_and_suffix(void) {
         'I','G','3','A','J','S','K','L','W','L','7','O','J','X','Q','E',
         'H','F','G','U','5','V','R','Y','W','I',
         3u, 'n','s','1',
-        6u, 'e','x','a','m','p','l','e',
+        7u, 'e','x','a','m','p','l','e',
         3u, 'n','e','t',
         0u
     };
@@ -61,7 +61,7 @@ static void test_exact_255_byte_dns_name_limit(void) {
     size_t output_len = 0u;
     size_t i;
 
-    /* 249-byte payload => 4 labels => 253 bytes; suffix would exceed limit. */
+    /* 248-byte payload => 4 labels (252 wire bytes); suffix makes 257. */
     for (i = 0u; i < 248u; ++i) {
         payload[i] = 'A';
     }
