@@ -390,8 +390,12 @@ static void test_retransmission_rto_uses_four_variances_and_config_bounds(void) 
 
     assert(sd_xq_sender_set_retransmission_rto_bounds(
                &tx, 500u, 100u, 200u) != 0);
+    /* Default timeout is an independent pre-RTT fallback, not clamped. */
     assert(sd_xq_sender_set_retransmission_rto_bounds(
-               &tx, 100u, 500u, 600u) != 0);
+               &tx, 100u, 500u, 600u) == 0);
+    assert(sd_xq_sender_rto_ns(&tx) == 600u);
+    assert(sd_xq_sender_rtt_sample(&tx, 100000000u) == 0);
+    assert(sd_xq_sender_rto_ns(&tx) == 300000000u);
     sd_xq_sender_destroy(&tx);
 }
 
