@@ -58,53 +58,56 @@ Consequences:
 - An installation under `/mnt/expand/` is only a candidate for IK. Path structure, ownership, accepted signer, and successful 32-byte key reconstruction must all pass.
 - This static inspection cannot establish the actual installation path or runtime-selected pattern on a particular Android device.
 
-## 4. Updated interpretation of the live probes
+## 4. Updated interpretation of the live probes and DEX profile trace
 
 Run #7 showed that both the NK 48-byte first flight and a separately constructed random-static-key IK 96-byte first flight were delivered by XQ in fragments, then followed by a terminal REJECT after the final fragment.
 
-With the prologue now confirmed, a client/server prologue mismatch is no longer a leading hypothesis for this inspected APK. The unresolved distinction is now narrower:
+The DEX code from the same APK now resolves the key-provenance uncertainty:
 
-- Whether the deployed server's public key matches the key supplied in the profile.
-- Whether the tested client is actually NK or is an eligible IK installation.
-- If IK is selected, whether the random static key used by the diagnostic is accepted by the server's identity/device policy.
-- Whether the server deployment expects the same pattern/configuration as this APK.
+- SSH SlowDNS URI key `slowdnskey` is read into `SlowDnsConfig.publicKey`.
+- `Lw3/k0;->f(SlowDnsConfig, ...)` validates the config and appends the exact `getPublicKey()` value after native argument `-pubkey`.
+- The nameserver URI key `slowdns` maps to `SlowDnsConfig.nameserver`; it is not a record-type or QTYPE value.
+- The model's `recordType` field is separate and defaults to `SlowDnsRecordType.AUTO`.
+
+Thus the public-key source-to-native-argument chain is confirmed. What remains unknown is whether the key value passed to the earlier diagnostic probe was copied from the exact same profile. The live captures still contain no authenticated Noise NK message 2, so the deployed server key has not yet been cryptographically confirmed. A client-side key mapping is not proof that the configured server has the matching private key or accepts the connection.
 
 The random-static-key IK diagnostic was not a full test of the official Engine B IK identity. It must not be used to conclude that IK is unsupported.
 
 ## 5. Server public-key input path and file encoding
 
-The successful static-disassembly artifact for this exact APK (Run #5, APK SHA-256 `518d5ff51d47542d7cb7f44f6ba9426aafcddcfb858ebb7954eec5c227214819`) gives the following key-input evidence:
+The successful static-disassembly artifact for this exact APK (Run #5, APK SHA-256 `518d5ff51d47542d7cb7f44f6ba9426aafcddcfb858ebb7954eec5c227214819`) confirms the bundled native key decoder:
 
 - The ELF contains the client usage options `-pubkey` and `-pubkey-file`, and a message says the two options are mutually exclusive.
 - The function map contains `main.readKeyFromFile`, `noise.ReadKey`, `noise.DecodeKey`, and `main.xqDial`.
-- The ARM64 `readKeyFromFile` body calls `noise.ReadKey`. The corresponding reader loads text from a file, removes one trailing LF if present, and passes the remaining bytes to `noise.DecodeKey`.
-- The `noise.DecodeKey` body calls the hex decoder and requires the decoded output to be exactly 32 bytes. The supported text representation is therefore 64 hexadecimal digits, optionally followed by one newline. It is not Base32 or Base64.
-- In `main.xqDial` (function-map range `0x719260–0x719690`; the disassembly view uses the corresponding +0x100 text-address offset), the configured key byte slice is checked for a 32-byte length before it is passed to `noise.NewClient`. This key is a configured input, not a value discovered from the DNS carrier.
+- The ARM64 `readKeyFromFile` body calls `noise.ReadKey`. The reader removes one trailing LF if present before calling `noise.DecodeKey`.
+- `noise.DecodeKey` hex-decodes the text and requires exactly 32 output bytes. The standalone native key-file representation is therefore 64 hexadecimal digits, optionally followed by one newline.
+- In `main.xqDial` (function-map range `0x719260–0x719690`; the disassembly view uses the corresponding +0x100 text-address offset), the configured key byte slice is checked for a 32-byte length before it is passed to `noise.NewClient`.
 
-This is consistent with the dnstt Noise key format documentation, which specifies a 64-digit hexadecimal key and a key file containing those digits with an optional newline. The generic client source also documents mutually exclusive `-pubkey` and `-pubkey-file` inputs.
-
-The C probe's `engineb_xq_probe` accepts a 64-character hex key and converts it to 32 bytes, so its current input encoding matches the native dnstt key representation. It does not yet import a 1FTunnel export/profile file. This native-library artifact does not contain the Android UI/profile serialization code (`classes.dex`), so the mapping from the exported 1FTunnel profile field to this native configured byte slice remains unproven. Do not assume that a profile export file itself is directly the native key file.
+The Android app path discovered in DEX uses `-pubkey <hex>`, not `-pubkey-file`. The 64-hex `SlowDnsConfig.publicKey` value is passed directly as the CLI argument. This matches the current C probe's 64-character hex input. The complete SSH URI and the standalone native key file are different representations, even though they contain the same public-key hex value.
 
 No private key was extracted or needed.
 
-## 6. Next decisive evidence
+## 6. Engine B AUTO record selection is the Android default
 
-Do not repeat the same host-side NK/IK probes yet. Determine the actual installed APK path on the Android test device and, if possible, capture the first Noise stream frame from a known-good official Engine B session.
+The DEX model's synthetic default constructor sets `SlowDnsConfig.recordType = AUTO`. `TunnelConfigKt.uiLabel(recordType)` maps this enum to the literal native selector `AUTO`, and `Lw3/k0;->f` passes it using the native `-type` argument. A profile that omits `recordType` therefore invokes the native AUTO chooser rather than a fixed QTYPE.
 
-On Android, first identify the package name, then run:
+The native `main.chooseRecordType` special branch for literal `AUTO` establishes:
 
-```sh
-adb shell pm path <package.name>
-```
+- Candidate order: QTYPE **16 (TXT)**, then QTYPE **10 (NULL)**.
+- Each candidate generates 17 bytes using `crypto/rand.Read`.
+- Each 17-byte challenge is encoded with `base32.(*Encoding).EncodeToString` and used to construct a candidate DNS probe.
+- The function has channel-based asynchronous coordination. The candidate set and construction order are confirmed, but a complete winner/timeout policy should not be inferred from these facts alone.
 
-A returned path under `/data/app/` excludes the explicit `/mnt/expand/` gate and implies NK for this binary. A path under `/mnt/expand/` only means IK may be selected; the remaining checks still apply.
+The selector is not a sweep across all fourteen Engine B QTYPEs. It is a separate, two-candidate capability-selection path. The C code currently has the candidate helper but rejects `selection.is_auto` in `sd_xq_tunnel_open()`. Consequently, it cannot yet follow the Android profile's default AUTO mode.
 
-A captured stream frame is stronger runtime evidence:
-- `00 30` followed by 48 Noise bytes indicates NK.
-- `00 60` followed by 96 Noise bytes indicates IK.
+See [`ENGINEB-XQ-PROFILE-AND-AUTO-FINDINGS.md`](../../../../ENGINEB-XQ-PROFILE-AND-AUTO-FINDINGS.md) for the combined DEX-to-native data path and the current compatibility gap.
 
-Neither a matching prologue nor the static gate confirms that a supplied server public key is active. Cryptographic confirmation still requires a Noise responder message that successfully authenticates against the corresponding initiator state, or a known-good official client session using the exact profile key.
+## 7. Next decisive work
+
+Do not repeat the same host-side NK/IK probes or public-resolver request matrix without new evidence. The next software task is to finish the native AUTO-selection policy and implement it before entering the fixed-QTYPE XQ tunnel. Recover the response acceptance rule, coordination and cancellation behavior, and winner selection; do not hard-code TXT-first or assume serial fallback.
+
+For live interoperability, the remaining high-value evidence is still a known-good official session or server-side XQ/DNS logs. The client-side profile-to-key mapping is now resolved, but the earlier live captures did not authenticate Noise message 2.
 
 ## Scope and safety
 
-This is a static analysis note only. It does not modify production C, the classic DNSTT/KCP path, packages, release workflows, or runtime keys. Private-key reconstruction was not inspected or exported.
+This is a static analysis note only. It does not modify production DNSTT/KCP, OpenWrt packages, release workflows, or runtime keys. Private-key reconstruction was not inspected or exported.
