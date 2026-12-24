@@ -156,9 +156,6 @@ int sd_xq_sender_next_retransmission(sd_xq_sender *sender,
 
     if (sender == NULL || sequence == NULL || sender->slots == NULL)
         return -1;
-    if (!sender->rtt_initialized)
-        return 0;
-
     rto = sd_xq_sender_retransmission_rto_ns(sender);
     if (rto == 0u)
         return 0;
