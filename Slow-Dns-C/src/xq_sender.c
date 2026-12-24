@@ -61,6 +61,10 @@ int sd_xq_sender_init(sd_xq_sender *sender, uint16_t initial_sequence,
     sender->next_sequence = initial_sequence;
     sender->window_size = window_size;
     sender->window_mask = window_size - 1u;
+    /* Provisional host-test fallback; caller can override from native config. */
+    sender->retransmission_rto_min_ns = 0u;
+    sender->retransmission_rto_max_ns = UINT64_MAX;
+    sender->retransmission_rto_default_ns = 1000000000u;
     return 0;
 }
 
@@ -155,7 +159,7 @@ int sd_xq_sender_next_retransmission(sd_xq_sender *sender,
     if (!sender->rtt_initialized)
         return 0;
 
-    rto = sd_xq_sender_rto_ns(sender);
+    rto = sd_xq_sender_retransmission_rto_ns(sender);
     if (rto == 0u)
         return 0;
 
@@ -257,7 +261,7 @@ int sd_xq_sender_tail_probe_candidate(const sd_xq_sender *sender,
         !sender->rtt_initialized || sender->outstanding_count == 0u)
         return 0;
 
-    rto = sd_xq_sender_rto_ns(sender);
+    rto = sd_xq_sender_tail_probe_rto_ns(sender);
     if (rto == 0u ||
         now_ns < sender->last_send_at_ns ||
         now_ns - sender->last_send_at_ns < rto)
@@ -483,7 +487,41 @@ int sd_xq_sender_rtt_sample(sd_xq_sender *sender, uint64_t sample_ns) {
     return 0;
 }
 
-uint64_t sd_xq_sender_rto_ns(const sd_xq_sender *sender) {
+int sd_xq_sender_set_retransmission_rto_bounds(
+    sd_xq_sender *sender, uint64_t minimum_ns,
+    uint64_t maximum_ns, uint64_t default_ns) {
+    if (sender == NULL || minimum_ns > maximum_ns ||
+        default_ns < minimum_ns || default_ns > maximum_ns)
+        return -1;
+
+    sender->retransmission_rto_min_ns = minimum_ns;
+    sender->retransmission_rto_max_ns = maximum_ns;
+    sender->retransmission_rto_default_ns = default_ns;
+    return 0;
+}
+
+uint64_t sd_xq_sender_retransmission_rto_ns(const sd_xq_sender *sender) {
+    uint64_t variance_term;
+    uint64_t raw;
+
+    if (sender == NULL)
+        return 0u;
+    if (!sender->rtt_initialized)
+        return sender->retransmission_rto_default_ns;
+
+    variance_term = saturating_mul2_u64(sender->rttvar_ns);
+    /* Native nextWithLimit uses SRTT + 4*RTTVAR, then config min/max. */
+    variance_term = saturating_mul2_u64(variance_term);
+    raw = saturating_add_u64(sender->srtt_ns, variance_term);
+
+    if (raw < sender->retransmission_rto_min_ns)
+        raw = sender->retransmission_rto_min_ns;
+    if (raw > sender->retransmission_rto_max_ns)
+        raw = sender->retransmission_rto_max_ns;
+    return raw;
+}
+
+uint64_t sd_xq_sender_tail_probe_rto_ns(const sd_xq_sender *sender) {
     uint64_t variance_term;
     uint64_t srtt_floor;
     uint64_t margin;
@@ -495,6 +533,10 @@ uint64_t sd_xq_sender_rto_ns(const sd_xq_sender *sender) {
     srtt_floor = sender->srtt_ns / 4u;
     margin = variance_term > srtt_floor ? variance_term : srtt_floor;
     return saturating_add_u64(sender->srtt_ns, margin);
+}
+
+uint64_t sd_xq_sender_rto_ns(const sd_xq_sender *sender) {
+    return sd_xq_sender_retransmission_rto_ns(sender);
 }
 
 uint64_t sd_xq_sender_tick_interval_ns(const sd_xq_sender *sender) {
