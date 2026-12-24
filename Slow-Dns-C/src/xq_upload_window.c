@@ -22,6 +22,7 @@ int sd_xq_upload_window_reply(sd_xq_upload_window *state,
                               uint64_t target_interval_ns) {
     uint64_t elapsed;
     uint64_t fast_threshold;
+    uint64_t target_interval;
 
     if (state == NULL || now_ns == 0u || target_interval_ns == 0u)
         return -1;
@@ -42,7 +43,8 @@ int sd_xq_upload_window_reply(sd_xq_upload_window *state,
         return 0;
 
     elapsed = now_ns - state->batch_started_at_ns;
-    fast_threshold = three_quarters(state->target_interval_ns);
+    target_interval = state->target_interval_ns;
+    fast_threshold = three_quarters(target_interval);
 
     state->replies_in_batch = 0u;
     state->batch_started_at_ns = 0u;
@@ -60,9 +62,12 @@ int sd_xq_upload_window_reply(sd_xq_upload_window *state,
         return 0;
     }
 
-    if (elapsed > state->target_interval_ns) {
-        /* The native batch resets its timer fields after the comparison.
-         * The target is preserved locally before the reset below. */
+    if (elapsed > target_interval && state->window != 0u) {
+        state->window = state->window > SD_XQ_UPLOAD_WINDOW_STEP
+                            ? state->window - SD_XQ_UPLOAD_WINDOW_STEP
+                            : 0u;
+        return 1;
     }
+
     return 0;
 }
