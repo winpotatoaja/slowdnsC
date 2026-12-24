@@ -329,6 +329,12 @@ static int sd_xq_process_answer(sd_xq_tunnel *t,
     if (sd_xq_packet_parse(decoded, decoded_len, &response) != 0)
         return 0;
     if ((response.flags & SD_XQ_FLAG_REJECT) != 0u) {
+        fprintf(stderr,
+                "Engine B XQ RX REJECT: qtype=%u flags=0x%02x counter=%u ack=%u data=%u data_len=%zu\\n",
+                (unsigned int)t->qtype, (unsigned int)response.flags,
+                (unsigned int)response.counter,
+                (unsigned int)response.cumulative_ack,
+                (unsigned int)response.data_sequence, response.data_len);
         sd_xq_set_error(t, "Engine B returned XQ REJECT");
         atomic_store(&t->stopped, 1);
         return -2;
