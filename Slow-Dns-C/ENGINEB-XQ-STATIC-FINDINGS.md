@@ -55,7 +55,7 @@ The XQ tunnel does not open one UDP socket per DNS request. Its resolver layer b
 - Each path stores the monotonic timestamp of its most recent received datagram at path offset `0x10`. The read loop updates this field when a response arrives. `multiUDPConn.WriteTo` builds an eligible-path list from entries whose last-response age is at most 15 seconds (the native comparison constant is 15,000,000,000 ns). Paths with a zero timestamp (no response observed yet) or an older timestamp are excluded from this preferred list.
 - If that eligible list is empty, `WriteTo` calls `writeAll` and fans the datagram out to all configured paths. It also uses `writeAll` once every 16 write calls. For the other calls it selects one eligible path by a rotating/modulo index and dispatches through `writeOne`; that helper tries the selected/rotating candidates until a write succeeds. This is active-path selection based on recent replies, not a fresh socket per DNS request.
 - `SC_XQ_WINDOW` is passed to endpoint construction with default 2048 and accepted range 16–8192. `SC_XQ_MAXOUT` is parsed with default 512 and range 1–4096; the constructor also checks whether the variable was explicitly supplied, but the full downstream interaction with adaptive upload-window sizing still needs more tracing. `SC_XQ_ADDR_NAME_MAX` is used when the selected QTYPE is A or AAAA; default 240, accepted range 64–255. Other QTYPEs use a 255-byte limit in this branch.
-- `xqUploadWindow.reply` keeps a rolling reply count and timestamp; at 256 replies it evaluates elapsed time and adjusts the upload window in 256-unit steps, clamped between 0 and `0x600` (1536). The exact relationship between the caller-supplied interval and adaptive output size, plus its interaction with per-path RTT, remains to be fully mapped.
+- `xqUploadWindow.reply` keeps a batch-start timestamp and reply count; at reply 256 it evaluates the elapsed batch time against the **current call's** target interval and adjusts the allowance in 256-unit steps, clamped between 0 and `0x600` (1536). The caller supplies the tunnel's smoothed DNS transaction RTT EWMA. The embedded upload-window allowance starts at zero; it is separate from both `SC_XQ_WINDOW` and `SC_XQ_MAXOUT`.
 - `SC_XQ_DEBUG` is also present in the binary; its complete effect on the XQ transport was not established in this pass.
 - The startup log format reports record type, bytes per query, resolver count, and UDP socket count, confirming that resolver count and socket-path count are distinct values.
 
@@ -80,10 +80,12 @@ Relevant function entry points: `main.newMultiUDPConn` `0x713ad0`; `multiUDPConn
 
 The ARM64 `xqUploadWindow.reply` body (entry wrapper `0x716190`, implementation body `0x716290`) maintains a reply batch and an additive upload-window allowance:
 
-- The first reply in a batch stores a monotonic start time and the target interval supplied by the caller. Each reply increments the batch count; no adjustment happens before 256 replies.
-- On reply 256, the code computes elapsed time from the first reply. If elapsed is at most 75% of the stored target interval, it adds 256 to the upload window. If elapsed is greater than the full target interval, it subtracts 256. The middle band `(75%, 100%]` holds the current value.
-- The upload-window field is clamped to `[0, 0x600]` (0–1536), and the batch count/start fields are reset after evaluation.
-- In `pumpLocked`, the client compares queued outbound bytes against `SC_XQ_MAXOUT + current_upload_window` before triggering a send. A separate pending-flush path also compares queued bytes against `SC_XQ_MAXOUT`.
+- The embedded state starts at zero. In `newXqTunnel`, the upload-window substructure begins at tunnel offset `0xc8`; its `window` field is at substructure offset `0x20` (absolute tunnel offset `0xe8`). The constructor does not write this field after allocating the zero-valued tunnel object. Thus the initial adaptive allowance is **0**, not 2048 or 512.
+- The substructure stores a 24-byte `time.Time` batch-start value at offsets `0x00–0x17`, a reply count at `0x18`, and the window at `0x20`. There is no stored target-interval field.
+- The first reply stores only the batch-start time and increments the count. On reply 256, the method calculates elapsed time from that start and compares it with the target interval passed on that **256th call**. It does not snapshot the first reply's interval.
+- At the threshold: elapsed `<= 75%` of the current target adds 256; elapsed `> 100%` subtracts 256; the middle band `(75%, 100%]` holds. The window is clamped to `[0, 0x600]` (0–1536), then the batch count/start are reset.
+- `handleAnswer` correlates the DNS answer ID with the send timestamp in the pending map, computes the DNS transaction RTT sample (`now - sentAt`), and updates the tunnel RTT EWMA at offset `0x120`: first sample initializes it; later samples use `(7*old + sample)/8`. After updating it, the handler passes this current EWMA to `xqUploadWindow.reply` at `0x718078`. This is the upload-feedback target interval; keep it distinct from the XQ sender's own per-slot RTT estimator.
+- In `pumpLocked`, queued outbound bytes are compared against `SC_XQ_MAXOUT + current_upload_window` before the normal send trigger. A separate pending-flush path compares queued bytes against `SC_XQ_MAXOUT`.
 
 The constructor resolves two distinct environment controls:
 
@@ -91,7 +93,7 @@ The constructor resolves two distinct environment controls:
 - `SC_XQ_MAXOUT`: default 512, range 1–4096. This is stored as the tunnel's outbound queue threshold and is added to the adaptive upload-window allowance in `pumpLocked`; it is not the endpoint sequence-window size.
 - `SC_XQ_ADDR_NAME_MAX`: for A/AAAA, default 240 and range 64–255; other QTYPEs use 255 in the inspected branch.
 
-The host-only model in `include/xq_upload_window.h`, `src/xq_upload_window.c`, and `tests/test_xq_upload_window.c` models the 256-reply batch, 75%/100% thresholds, 256-unit step, and 0–1536 clamp. It accepts the initial window and target interval as parameters because their runtime initial values/derivation are not fully recovered. It does not reproduce the complete pump/send state machine.
+The host-only model in `include/xq_upload_window.h`, `src/xq_upload_window.c`, and `tests/test_xq_upload_window.c` now represents the native zero initial allowance and uses the target interval supplied on reply 256. It models the 256-reply batch, 75%/100% thresholds, 256-unit step, and 0–1536 clamp. It remains a host-only model and does not reproduce the complete pump/send state machine.
 
 ## REJECT and STATE across endpoint and tunnel
 
