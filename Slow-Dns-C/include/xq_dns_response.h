@@ -9,8 +9,9 @@
  *
  * expected_question_suffix_wire is an uncompressed DNS wire name (including
  * the terminal root octet) that must match the suffix of the single question
- * name. For XQ this suffix includes the Engine B "0" label followed by the
- * configured profile domain.
+ * name. For normal XQ traffic this suffix includes the Engine B "0" label
+ * followed by the configured profile domain. The exact-name variant below is
+ * used by AUTO discovery and requires the entire randomized QNAME to match.
  *
  * The caller is responsible for correlating the DNS transaction ID with its
  * pending request, as the native client does outside DecodeTunnelResponse.
