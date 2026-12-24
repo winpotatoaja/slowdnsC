@@ -123,8 +123,8 @@ int sd_xq_sender_next_retransmission(const sd_xq_sender *sender,
     if (outstanding < 0 || (size_t)outstanding > sender->window_size)
         return -1;
 
-    /* The native path records SACK holes as loss candidates, but still
-       consults each slot's send time before it is selected. */
+    /* Native nextWithLimit requires the loss-candidate flag first, then
+       applies the per-slot RTO age check. A successful send clears that flag. */
     for (i = 0; i < outstanding; ++i) {
         uint16_t candidate = (uint16_t)(sender->base + (uint16_t)i);
         size_t index = (size_t)candidate & sender->window_mask;
