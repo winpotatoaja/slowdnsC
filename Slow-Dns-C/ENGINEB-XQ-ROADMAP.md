@@ -115,7 +115,7 @@ Record each item in a single parity table with one of: **MATCH**, **MISMATCH**, 
 
 ### M2 — Close critical Noise and stream-contract gaps in C
 
-**Status: IN PROGRESS — source changes committed; integrated CI validation pending.**
+**Status: IN PROGRESS — source changes committed; integrated CI passed; live C handshake pending.**
 
 - Preserve the confirmed NK and KK implementations and their existing C/reference coverage.
 - Make the runnable Engine B client choose NK or KK explicitly; do not silently assume NK reproduces the inspected app-lock client. **Implemented:** probe supports `--noise-mode nk|kk`.
@@ -127,7 +127,7 @@ Record each item in a single parity table with one of: **MATCH**, **MISMATCH**, 
 
 **Exit gate:** the real server's Noise response is received and authenticated by the C client; the handshake completes through the production XQ stream adapter. Oracle-only success is insufficient.
 
-**Current validation:** the integrated Engine B XQ workflow was triggered by the temporary push event on commit `adf3c7e0c206ec1f328a5e6faef9598547fd381e`; the workflow file was restored to `workflow_dispatch` only in commit `58342663aac84a87165990647163b7438e8c52ff`. The run result has not been polled and remains pending. A subsequent diagnostic wording-only correction is in commit `3c2e82cbd01216f49784835a8d8e1a3f9d881f90`. The authorized client identity and the deployed server's NK fallback versus KK strict mode remain prerequisites for selecting the correct live handshake.
+**Current validation:** integrated host build and regression Run #24 passed: [51798284064](https://github.com/winpotatoaja/slowdnsC/actions/runs/51798284064). A separate native C live-session workflow was added at commit `106e1451babfce9276ac9698f1ccbd34a374627a` and restored to `workflow_dispatch` only at `5a82bf3ae9b3002056a764a1e33f0f3c7ce4d067`; its result is pending. Live mode currently tries NK fallback. If the deployed server is strict KK, an authorized matching client identity is still required.
 
 ### M3 — Complete the Engine B XQ transport runtime
 
@@ -216,7 +216,7 @@ Only after M5:
 
 ## 6. Immediate next action
 
-Run the existing integrated Engine B XQ runtime validation for the committed M2 source changes. Do not repeat standalone Python handshake experiments. Once compile validation passes, perform one live C runtime session using the appropriate server mode (NK fallback or KK with an authorized identity) and classify the first failure/success at DNS, XQ and Noise layers. Keep the prefix/body write path unchanged.
+Analyze the first native C live-session result against the real Hyper endpoint. Classify the outcome at DNS AUTO selection, XQ carrier/reliability, Noise authentication, smux and SSH-banner stages. Do not repeat the Python boundary experiment or alter the already-matching prefix/body write boundary. If NK is rejected and the server requires strict KK, identify the legitimate authorized client-identity provisioning path before any retry.
 
 **Do not start another standalone Python handshake probe. Do not ask again for the already-discussed Engine B installation path. Do not reopen confirmed APK facts without contradictory evidence.**
 
@@ -230,3 +230,7 @@ Run the existing integrated Engine B XQ runtime validation for the committed M2 
 
 
 | 2026-12-25 | M2 implementation | Added timeout-aware NK/KK session APIs, explicit probe mode with protected external KK key-file input, and correlated DNS/XQ failure counters. Integrated workflow trigger was sent on commit `adf3c7e`; the workflow was restored to manual-only. Run result and live server authentication remain pending. |
+
+
+| 2026-12-25 | M2 integrated validation | [Run #24](https://github.com/winpotatoaja/slowdnsC/actions/runs/51798284064) passed all 13 job steps, including C NK/KK reference interop, smux keepalive, XQ runtime stress and integrated runtime compile. |
+| 2026-12-25 | M2 live C probe | Added `.github/workflows/engineb-c-live-smux-probe.yml`; trigger commit `106e1451`, restored manual-only at `5a82bf3a`. It runs the native C executable against the Hyper endpoint with AUTO QTYPE and NK fallback. Live result remains pending. |
