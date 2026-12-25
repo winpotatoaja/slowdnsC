@@ -33,5 +33,11 @@ jobs:
       - name: Run smux v2 keepalive interval and timeout regression
         run: ./Slow-Dns-C/build/test_smux_keepalive
 
+      - name: Build integrated Engine B runtime stress harness
+        run: make -C Slow-Dns-C build/test_xq_runtime_stress
+
+      - name: Run concurrent-resolver, DNS fallback, backpressure, and shutdown stress
+        run: ./Slow-Dns-C/build/test_xq_runtime_stress
+
       - name: Compile integrated Engine B XQ runtime
         run: make -C Slow-Dns-C engineb-xq-runtime
