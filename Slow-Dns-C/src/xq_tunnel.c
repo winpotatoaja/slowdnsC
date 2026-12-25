@@ -1799,7 +1799,7 @@ static void *sd_xq_tunnel_pump_main(void *context) {
 }
 
 /*
- * The Noise/smux writer transfers ownership by copying into the tunnel's
+ * The Noise/smux stream writer transfers ownership by copying into the tunnel's
  * outbound FIFO. The persistent sender pump, not this callback, owns DATA
  * segmentation, DNS transactions, retransmissions, and resolver I/O.
  */
