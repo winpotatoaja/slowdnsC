@@ -110,6 +110,7 @@ struct sd_xq_tunnel {
 };
 
 static void *sd_xq_tunnel_timer_main(void *context);
+static void sd_xq_tunnel_shutdown_locked(sd_xq_tunnel *tunnel);
 
 static uint64_t sd_xq_now_ns(void) {
     struct timespec ts;
@@ -1395,7 +1396,7 @@ static void *sd_xq_tunnel_timer_main(void *context) {
             break;
         if (pthread_mutex_trylock(&t->io_lock) == 0) {
             if (sd_xq_tunnel_tick_locked(t, sd_xq_now_ns()))
-                sd_xq_tunnel_shutdown(t);
+                sd_xq_tunnel_shutdown_locked(t);
             pthread_mutex_unlock(&t->io_lock);
         }
     }
@@ -1561,7 +1562,7 @@ static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
             t, items, item_capacity, now_ns, &active_requests);
         sd_xq_pipeline_send_fallbacks(t, items, item_capacity, now_ns);
         if (sd_xq_tunnel_tick_locked(t, now_ns)) {
-            sd_xq_tunnel_shutdown(t);
+            sd_xq_tunnel_shutdown_locked(t);
             failed = 1;
             break;
         }
@@ -1701,7 +1702,7 @@ static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
 
         now_ns = sd_xq_now_ns();
         if (sd_xq_tunnel_tick_locked(t, now_ns)) {
-            sd_xq_tunnel_shutdown(t);
+            sd_xq_tunnel_shutdown_locked(t);
             failed = 1;
             break;
         }
@@ -1772,7 +1773,7 @@ static ssize_t sd_xq_tunnel_read_bytes(sd_xq_tunnel *t,
 
         now_ns = sd_xq_now_ns();
         if (sd_xq_tunnel_tick_locked(t, now_ns)) {
-            sd_xq_tunnel_shutdown(t);
+            sd_xq_tunnel_shutdown_locked(t);
             pthread_mutex_unlock(&t->io_lock);
             return -1;
         }
@@ -1924,7 +1925,7 @@ sd_io sd_xq_tunnel_io(sd_xq_tunnel *tunnel) {
     return io;
 }
 
-void sd_xq_tunnel_shutdown(sd_xq_tunnel *tunnel) {
+static void sd_xq_tunnel_shutdown_locked(sd_xq_tunnel *tunnel) {
     size_t i;
     if (tunnel == NULL)
         return;
@@ -1936,6 +1937,18 @@ void sd_xq_tunnel_shutdown(sd_xq_tunnel *tunnel) {
             tunnel->paths[i].fd = -1;
         }
     }
+}
+
+void sd_xq_tunnel_shutdown(sd_xq_tunnel *tunnel) {
+    if (tunnel == NULL)
+        return;
+    if (!tunnel->io_lock_ready) {
+        sd_xq_tunnel_shutdown_locked(tunnel);
+        return;
+    }
+    pthread_mutex_lock(&tunnel->io_lock);
+    sd_xq_tunnel_shutdown_locked(tunnel);
+    pthread_mutex_unlock(&tunnel->io_lock);
 }
 
 void sd_xq_tunnel_close(sd_xq_tunnel *tunnel) {
