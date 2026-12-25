@@ -43,7 +43,8 @@ run_pattern() {
     return 1
   }
 
-  python3 .github/scripts/engineb_python_noise_oracle_interop.py \
+  # The script lives at repository-root/.github/scripts, not under Slow-Dns-C.
+  python3 ../.github/scripts/engineb_python_noise_oracle_interop.py \
     --pattern "$pattern" --port "$port" --server-pubkey "$pubkey"
 
   if ! wait "$server_pid"; then
