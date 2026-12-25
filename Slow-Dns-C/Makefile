@@ -137,6 +137,10 @@ build/test_noise_kcp: src/blake2s.c src/httpcustom.c src/carrier_registry.c src/
 build/test_noise: src/blake2s.c src/noise.c tests/test_noise.c include/blake2s.h include/noise.h | build
 	$(CC) -Iinclude $(CFLAGS) -Werror src/blake2s.c src/noise.c tests/test_noise.c -lcrypto -lpthread -o $@
 
+# Independent Noise_KK app-lock handshake and encrypted-record interoperability client.
+build/test_noise_kk: src/blake2s.c src/noise.c tests/test_noise_kk.c include/blake2s.h include/noise.h | build
+	$(CC) -Iinclude $(CFLAGS) -Werror src/blake2s.c src/noise.c tests/test_noise_kk.c -lcrypto -lpthread -o $@
+
 build/test_smux: src/smux_v2.c tests/test_smux_v2.c include/smux_v2.h | build
 	$(CC) -Iinclude $(CFLAGS) src/smux_v2.c tests/test_smux_v2.c -lpthread -o $@
 
