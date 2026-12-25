@@ -140,6 +140,8 @@ struct sd_xq_tunnel {
     uint64_t pending_send_work;
     int sender_pump_wakeup;
     int gate_open;
+    int diagnostic_single_flight;
+    int diagnostic_trace;
     unsigned int nxdomain_count;
     uint64_t diag_dns_rcode[16];
     uint64_t diag_dns_truncated;
@@ -479,6 +481,43 @@ static unsigned int sd_xq_env_unsigned(const char *name,
         parsed < minimum || parsed > maximum)
         return fallback;
     return (unsigned int)parsed;
+}
+
+/* Return the connected UDP peer for packet-capture/log correlation. */
+static void sd_xq_peer_text(int fd, char *output, size_t output_capacity) {
+    struct sockaddr_storage peer;
+    socklen_t peer_length = (socklen_t)sizeof(peer);
+    char address[INET6_ADDRSTRLEN];
+    unsigned int port = 0u;
+
+    if (output == NULL || output_capacity == 0u)
+        return;
+    output[0] = '\0';
+    memset(&peer, 0, sizeof(peer));
+    if (getpeername(fd, (struct sockaddr *)&peer, &peer_length) != 0) {
+        (void)snprintf(output, output_capacity, "peer-unavailable");
+        return;
+    }
+    if (peer.ss_family == AF_INET) {
+        const struct sockaddr_in *ipv4 = (const struct sockaddr_in *)&peer;
+        if (inet_ntop(AF_INET, &ipv4->sin_addr, address, sizeof(address)) == NULL) {
+            (void)snprintf(output, output_capacity, "peer-unavailable");
+            return;
+        }
+        port = (unsigned int)ntohs(ipv4->sin_port);
+        (void)snprintf(output, output_capacity, "%s:%u", address, port);
+    } else if (peer.ss_family == AF_INET6) {
+        const struct sockaddr_in6 *ipv6 = (const struct sockaddr_in6 *)&peer;
+        if (inet_ntop(AF_INET6, &ipv6->sin6_addr, address, sizeof(address)) == NULL) {
+            (void)snprintf(output, output_capacity, "peer-unavailable");
+            return;
+        }
+        port = (unsigned int)ntohs(ipv6->sin6_port);
+        (void)snprintf(output, output_capacity, "[%s]:%u", address, port);
+    } else {
+        (void)snprintf(output, output_capacity, "peer-family-%d",
+                       (int)peer.ss_family);
+    }
 }
 
 static int sd_xq_parse_domain(const char *domain, uint8_t *wire,
@@ -1119,7 +1158,8 @@ static void sd_xq_pipeline_fill_sack(
 static int sd_xq_process_answer(sd_xq_tunnel *t,
                                 const uint8_t *wire, size_t wire_len,
                                 uint64_t sent_at_ns, int has_data,
-                                uint16_t data_sequence) {
+                                uint16_t data_sequence, uint16_t dns_id,
+                                size_t path_index) {
     uint8_t decoded[SD_XQ_RUNTIME_PACKET_MAX];
     size_t decoded_len = 0u;
     sd_xq_packet response;
@@ -1131,10 +1171,30 @@ static int sd_xq_process_answer(sd_xq_tunnel *t,
     unsigned int rcode;
 
     if (wire == NULL || wire_len < 12u) {
+        if (t != NULL && t->diagnostic_trace) {
+            fprintf(stderr,
+                    "XQTRACE RX_SHORT mono_ns=%llu path=%zu dns_len=%zu\\n",
+                    (unsigned long long)now_ns, path_index, wire_len);
+        }
         return 0;
     }
 
     rcode = (unsigned int)(wire[3] & 0x0fu);
+    if (t->diagnostic_trace) {
+        char peer[160];
+        sd_xq_peer_text(t->paths[path_index].fd, peer, sizeof(peer));
+        fprintf(stderr,
+                "XQTRACE RX_DNS mono_ns=%llu path=%zu peer=%s dns_id=%u dns_len=%zu dns_flags=0x%04x rcode=%u qd=%u an=%u ns=%u ar=%u request_has_data=%d request_seq=%u\\n",
+                (unsigned long long)now_ns, path_index, peer,
+                (unsigned int)dns_id, wire_len,
+                (unsigned int)(((unsigned int)wire[2] << 8) | wire[3]),
+                rcode,
+                (unsigned int)(((unsigned int)wire[4] << 8) | wire[5]),
+                (unsigned int)(((unsigned int)wire[6] << 8) | wire[7]),
+                (unsigned int)(((unsigned int)wire[8] << 8) | wire[9]),
+                (unsigned int)(((unsigned int)wire[10] << 8) | wire[11]),
+                has_data, (unsigned int)data_sequence);
+    }
     if (rcode != 0u) {
         if (rcode < 16u)
             ++t->diag_dns_rcode[rcode];
@@ -1174,14 +1234,34 @@ static int sd_xq_process_answer(sd_xq_tunnel *t,
         ++t->diag_invalid_xq_packet;
         return 0;
     }
-    if ((response.flags & SD_XQ_FLAG_REJECT) != 0u) {
-        ++t->diag_xq_reject;
+    if (t->diagnostic_trace) {
+        char peer[160];
+        sd_xq_peer_text(t->paths[path_index].fd, peer, sizeof(peer));
         fprintf(stderr,
-                "Engine B XQ RX REJECT: qtype=%u flags=0x%02x counter=%u ack=%u data=%u data_len=%zu\\n",
-                (unsigned int)t->qtype, (unsigned int)response.flags,
+                "XQTRACE RX_XQ mono_ns=%llu path=%zu peer=%s dns_id=%u request_has_data=%d request_seq=%u flags=0x%02x counter=%u ack=%u response_seq=%u response_data_len=%zu\\n",
+                (unsigned long long)now_ns, path_index, peer,
+                (unsigned int)dns_id, has_data,
+                (unsigned int)data_sequence,
+                (unsigned int)response.flags,
                 (unsigned int)response.counter,
                 (unsigned int)response.cumulative_ack,
-                (unsigned int)response.data_sequence, response.data_len);
+                (unsigned int)response.data_sequence,
+                response.data_len);
+    }
+    if ((response.flags & SD_XQ_FLAG_REJECT) != 0u) {
+        ++t->diag_xq_reject;
+        {
+            char peer[160];
+            sd_xq_peer_text(t->paths[path_index].fd, peer, sizeof(peer));
+            fprintf(stderr,
+                    "Engine B XQ RX REJECT: dns_id=%u path=%zu peer=%s request_has_data=%d request_seq=%u qtype=%u flags=0x%02x counter=%u ack=%u data=%u data_len=%zu\\n",
+                    (unsigned int)dns_id, path_index, peer, has_data,
+                    (unsigned int)data_sequence, (unsigned int)t->qtype,
+                    (unsigned int)response.flags,
+                    (unsigned int)response.counter,
+                    (unsigned int)response.cumulative_ack,
+                    (unsigned int)response.data_sequence, response.data_len);
+        }
         sd_xq_set_error(t, "Engine B returned XQ REJECT");
         atomic_store(&t->stopped, 1);
         return -2;
@@ -1548,6 +1628,35 @@ static int sd_xq_pipeline_send_data(
         return -1;
     }
 
+    if (t->diagnostic_trace) {
+        size_t path_index;
+        char payload_prefix[17];
+        size_t prefix_len = item->payload_len < 8u ? item->payload_len : 8u;
+        size_t byte_index;
+        memset(payload_prefix, 0, sizeof(payload_prefix));
+        for (byte_index = 0u; byte_index < prefix_len; ++byte_index) {
+            (void)snprintf(payload_prefix + byte_index * 2u,
+                           sizeof(payload_prefix) - byte_index * 2u,
+                           "%02x", (unsigned int)item->payload[byte_index]);
+        }
+        for (path_index = 0u; path_index < t->path_count; ++path_index) {
+            if (request.sent_mask[path_index] != 0u) {
+                char peer[160];
+                sd_xq_peer_text(t->paths[path_index].fd, peer, sizeof(peer));
+                fprintf(stderr,
+                        "XQTRACE TX_DATA mono_ns=%llu dns_id=%u path=%zu peer=%s qtype=%u flags=0x%02x counter=%u ack=%u seq=%u payload_len=%zu payload_prefix=%s retransmission=%d tail_probe=%d\\n",
+                        (unsigned long long)now_ns, (unsigned int)dns_id,
+                        path_index, peer, (unsigned int)t->qtype,
+                        (unsigned int)packet.flags,
+                        (unsigned int)packet.counter,
+                        (unsigned int)packet.cumulative_ack,
+                        (unsigned int)packet.data_sequence,
+                        item->payload_len, payload_prefix,
+                        retransmission, tail_probe);
+            }
+        }
+    }
+
     request.dns_id = dns_id;
     request.sequence = item->sequence;
     request.has_data = 1;
@@ -1833,15 +1942,18 @@ static int sd_xq_pipeline_handle_rx_locked(
         uint16_t response_id = (uint16_t)(
             ((uint16_t)event->data[0] << 8) | (uint16_t)event->data[1]);
         size_t k;
+        int matched = 0;
         for (k = 0u; k < t->request_capacity; ++k) {
             sd_xq_runtime_request *request = &t->requests[k];
             int result;
             if (!request->active || request->dns_id != response_id ||
                 request->sent_mask[path_index] == 0u)
                 continue;
+            matched = 1;
             result = sd_xq_process_answer(
                 t, event->data, event->length,
-                request->sent_at_ns, request->has_data, request->sequence);
+                request->sent_at_ns, request->has_data, request->sequence,
+                response_id, path_index);
             if (result < 0)
                 return result;
             if (result == 1) {
@@ -1853,6 +1965,24 @@ static int sd_xq_pipeline_handle_rx_locked(
             }
             break;
         }
+        if (!matched && t->diagnostic_trace) {
+            char peer[160];
+            sd_xq_peer_text(path->fd, peer, sizeof(peer));
+            fprintf(stderr,
+                    "XQTRACE RX_UNMATCHED mono_ns=%llu path=%zu peer=%s dns_id=%u dns_len=%zu dns_flags=0x%04x\\n",
+                    (unsigned long long)event->received_at_ns,
+                    path_index, peer, (unsigned int)response_id,
+                    event->length,
+                    (unsigned int)(((unsigned int)event->data[2] << 8) |
+                                   event->data[3]));
+        }
+    } else if (t->diagnostic_trace) {
+        char peer[160];
+        sd_xq_peer_text(path->fd, peer, sizeof(peer));
+        fprintf(stderr,
+                "XQTRACE RX_SHORT mono_ns=%llu path=%zu peer=%s dns_len=%zu\\n",
+                (unsigned long long)event->received_at_ns,
+                path_index, peer, event->length);
     }
     return 0;
 }
@@ -1953,6 +2083,8 @@ static int sd_xq_pipeline_fill_outbound(sd_xq_tunnel *t,
         return -1;
 
     while (*send_budget != 0u && t->outbound_head != NULL &&
+           (!t->diagnostic_single_flight ||
+            t->sender.outstanding_count == 0u) &&
            t->sender.outstanding_count < t->sender.window_size &&
            (!include_sack ||
             sd_xq_pipeline_request_count(t) < t->maxout_bytes) &&
@@ -2433,6 +2565,10 @@ sd_xq_tunnel *sd_xq_tunnel_open(const char *resolvers_csv,
     if (t->timeout_ms < 250u || t->timeout_ms > 10000u)
         t->timeout_ms = SD_XQ_RUNTIME_DEFAULT_TIMEOUT_MS;
     t->maxout_bytes = sd_xq_env_unsigned("SC_XQ_MAXOUT", 512u, 1u, 4096u);
+    t->diagnostic_single_flight =
+        sd_xq_env_unsigned("SC_XQ_SINGLE_FLIGHT", 0u, 0u, 1u) != 0u;
+    t->diagnostic_trace =
+        sd_xq_env_unsigned("SC_XQ_TRACE", 0u, 0u, 1u) != 0u;
     window_size = sd_xq_env_unsigned("SC_XQ_WINDOW", 2048u, 16u, 8192u);
     sockets_per_resolver = paths_per_resolver != 0u
                            ? paths_per_resolver
@@ -2455,6 +2591,25 @@ sd_xq_tunnel *sd_xq_tunnel_open(const char *resolvers_csv,
         sd_xq_stamp_device_tag(t->client_id) != 0) {
         sd_xq_set_error(t, "could not create or stamp Engine B ClientID");
         goto fail;
+    }
+    if (t->diagnostic_trace) {
+        size_t client_index;
+        char client_id_hex[17];
+        for (client_index = 0u; client_index < sizeof(t->client_id); ++client_index) {
+            (void)snprintf(client_id_hex + client_index * 2u,
+                           sizeof(client_id_hex) - client_index * 2u,
+                           "%02x", (unsigned int)t->client_id[client_index]);
+        }
+        fprintf(stderr,
+                "XQTRACE SESSION mono_ns=%llu client_id=%s qtype=%u single_flight=%s maxout=%zu\\n",
+                (unsigned long long)sd_xq_now_ns(), client_id_hex,
+                (unsigned int)t->qtype,
+                t->diagnostic_single_flight ? "yes" : "no",
+                t->maxout_bytes);
+    }
+    if (t->diagnostic_single_flight) {
+        fprintf(stderr,
+                "XQ diagnostic single-flight enabled: next DATA waits for cumulative ACK of current DATA.\\n");
     }
 
     if (sd_xq_sender_init(&t->sender, 0u, window_size) != 0) {
