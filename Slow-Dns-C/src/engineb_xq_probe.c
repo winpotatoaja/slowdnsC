@@ -255,7 +255,7 @@ int main(int argc, char **argv) {
     }
 
     if (ensure_device_tag_env() != 0) {
-        fprintf(stderr, "Could not generate the Engine B device tag.\\n");
+        fprintf(stderr, "Could not generate the Engine B device tag.\n");
         goto done;
     }
 
