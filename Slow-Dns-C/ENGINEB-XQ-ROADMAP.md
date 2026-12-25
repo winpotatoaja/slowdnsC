@@ -504,3 +504,21 @@ The job was confirmed created and in progress before the temporary push-trigger 
 - If C reports a correlated response but the widened PCAP still has no inbound frame, inspect the captured packet/drop statistics and socket diagnostics before changing protocol code.
 
 No packet codec, Noise implementation, Android identity, legacy Go code, or production default behavior was changed for this experiment.
+
+
+### Single-flight live result — 2026-12-25
+
+[Run #51821465397](https://github.com/winpotatoaja/slowdnsC/actions/runs/51821465397) completed its diagnostic job with the expected nonzero probe result after reaching the live server. The build and AUTO preflight passed; the XQ trace now distinguishes the two initial DATA writes:
+
+- AUTO TXT succeeded with a zero-byte discovery answer.
+- DATA `seq=0`, DNS ID `1`, counter `1`, payload length 2 (`00 30`) was sent.
+- The authoritative response for DNS ID `1` was accepted as XQ flags `0x00`, cumulative ACK `1`, confirming the prefix DATA sequence 0 was acknowledged.
+- Only after that ACK did C send DATA `seq=1`, DNS ID `2`, counter `2`, payload length 48 (Noise message 1).
+- No correlated receive event for DNS ID `2` was logged. About 903 ms later the native tail-probe logic retransmitted the same DATA sequence `1` using DNS ID `3`, counter `3`.
+- The C receive path then processed a DNS response from its connected peer `129.226.95.101:53`, DNS ID `3`, with XQ flags `0x04` REJECT, correlated to request sequence `1`.
+
+**Conclusion:** sequence 0 is not rejected. The terminal REJECT is correlated to the retry/tail-probe request for sequence 1 after the 48-byte Noise message 1 had been sent. The current evidence moves the leading candidate toward the Noise message/pattern/identity or the handling of the retransmitted sequence 1; it still does not prove that the cryptographic authentication itself caused REJECT. The first DNS ID 2 request has no correlated response in the C log, so do not claim the first sequence-1 attempt was explicitly rejected.
+
+The expanded PCAP still omits the later retry and REJECT frames even though C logs the received DNS ID 3 response. The tcpdump summary reports 14 packets received by filter and 0 packets dropped by kernel, while the saved PCAP has 10 frames (five duplicated packet observations across `any`). The C trace includes the peer and matching DNS ID, so an alternate response source is not supported by this evidence. The capture completeness issue remains unresolved; inspect the tcpdump shutdown/capture path separately, without holding up protocol-level interpretation from the receive trace.
+
+**Next discriminator:** test Noise_KK only through an operator-authorized `ENGINEB_CLIENT_STATIC_KEY` (32 raw bytes or 64 hex characters), never by extracting or reconstructing a private key from the APK. Keep the same direct endpoint, one UDP path, single-flight setting and trace. If KK receives an XQ response with DATA/ACK and completes Noise, the prior NK failure is strongly attributable to the pattern/identity mismatch. If KK also receives REJECT on request sequence 1, investigate the XQ body/retransmission semantics or whether the supplied authorized identity matches this server. No XQ packet codec change is justified yet.
