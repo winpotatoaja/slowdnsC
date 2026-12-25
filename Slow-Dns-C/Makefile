@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Wpedantic
 CPPFLAGS += -Ivendor/kcp
 .PHONY: test clean engineb-xq-runtime
-all: build/test_blake2s build/slowdns build/test_httpcustom build/test_autosc_carriers build/test_autosc_dns build/test_autosc_udp_interop build/test_autosc_go_udp_client build/autosc_reference_server build/test_autosc_calibration build/test_xq_packet build/test_xq_receiver build/test_xq_sender build/test_xq_endpoint build/test_xq_paths build/test_xq_upload_window build/test_xq_record_type build/test_xq_carrier build/test_xq_qname build/test_xq_dns_query build/test_xq_dns_response build/test_httpcustom_udp build/test_kcp build/test_kcp_interop build/test_kcp_tunnel build/test_noise_kcp build/test_noise build/test_noise_kk build/test_smux build/test_smux_session build/test_smux_keepalive
+all: build/test_blake2s build/slowdns build/test_httpcustom build/test_autosc_carriers build/test_autosc_dns build/test_autosc_udp_interop build/test_autosc_go_udp_client build/autosc_reference_server build/test_autosc_calibration build/test_xq_packet build/test_xq_receiver build/test_xq_sender build/test_xq_endpoint build/test_xq_paths build/test_xq_upload_window build/test_xq_record_type build/test_xq_carrier build/test_xq_qname build/test_xq_dns_query build/test_xq_dns_response build/test_xq_runtime_stress build/test_httpcustom_udp build/test_kcp build/test_kcp_interop build/test_kcp_tunnel build/test_noise_kcp build/test_noise build/test_noise_kk build/test_smux build/test_smux_session build/test_smux_keepalive
 
 test: all
 	./build/test_blake2s
@@ -24,6 +24,7 @@ test: all
 	./build/test_xq_qname
 	./build/test_xq_dns_query
 	./build/test_xq_dns_response
+	./build/test_xq_runtime_stress
 	./tests/run_httpcustom_udp.sh
 	./build/test_kcp
 	./tests/run_kcp_interop.sh
@@ -122,6 +123,11 @@ build/test_xq_dns_query: src/xq_dns_query.c src/xq_qname.c src/xq_record_type.c 
 # Experimental Engine B XQ DNS response decoder; host-only, not linked into slowdns.
 build/test_xq_dns_response: src/xq_dns_response.c src/xq_record_type.c tests/test_xq_dns_response.c include/xq_dns_response.h include/xq_record_type.h | build
 	$(CC) -Iinclude $(CFLAGS) -Werror src/xq_dns_response.c src/xq_record_type.c tests/test_xq_dns_response.c -o $@
+
+# Integrated Engine B runtime stress: multiple UDP paths, timeout/fallback,
+# bounded receive-queue backpressure/recovery, and shutdown while producers block.
+build/test_xq_runtime_stress: src/xq_tunnel.c src/xq_packet.c src/xq_receiver.c src/xq_sender.c src/xq_paths.c src/xq_upload_window.c src/xq_record_type.c src/xq_carrier.c src/xq_qname.c src/xq_dns_query.c src/xq_dns_response.c src/blake2s.c tests/test_xq_runtime_stress.c include/xq_tunnel.h | build
+	$(CC) -Iinclude -Ivendor/kcp $(CFLAGS) -DSD_XQ_TESTING -Wno-unused-parameter -Werror src/xq_tunnel.c src/xq_packet.c src/xq_receiver.c src/xq_sender.c src/xq_paths.c src/xq_upload_window.c src/xq_record_type.c src/xq_carrier.c src/xq_qname.c src/xq_dns_query.c src/xq_dns_response.c src/blake2s.c tests/test_xq_runtime_stress.c -lcrypto -lpthread -o $@
 
 build/test_kcp_interop: vendor/kcp/ikcp.c vendor/kcp/ikcp.h tests/test_kcp_interop.c | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) vendor/kcp/ikcp.c tests/test_kcp_interop.c -o $@
