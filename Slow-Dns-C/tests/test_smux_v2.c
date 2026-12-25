@@ -18,11 +18,11 @@ int main(void) {
     int eof = 0;
     unsigned long port = 39282u;
     const char *port_env = getenv("SMUX_TEST_PORT");
-    if (port_env != NULL && *port_env != '\\0') {
+    if (port_env != NULL && *port_env != 0) {
         char *end = NULL;
         errno = 0;
         port = strtoul(port_env, &end, 10);
-        assert(errno == 0 && end != port_env && *end == '\\0' &&
+        assert(errno == 0 && end != port_env && *end == 0 &&
                port > 0u && port <= 65535u);
     }
     assert((fd = socket(AF_INET, SOCK_STREAM, 0)) >= 0);
