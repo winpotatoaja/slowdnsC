@@ -23,6 +23,18 @@ Known flags: DATA `0x01`, SACK `0x02`, REJECT `0x04`, STATE `0x08`, COUNTER `0x1
 
 The packet codec committed in this branch matches this layout. Its tests establish encoder/parser consistency, not server interoperability.
 
+## Endpoint COUNTER, STATE, and REJECT behavior
+
+The endpoint control-flag behavior is recovered in [ENGINEB-XQ-ENDPOINT-COUNTER-STATE-REJECT.md](ENGINEB-XQ-ENDPOINT-COUNTER-STATE-REJECT.md).
+
+- The regular `main.newXqTunnel` path calls `xq.NewEndpoint` with its boolean counter/state option enabled.
+- Outbound `Endpoint.Build` adds COUNTER (`0x10`) and increments a 16-bit field before serializing each packet. The first value is 1.
+- `xq.Parse` decodes an incoming COUNTER field, but `Endpoint.HandlePacket` and `xqTunnel.handleAnswer` do not use it to deduplicate, reject replays, or order packets. The server's handling of client counters is not established.
+- With the endpoint option enabled, a successfully handled packet overwrites the endpoint's peer-state boolean with the packet's STATE (`0x08`) bit. A packet without STATE resets it to false. No subsequent read of that stored field was found in the inspected endpoint package functions; this state does not control the recovered ACK/DATA scheduling path.
+- REJECT (`0x04`) is checked before ACK/DATA processing. The endpoint increments its reject statistic and returns an error. The enclosing tunnel handler closes the XQ tunnel when endpoint handling returns that error.
+
+The C runtime already emits the native 16-bit outbound counter and ignores incoming counter values after parsing. It now mirrors the last valid peer STATE bit and exposes it via `sd_xq_tunnel_peer_state()`. Its REJECT path remains terminal and returns before ACK/DATA/STATE handling. The C changes are source-reviewed but not rebuilt or validated in CI in this phase.
+
 ## Confirmed inbound DNS response decoding
 
 The client-side `dns.DecodeTunnelResponse` routine parses the complete DNS message and applies the following validations before extracting a payload:
