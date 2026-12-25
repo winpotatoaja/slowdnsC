@@ -1298,7 +1298,6 @@ static int sd_xq_pipeline_send_data(
         return -1;
     }
     memcpy(request.query, query, query_len);
-    request.active = 1;
     item->last_sent_at_ns = now_ns;
     *request_slot = request;
     return 0;
