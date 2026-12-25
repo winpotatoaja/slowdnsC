@@ -1,6 +1,11 @@
 name: Engine B DNS delegation and AUTO carrier preflight
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/engineb-dns-candidate-discovery.yml"
   workflow_dispatch:
     inputs:
       slowdns_suffix:
@@ -30,8 +35,8 @@ jobs:
 
       - name: Trace current child delegation and query the delegated target
         env:
-          SLOWDNS_SUFFIX: ${{ inputs.slowdns_suffix }}
-          PARENT_ZONE: ${{ inputs.parent_zone }}
+          SLOWDNS_SUFFIX: ${{ inputs.slowdns_suffix || 'ns-sgt.vipreem.my.id' }}
+          PARENT_ZONE: ${{ inputs.parent_zone || 'vipreem.my.id' }}
         shell: bash
         run: |
           set -euo pipefail
