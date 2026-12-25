@@ -63,7 +63,7 @@ The experimental runtime now has a per-write event pump in `sd_xq_tunnel_write_b
 - When all DATA DNS transactions have completed but sender items still await further ACK/SACK progress, the pump emits an ACK/control query to solicit an updated peer state.
 - The whole write-side pump runs while holding the existing XQ state lock. It does not create a new background thread or allow several workers to mutate the sender concurrently. Incoming DATA is placed in the existing receiver queue for the smux read callback.
 
-This is a meaningful architectural change from the previous synchronous one-segment exchange. It is not yet a complete copy of the native goroutine topology. The smux read callback still uses short serialized control polls when no writer owns the pump; a continuously running independent receive/timer worker is not present. The native per-path read-error classification and 100 ms–2 s backoff are modeled directly on the C sockets, but the higher-level channel/read-loop topology is intentionally collapsed into the serialized poller. Tail-probe emission is now connected to the write pump, but its execution has a C-side bound of four overlapping DNS correlation records per DATA sequence. Exact native concurrency arbitration remains open.
+This is a meaningful architectural change from the previous synchronous one-segment exchange. It is not yet a complete copy of the native goroutine topology. The C runtime now has an independent 25 ms timer thread for the native 125-second initial gate and 60-second oldest-slot age guards; it uses `trylock` so it does not contend with the serialized I/O pump. The separate `3*SRTT` (500 ms–3 s, 1 s before RTT initialization) timer/pump arbitration is not yet reproduced. The smux read callback still uses short serialized control polls when no writer owns the pump; per-path UDP reads and DNS reply handling remain in that poller rather than a dedicated receive worker. Tail-probe emission is connected to the write pump, with a C-side bound of four overlapping DNS correlation records per DATA sequence. Exact native concurrency arbitration remains open.
 
 ## Resolver receive failure and retry behavior
 
@@ -75,7 +75,7 @@ The ARM64 `multiUDPConn.readLoop` is mapped to `0x714140` (`sc_multi_udp.go:90`)
 - A successful read resets the next error backoff to 100 ms and marks the path responsive again. Therefore expiry of the backoff alone does not reactivate a path; only a successful datagram refreshes the 15-second eligibility timestamp.
 - The outer `xqTunnel.recvLoop` has its own 100 ms to 2 s error backoff around `multiUDPConn.ReadFrom`. In the C runtime, direct per-socket polling replaces that intermediate channel/read-loop layer; the per-path error/backoff behavior is applied directly to each UDP socket.
 
-The disassembly also distinguishes this read retry from DATA retransmission. `sendLocked` sends a DNS datagram through the multi-UDP writer; XQ DATA retransmission is scheduled later by the sender's ACK/SACK loss queue and its RTO/watermark gates. The native path does not resend a DATA packet merely because a local per-query DNS deadline elapsed. Accordingly, the C pump lets a DNS transaction deadline expire only to release its local response-correlation slot.
+The disassembly also distinguishes this read retry from DATA retransmission. `sendLocked` sends a DNS datagram through the multi-UDP writer; XQ DATA retransmission is scheduled later by the sender's ACK/SACK loss queue and its RTO/watermark gates. The native path does not resend a DATA packet merely because a local per-query DNS deadline elapsed. Accordingly, the C pump lets a DNS transaction deadline expire only to release its local response-correlation slot. Pre-gate DNS responses with RCODE=NXDOMAIN are now counted before XQ decoding; the third such answer marks the diagnostic tunnel stopped.
 
 C implementation in `src/xq_tunnel.c` now:
 - tracks `read_backoff_ns`, `read_retry_at_ns`, and terminal closed-read state per UDP path;
@@ -101,7 +101,7 @@ The next meaningful engineering boundary is native parity and end-to-end validat
 
 - verify the integrated build of the current resolver read-backoff revision;
 - verify the new integrated build of the native tail-probe candidate/emission and overlapping DNS-correlation lifecycle;
-- clarify how the native independent receive/timer workers interact with write scheduling, beyond the C serialized poller;
+- recover and implement the native `3*SRTT` timer/pump arbitration separately from the 25 ms lifecycle thread, then split DNS receive ownership from the writer without allowing multiple readers on the same UDP socket;
 - compare multi-path failure and concurrent delivery behavior against the native runtime;
 - complete one real Engine B exchange: AUTO/fixed-QTYPE DNS carrier → XQ DATA/ACK → authenticated Noise_KK → smux v2 → SSH identification banner.
 
