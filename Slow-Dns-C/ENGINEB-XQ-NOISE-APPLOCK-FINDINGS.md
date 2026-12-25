@@ -1,0 +1,75 @@
+# Engine B XQ Noise mode and 1FTunnel app-lock findings
+
+**APK:** 1FTunnel v0.7.26 build 152  
+**APK SHA-256:** `518d5ff51d47542d7cb7f44f6ba9426aafcddcfb858ebb7954eec5c227214819`  
+**ARM64 `libdnstt.so` SHA-256:** `d4159e146a04cf8a9f1efa06efdcb41b6194effa30b1c8ecfb0e0db62c6c6527`
+
+This note distinguishes the normal anonymous Noise handshake from the optional 1FTunnel application identity mode. It deliberately does not reproduce the application's private key or its obfuscation material.
+
+## 1. Cipher suite and prologue
+
+The native client uses the Noise cipher suite:
+
+`Noise_25519_ChaChaPoly_BLAKE2s`
+
+The protocol-name string and transcript prologue are selected independently. The prologue remains the exact byte string:
+
+`dnstt 2020-04-13`
+
+The ordinary client pattern is `Noise_NK_25519_ChaChaPoly_BLAKE2s`.
+
+## 2. Conditional app-lock mode is KK, not IK
+
+The native `noise.NewClient` function calls `scClientStaticKeypair()`. If that helper reports an available client static keypair, the function changes the handshake pattern to `noise.HandshakeKK` and installs that keypair as the initiator's static key. If the helper reports false, the initial `HandshakeNK` configuration remains in use.
+
+The matching app-lock source implementation identifies the static key as a 1FTunnel application identity:
+- the app client has a 32-byte Curve25519 static private key, stored in the native library in XOR-obfuscated form;
+- the matching application static public key is configured on the server side;
+- both static keys are Noise pre-messages, so their public values are mixed into the transcript before handshake messages;
+- the app-lock client derives an additional static-static DH value and authenticates with Noise_KK.
+
+This is **Noise_KK**, not Noise_IK. The private key is not a field in the SSH SlowDNS URI and is not the value of `slowdnskey`. The latter remains the server's Noise public key used by the base NK configuration.
+
+The helper is gated by a separate client app-lock boolean. The inspected `scRunXQ` → `xqDial` → `noise.NewClient` call chain forwards that boolean into the app-lock setup, but the top-level call-site value has not yet been proven for every Android execution path. Consequently this analysis does not claim that all 1FTunnel sessions always use KK. The C API keeps NK as the default and requires an explicit call for KK.
+
+## 3. KK wire layout
+
+The Noise_KK pattern is:
+
+- initiator pre-message: `S`;
+- responder pre-message: `S`;
+- message 1: `E, es, ss`;
+- message 2: `E, ee, se`.
+
+For an empty handshake payload:
+- NK message 1 is 32-byte initiator ephemeral public key plus a 16-byte AEAD tag: 48 bytes;
+- KK message 1 is also 48 bytes;
+- the two 32-byte static public keys are pre-messages, not extra bytes on the wire. The additional `ss` operation mixes DH output into the handshake key schedule and changes the tag/transcript, not the frame length;
+- the empty-payload responder message 2 is also 48 bytes in both patterns. Its authentication material differs because KK additionally mixes `se`.
+
+Therefore frame length alone cannot distinguish NK from KK. A captured 48-byte message 1 is not evidence that app-lock is disabled.
+
+Both patterns retain the same two-byte big-endian Noise-message length prefix, the same prologue, and the same cipher suite. After the handshake, the existing encrypted record framing remains unchanged: two-byte big-endian ciphertext length and a 16-byte ChaChaPoly tag.
+
+## 4. C implementation
+
+The experimental C Noise module now provides two explicit client entry points:
+
+- `sd_noise_client_handshake()`: ordinary Noise_NK, unchanged as the default.
+- `sd_noise_client_handshake_kk()`: Noise_KK using a caller-supplied 32-byte client static private key. The implementation derives the public half itself and does not print or persist the key.
+
+The Engine B session layer also exposes:
+- `sd_engineb_xq_session_open()` for NK;
+- `sd_engineb_xq_session_open_kk()` for the optional KK app-lock path.
+
+No application private key, XOR pad, or reconstructed key bytes are committed to this repository. A caller must supply the correct key from an authorized, secure source, and the server must be configured with its matching app public key. KK will fail authentication when either side does not have the corresponding identity material.
+
+## 5. Remaining evidence boundaries
+
+- The static client control flow confirms the existence of the conditional NK/KK selection.
+- The source-level app-lock implementation in the related dnstt reconstruction documents a server that tries KK first and can retain NK compatibility unless strict app-lock mode is enabled. That source-side policy is useful corroboration, but does not independently prove the exact configuration of every deployed Engine B server.
+- The exact boolean passed by all Android top-level paths into `scRunXQ` has not yet been established. Do not assume KK is always selected.
+- The C KK implementation is source-only in this phase. It has not been rebuilt, tested against the Go oracle, or validated against a live Engine B server.
+- Earlier successful C Noise oracle coverage established NK only. It does not validate the new KK branch.
+
+The XQ/Noise experiment remains host-side and is not linked into `build/slowdns`, OpenWrt packages, or production DNSTT/KCP.
