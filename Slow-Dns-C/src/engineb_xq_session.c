@@ -45,10 +45,12 @@ static void sd_engineb_noise_transport_close(void *ctx) {
     free(transport);
 }
 
-sd_smux_session *sd_engineb_xq_session_open(
+static sd_smux_session *sd_engineb_xq_session_open_internal(
     const char *resolvers_csv,
     const char *domain_suffix,
     const uint8_t server_noise_public_key[32],
+    const uint8_t *client_static_private_key,
+    int use_kk,
     const char *qtype_label,
     unsigned int paths_per_resolver,
     unsigned int dns_timeout_ms) {
@@ -63,7 +65,8 @@ sd_smux_session *sd_engineb_xq_session_open(
     sd_smux_session *session;
 
     if (resolvers_csv == NULL || domain_suffix == NULL ||
-        server_noise_public_key == NULL || qtype_label == NULL)
+        server_noise_public_key == NULL || qtype_label == NULL ||
+        (use_kk && client_static_private_key == NULL))
         return NULL;
 
     transport = (sd_engineb_xq_transport *)calloc(1, sizeof(*transport));
@@ -79,11 +82,25 @@ sd_smux_session *sd_engineb_xq_session_open(
     }
 
     xq_io = sd_xq_tunnel_io(transport->tunnel);
-    if (sd_noise_client_handshake(&transport->noise, &xq_io,
-                                  server_noise_public_key) != 0) {
+    if (use_kk) {
+        if (sd_noise_client_handshake_kk(
+                &transport->noise, &xq_io, server_noise_public_key,
+                client_static_private_key) != 0) {
+            const char *detail = sd_xq_tunnel_last_error(transport->tunnel);
+            fprintf(stderr, "Engine B Noise KK over XQ failed: %s\\n",
+                    detail != NULL && detail[0] != '\\0'
+                        ? detail : "no XQ transport detail (timeout or Noise authentication failure)");
+            sd_noise_clear(&transport->noise);
+            sd_xq_tunnel_close(transport->tunnel);
+            free(transport);
+            return NULL;
+        }
+    } else if (sd_noise_client_handshake(
+                   &transport->noise, &xq_io,
+                   server_noise_public_key) != 0) {
         const char *detail = sd_xq_tunnel_last_error(transport->tunnel);
-        fprintf(stderr, "Engine B Noise NK over XQ failed: %s\n",
-                detail != NULL && detail[0] != '\0'
+        fprintf(stderr, "Engine B Noise NK over XQ failed: %s\\n",
+                detail != NULL && detail[0] != '\\0'
                     ? detail : "no XQ transport detail (timeout or Noise authentication failure)");
         sd_noise_clear(&transport->noise);
         sd_xq_tunnel_close(transport->tunnel);
@@ -98,4 +115,30 @@ sd_smux_session *sd_engineb_xq_session_open(
      */
     session = sd_smux_session_open_transport(transport, &transport_ops, 0u);
     return session;
+}
+
+sd_smux_session *sd_engineb_xq_session_open(
+    const char *resolvers_csv,
+    const char *domain_suffix,
+    const uint8_t server_noise_public_key[32],
+    const char *qtype_label,
+    unsigned int paths_per_resolver,
+    unsigned int dns_timeout_ms) {
+    return sd_engineb_xq_session_open_internal(
+        resolvers_csv, domain_suffix, server_noise_public_key,
+        NULL, 0, qtype_label, paths_per_resolver, dns_timeout_ms);
+}
+
+sd_smux_session *sd_engineb_xq_session_open_kk(
+    const char *resolvers_csv,
+    const char *domain_suffix,
+    const uint8_t server_noise_public_key[32],
+    const uint8_t client_static_private_key[32],
+    const char *qtype_label,
+    unsigned int paths_per_resolver,
+    unsigned int dns_timeout_ms) {
+    return sd_engineb_xq_session_open_internal(
+        resolvers_csv, domain_suffix, server_noise_public_key,
+        client_static_private_key, 1, qtype_label,
+        paths_per_resolver, dns_timeout_ms);
 }
