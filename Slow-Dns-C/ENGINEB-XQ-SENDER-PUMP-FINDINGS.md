@@ -45,10 +45,23 @@ The recovered client divides the transmit work into four stages:
 1. `Write`/`queueLocked` enqueue application bytes into the sender's outgoing byte queue. The caller does not own a one-write-at-a-time DNS/ACK loop.
 2. `tick` is the scheduling owner: after lifecycle and reply-watchdog checks, it waits through a select/notification path whose timer interval is `3*SRTT` clamped to 500 ms–3 s (1 s before RTT initialization), then drains sender work through the endpoint/pump path.
 3. `pumpLocked` reads the first word of the map at tunnel offset `0xf0`. `handleAnswer` uses that same map with the DNS transaction ID as its key, so the first word is the number of pending DNS request correlations, not an application-read byteQueue length. The first pass calls `sendLocked(true)` while `len(pendingDNS) < SC_XQ_MAXOUT + adaptiveWindow`.
-4. If the native pending-work counter remains positive and `len(pendingDNS) < SC_XQ_MAXOUT`, `pumpLocked` runs a second pass through `sendLocked(false)`. `Endpoint.Build(true)` skips `Receiver.AppendSack`; the false branch may append a SACK page. Thus the two thresholds bound concurrent unanswered DNS transactions, and the lower pass is the SACK-capable mode.
-4. `sendLocked` serializes each selected XQ DATA/control packet, builds the native masked carrier, Base32 QNAME, and DNS request, then dispatches it over the configured resolver paths.
+4. The pump reads a separate pending-work counter at tunnel offset `0x100`. Each successful `sendLocked(true)` consumes one unit and the first pass repeats while work remains and the pending-DNS map count stays below `SC_XQ_MAXOUT + adaptiveWindow`.
+5. If pending work remains and `len(pendingDNS) < SC_XQ_MAXOUT`, `pumpLocked` runs a second pass through `sendLocked(false)`; each successful send there also consumes one unit. When neither pass can produce another eligible send, the pump clears the pending-work counter and signals its waiters.
+6. `Endpoint.Build(true)` skips `Receiver.AppendSack`; the false branch may append a SACK page. Thus the two DNS-map thresholds bound unanswered DNS transactions, while the separate pending-work counter limits how many successful sends the current pump invocation is asked to perform.
+7. `sendLocked` serializes each selected XQ DATA/control packet, builds the native masked carrier, Base32 QNAME, and DNS request, then dispatches it over the configured resolver paths.
 
 The adaptive allowance is updated in 256-reply batches and clamped to 0–1536; `SC_XQ_MAXOUT` defaults to 512. Together they form the maximum concurrent pending-DNS map count for the first pass. They are not a cap on `sender.in_flight_bytes` and are distinct from the sequence-slot window `SC_XQ_WINDOW`, which defaults to 2048.
+
+### Pending-work counter: directly observed, triggers partly open
+
+The same verified ARM64 binary identifies the pending-work field at tunnel offset `0x100` and shows its consumption in `pumpLocked`:
+
+- Each successful `sendLocked(true)` consumes one pending-work unit; the first pass repeats while the counter remains positive and the pending-DNS map count stays below `MAXOUT + adaptiveWindow`.
+- The second `sendLocked(false)` pass is entered only when pending work remains and the map count is below `MAXOUT`. A successful send consumes one unit there as well.
+- When neither pass can produce another eligible send, the counter is reset and the pump notifies its waiters.
+- In `tick`, the DNS-request expiry path removes the expired DNS-ID entry, increments the separate timeout statistic at tunnel offset `0x1a0`, and increments pending work at `0x100`. Additional increments occur in two earlier conditional scheduler branches (`0x718140` and `0x718164`); their exact event predicates still need to be named from the surrounding control flow.
+
+This establishes that pending work is neither a byte count nor the size of the pending-DNS map. It is a separate send-work counter produced by the native tick/maintenance path and consumed one successful send at a time. The C pump currently uses a boolean `run_sender` wakeup and fills as much of the current window as its DNS concurrency gates allow; that is not yet equivalent to native per-send work-credit accounting. Do not substitute outbound queue bytes or active DNS-request count for this field.
 
 The important architectural point is that the native path can keep several sender slots outstanding and can choose FIFO SACK-loss candidates independently from new queued DATA. It is not a simple loop that sends one segment and synchronously waits for its ACK before taking the next stream chunk.
 
