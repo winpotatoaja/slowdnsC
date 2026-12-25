@@ -162,29 +162,23 @@ done:EVP_PKEY_CTX_free(c);EVP_PKEY_free(sk);EVP_PKEY_free(pk);return rc;
 static int write_all(const sd_io*io,const uint8_t*p,size_t n){size_t o=0;while(o<n){ssize_t z=io->write(io->ctx,p+o,n-o);if(z<=0)return -1;o+=(size_t)z;}return 0;}
 static int read_all(const sd_io*io,uint8_t*p,size_t n){size_t o=0;while(o<n){ssize_t z=io->read(io->ctx,p+o,n-o);if(z<=0)return -1;o+=(size_t)z;}return 0;}
 static int write_msg(const sd_io *io, const uint8_t *p, size_t n) {
-    uint8_t *frame;
-    int result;
+    uint8_t prefix[2];
 
     if (io == NULL || io->write == NULL || (p == NULL && n != 0u) ||
-        n > UINT16_MAX || n > SIZE_MAX - 2u)
+        n > UINT16_MAX)
         return -1;
 
     /*
-     * Keep the Noise length prefix and payload in one XQ stream write.
-     * The native Engine B client queues a complete framed Noise message;
-     * splitting these into two immediate DNS/XQ writes changes the first
-     * flight from one DATA chunk into two independently sequenced chunks.
+     * The native Noise stream adapter calls XQ Write twice: first for the
+     * two-byte big-endian length, then for the message body. Keep these as
+     * separate transport writes so XQ receives the same pump opportunities.
      */
-    frame = (uint8_t *)malloc(n + 2u);
-    if (frame == NULL)
+    put_be16(prefix, (uint16_t)n);
+    if (write_all(io, prefix, sizeof(prefix)) != 0)
         return -1;
-    put_be16(frame, (uint16_t)n);
-    if (n != 0u)
-        memcpy(frame + 2u, p, n);
-
-    result = write_all(io, frame, n + 2u);
-    free(frame);
-    return result;
+    if (n == 0u)
+        return 0;
+    return write_all(io, p, n);
 }
 static int read_msg(const sd_io*io,uint8_t*p,size_t cap,size_t*n){uint8_t h[2];uint16_t z;if(read_all(io,h,2))return -1;z=get_be16(h);if(!z||z>cap||read_all(io,p,z))return -1;*n=z;return 0;}
 
@@ -375,10 +369,47 @@ int sd_noise_client_handshake_kk(sd_noise *n, const sd_io *io,
         n, io, server_pub, client_static_priv, 1);
 }
 
-int sd_noise_write(sd_noise*n,const void*buf,size_t len){
-    const uint8_t*p=buf;int rc=-1;if(!n||(!buf&&len)||!n->mutex_ready)return -1;pthread_mutex_lock(&n->send_lock);
-    while(len){uint8_t ct[SD_NOISE_MAX_CIPHERTEXT+2];size_t chunk=len>SD_NOISE_MAX_PLAINTEXT?SD_NOISE_MAX_PLAINTEXT:len,ctn=0;if(n->send_nonce==UINT64_MAX)goto done;if(aead_encrypt(n->send_key,n->send_nonce,NULL,0,p,chunk,ct+2,&ctn)||ctn>UINT16_MAX)goto done;put_be16(ct,(uint16_t)ctn);if(write_all(&n->io,ct,ctn+2))goto done;n->send_nonce++;p+=chunk;len-=chunk;}rc=0;
-done:pthread_mutex_unlock(&n->send_lock);return rc;
+int sd_noise_write(sd_noise *n, const void *buf, size_t len) {
+    const uint8_t *p = (const uint8_t *)buf;
+    int rc = -1;
+
+    if (n == NULL || (buf == NULL && len != 0u) || !n->mutex_ready)
+        return -1;
+
+    pthread_mutex_lock(&n->send_lock);
+    while (len != 0u) {
+        uint8_t frame[SD_NOISE_MAX_CIPHERTEXT + 2u];
+        size_t chunk = len > SD_NOISE_MAX_PLAINTEXT
+                           ? SD_NOISE_MAX_PLAINTEXT : len;
+        size_t ciphertext_len = 0u;
+
+        if (n->send_nonce == UINT64_MAX ||
+            aead_encrypt(n->send_key, n->send_nonce, NULL, 0u,
+                         p, chunk, frame + 2u, &ciphertext_len) != 0 ||
+            ciphertext_len < SD_NOISE_TAG_LEN ||
+            ciphertext_len > UINT16_MAX)
+            goto done;
+
+        put_be16(frame, (uint16_t)ciphertext_len);
+
+        /*
+         * Match native writeMessage: one XQ Write for the length prefix and
+         * another for the ciphertext body. The send lock keeps records from
+         * different writers from interleaving across these two calls.
+         */
+        if (write_all(&n->io, frame, 2u) != 0 ||
+            write_all(&n->io, frame + 2u, ciphertext_len) != 0)
+            goto done;
+
+        ++n->send_nonce;
+        p += chunk;
+        len -= chunk;
+    }
+    rc = 0;
+
+done:
+    pthread_mutex_unlock(&n->send_lock);
+    return rc;
 }
 int sd_noise_read(sd_noise*n,void*buf,size_t cap,size_t*out_len){
     uint8_t prefix[2],ct[SD_NOISE_MAX_CIPHERTEXT];uint16_t z;size_t plain=0,copy;int rc=-1;
