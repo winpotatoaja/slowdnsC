@@ -1296,7 +1296,7 @@ static int sd_xq_pipeline_send_data(
     packet.data_sequence = item->sequence;
     packet.data = item->payload;
     packet.data_len = item->payload_len;
-    sd_xq_pipeline_fill_sack(t, &packet, sack);
+    /* Native sendLocked(true) DATA pass does not append a SACK page. */
 
     if (sd_xq_packet_build(&packet, xq_wire, sizeof(xq_wire),
                            &xq_wire_len) != 0 ||
