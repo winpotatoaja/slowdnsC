@@ -96,6 +96,7 @@ struct sd_xq_tunnel {
     uint64_t dns_srtt_ns;
     int dns_rtt_initialized;
     int gate_open;
+    unsigned int nxdomain_count;
     unsigned int timeout_ms;
     size_t max_payload;
     size_t max_qname_wire;
@@ -669,6 +670,20 @@ static int sd_xq_process_answer(sd_xq_tunnel *t,
     sd_xq_packet response;
     uint64_t now_ns = sd_xq_now_ns();
     uint64_t sample_ns;
+
+    /* Native unsupported detection counts pre-gate DNS NXDOMAIN answers. */
+    if (!t->gate_open && wire != NULL && wire_len >= 4u &&
+        (wire[3] & 0x0fu) == 3u) {
+        if (t->nxdomain_count < 3u)
+            ++t->nxdomain_count;
+        if (t->nxdomain_count >= 3u) {
+            sd_xq_set_error(t,
+                "Engine B XQ tunnel unsupported after three NXDOMAIN answers");
+            atomic_store(&t->stopped, 1);
+            return -2;
+        }
+        return 0;
+    }
 
     if (sd_xq_dns_response_decode(
             wire, wire_len, t->expected_suffix_wire,
