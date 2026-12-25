@@ -287,3 +287,18 @@ It traces the candidate suffix, discovers its delegated NS target and IPv4 addre
 [Run #51802408343](https://github.com/winpotatoaja/slowdnsC/actions/runs/51802408343) completed its job, but its IPv4-target filter was malformed and prevented all direct server apex/TXT/NULL requests from running. The log did establish that `sgt.vipreem.my.id` resolved to `129.226.95.101`, while the historical carrier suffix `ns-sgt.vipreem.my.id` itself returned NXDOMAIN through both public recursive resolvers. Because the direct query stage was skipped, that run did **not** prove whether the peer host still provides an Engine B DNS handler.
 
 The candidate workflow was rewritten with a simple IPv4 filter and explicit direct queries against the historical peer host and any suffix A record. The corrected run is [#51805193884](https://github.com/winpotatoaja/slowdnsC/actions/runs/51805193884). The workflow is restored to `workflow_dispatch` only. Treat its direct authoritative/candidate DNS results as the deciding evidence; do not start the native C live session unless a valid carrier TXT/NULL answer is observed.
+
+
+## Historical DNS candidate result — 2026-12-25
+
+[Run #51805193884](https://github.com/winpotatoaja/slowdnsC/actions/runs/51805193884) successfully executed the corrected direct-DNS stage for the historical suffix `ns-sgt.vipreem.my.id`.
+
+- The parent zone `vipreem.my.id` has healthy Cloudflare NS/SOA responses through both recursive resolvers.
+- The historical peer hostname `sgt.vipreem.my.id` resolves to `129.226.95.101`.
+- The suffix `ns-sgt.vipreem.my.id` returns NXDOMAIN for NS/A/SOA through both public resolvers.
+- Direct queries to `129.226.95.101` return authoritative NXDOMAIN (AA flag) for the suffix NS/A/SOA apex checks.
+- Direct AUTO-style TXT and NULL queries using fresh random 17-byte padded lowercase Base32 labels also return authoritative NXDOMAIN. Both public recursive resolvers return NXDOMAIN for their respective generated names.
+
+This confirms that the old peer IP is reachable as a DNS responder, but it does not serve the expected DNS suffix or Engine B AUTO carrier data. The historical suffix is therefore not a viable replacement for `ns-hyper.sunekvpn.cc.cd`.
+
+**Current M2 gate:** both known test suffixes (`ns-hyper.sunekvpn.cc.cd` and `ns-sgt.vipreem.my.id`) have now been ruled out by direct authoritative carrier queries. Do not repeat live probes or add another guessed suffix. Resume the native C live workflow only when a currently active Engine B profile supplies a valid `slowdns` suffix and matching `slowdnskey` public key, or when the owner restores one of the DNS services. No C source, QTYPE order, decoder, or Noise change is justified by these DNS results.
