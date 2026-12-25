@@ -2516,7 +2516,7 @@ static void sd_xq_log_response_diagnostics(const sd_xq_tunnel *tunnel) {
     if (tunnel->diag_dns_decode_reject != 0u) {
         fprintf(stderr,
                 "Engine B DNS/XQ RX diagnostic: dns_decode_reject=%llu "
-                "(question/owner/type/class/RDATA or malformed envelope)\\n",
+                "(question/name/owner/type/RDATA or malformed envelope)\\n",
                 (unsigned long long)tunnel->diag_dns_decode_reject);
         have_diagnostics = 1;
     }
