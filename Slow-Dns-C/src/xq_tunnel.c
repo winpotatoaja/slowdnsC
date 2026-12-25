@@ -1262,7 +1262,6 @@ static int sd_xq_pipeline_send_data(
     sd_xq_runtime_tx *all_items, size_t item_count,
     int retransmission, int tail_probe) {
     sd_xq_packet packet;
-    uint8_t sack[SD_XQ_RUNTIME_SACK_BYTES];
     uint8_t xq_wire[SD_XQ_RUNTIME_PACKET_MAX];
     uint8_t query[SD_XQ_RUNTIME_QUERY_MAX];
     char carrier[SD_XQ_RUNTIME_CARRIER_MAX];
