@@ -9,7 +9,8 @@
 #include <stdio.h>
 
 static const uint8_t k_prologue[]="dnstt 2020-04-13";
-static const uint8_t k_protocol[]="Noise_NK_25519_ChaChaPoly_BLAKE2s";
+static const uint8_t k_protocol_nk[]="Noise_NK_25519_ChaChaPoly_BLAKE2s";
+static const uint8_t k_protocol_kk[]="Noise_KK_25519_ChaChaPoly_BLAKE2s";
 typedef struct noise_symmetric { uint8_t h[32],ck[32],key[32]; uint64_t nonce; int has_key; } noise_symmetric;
 
 static void put_be16(uint8_t*p,uint16_t v){p[0]=(uint8_t)(v>>8);p[1]=(uint8_t)v;}
@@ -73,11 +74,20 @@ done:
     return ok;
 }
 
-static int noise_init(noise_symmetric*s){
-    size_t n=sizeof(k_protocol)-1;memset(s,0,sizeof(*s));
-    if(n>32){if(hash_parts(k_protocol,n,NULL,0,s->h))return -1;}
-    else memcpy(s->h,k_protocol,n);
-    memcpy(s->ck,s->h,32);return 0;
+static int noise_init_pattern(noise_symmetric *s, int use_kk) {
+    const uint8_t *protocol = use_kk ? k_protocol_kk : k_protocol_nk;
+    size_t protocol_len = use_kk ? sizeof(k_protocol_kk) - 1u
+                                 : sizeof(k_protocol_nk) - 1u;
+
+    memset(s, 0, sizeof(*s));
+    if (protocol_len > sizeof(s->h)) {
+        if (hash_parts(protocol, protocol_len, NULL, 0u, s->h) != 0)
+            return -1;
+    } else {
+        memcpy(s->h, protocol, protocol_len);
+    }
+    memcpy(s->ck, s->h, sizeof(s->ck));
+    return 0;
 }
 static int mix_hash(noise_symmetric*s,const uint8_t*p,size_t n){uint8_t h[32];if(hash_parts(s->h,32,p,n,h))return -1;memcpy(s->h,h,32);OPENSSL_cleanse(h,sizeof(h));return 0;}
 static int mix_key(noise_symmetric*s,const uint8_t*ikm,size_t n){
@@ -178,59 +188,193 @@ static int write_msg(const sd_io *io, const uint8_t *p, size_t n) {
 }
 static int read_msg(const sd_io*io,uint8_t*p,size_t cap,size_t*n){uint8_t h[2];uint16_t z;if(read_all(io,h,2))return -1;z=get_be16(h);if(!z||z>cap||read_all(io,p,z))return -1;*n=z;return 0;}
 
-int sd_noise_client_handshake(sd_noise*n,const sd_io*io,const uint8_t server_pub[32]){
+static int sd_noise_client_handshake_internal(
+    sd_noise *n, const sd_io *io, const uint8_t server_pub[32],
+    const uint8_t *client_static_priv, int use_kk) {
     noise_symmetric s;
-    uint8_t epriv[32]={0},epub[32]={0},dh[32]={0},m1[48]={0},m2[128]={0};
-    uint8_t tag[32]={0},sk[32]={0},rk[32]={0},empty[1]={0};
-    size_t m2n=0,tag_n=0,plain_n=0;
-    const char *stage="argument validation";
-    int rc=-1;
-    if(!n||!io||!io->read||!io->write||!server_pub)return -1;
-    memset(n,0,sizeof(*n));
-    stage="Noise symmetric initialization";
-    if(noise_init(&s))goto done;
-    stage="Noise prologue and responder static transcript";
-    if(mix_hash(&s,k_prologue,sizeof(k_prologue)-1)||mix_hash(&s,server_pub,32))goto done;
-    stage="initiator ephemeral key generation";
-    if(RAND_bytes(epriv,32)!=1||x25519_public(epriv,epub))goto done;
-    stage="initiator ephemeral transcript";
-    if(mix_hash(&s,epub,32))goto done;
-    stage="es X25519";
-    if(x25519_dh(epriv,server_pub,dh))goto done;
-    stage="es HKDF";
-    if(mix_key(&s,dh,32))goto done;
-    stage="first-message empty-payload AEAD";
-    if(aead_encrypt(s.key,s.nonce,s.h,32,NULL,0,tag,&tag_n)||tag_n!=16)goto done;
-    s.nonce++;
-    stage="first-message transcript hash";
-    if(mix_hash(&s,tag,tag_n))goto done;
-    memcpy(m1,epub,32);memcpy(m1+32,tag,16);
-    stage="send first Noise message";
-    if(write_msg(io,m1,sizeof(m1)))goto done;
-    stage="read responder Noise message";
-    if(read_msg(io,m2,sizeof(m2),&m2n)||m2n!=48)goto done;
-    stage="responder ephemeral transcript";
-    if(mix_hash(&s,m2,32))goto done;
-    stage="ee X25519";
-    if(x25519_dh(epriv,m2,dh))goto done;
-    stage="ee HKDF";
-    if(mix_key(&s,dh,32))goto done;
-    stage="decrypt responder empty payload";
-    if(aead_decrypt(s.key,s.nonce,s.h,32,m2+32,16,empty,&plain_n)||plain_n!=0)goto done;
-    s.nonce++;
-    stage="responder ciphertext transcript hash and split";
-    if(mix_hash(&s,m2+32,16)||split_keys(s.ck,sk,rk))goto done;
-    n->io=*io;memcpy(n->send_key,sk,32);memcpy(n->recv_key,rk,32);
-    stage="send mutex initialization";
-    if(pthread_mutex_init(&n->send_lock,NULL)!=0)goto done;
-    stage="receive mutex initialization";
-    if(pthread_mutex_init(&n->recv_lock,NULL)!=0){pthread_mutex_destroy(&n->send_lock);goto done;}
-    n->mutex_ready=1;rc=0;
+    uint8_t epriv[32] = {0};
+    uint8_t epub[32] = {0};
+    uint8_t client_static_pub[32] = {0};
+    uint8_t dh[32] = {0};
+    uint8_t m1[48] = {0};
+    uint8_t m2[128] = {0};
+    uint8_t tag[32] = {0};
+    uint8_t send_key[32] = {0};
+    uint8_t recv_key[32] = {0};
+    uint8_t empty[1] = {0};
+    size_t m2_len = 0u;
+    size_t tag_len = 0u;
+    size_t plain_len = 0u;
+    const char *stage = "argument validation";
+    int rc = -1;
+
+    if (n == NULL || io == NULL || io->read == NULL || io->write == NULL ||
+        server_pub == NULL || (use_kk && client_static_priv == NULL))
+        return -1;
+
+    memset(n, 0, sizeof(*n));
+
+    stage = "Noise symmetric initialization";
+    if (noise_init_pattern(&s, use_kk) != 0)
+        goto done;
+
+    stage = "Noise prologue and static pre-messages";
+    if (mix_hash(&s, k_prologue, sizeof(k_prologue) - 1u) != 0)
+        goto done;
+
+    /*
+     * The flynn/noise v1.0.0 state machine hashes initiator pre-messages
+     * before responder pre-messages. KK has static S on both sides, so its
+     * transcript order is client-static-public then server-static-public.
+     * NK only has the responder S pre-message.
+     */
+    if (use_kk) {
+        stage = "derive client static public key";
+        if (x25519_public(client_static_priv, client_static_pub) != 0)
+            goto done;
+        stage = "hash KK initiator static pre-message";
+        if (mix_hash(&s, client_static_pub, sizeof(client_static_pub)) != 0)
+            goto done;
+    }
+    stage = "hash responder static pre-message";
+    if (mix_hash(&s, server_pub, 32u) != 0)
+        goto done;
+
+    stage = "initiator ephemeral key generation";
+    if (RAND_bytes(epriv, sizeof(epriv)) != 1 ||
+        x25519_public(epriv, epub) != 0)
+        goto done;
+
+    stage = "initiator ephemeral transcript";
+    if (mix_hash(&s, epub, sizeof(epub)) != 0)
+        goto done;
+
+    stage = "es X25519";
+    if (x25519_dh(epriv, server_pub, dh) != 0)
+        goto done;
+    stage = "es HKDF";
+    if (mix_key(&s, dh, sizeof(dh)) != 0)
+        goto done;
+
+    if (use_kk) {
+        /* KK's first message also mixes ss = DH(client static, server static). */
+        stage = "ss X25519";
+        if (x25519_dh(client_static_priv, server_pub, dh) != 0)
+            goto done;
+        stage = "ss HKDF";
+        if (mix_key(&s, dh, sizeof(dh)) != 0)
+            goto done;
+    }
+
+    stage = "first-message empty-payload AEAD";
+    if (aead_encrypt(s.key, s.nonce, s.h, sizeof(s.h), NULL, 0u,
+                     tag, &tag_len) != 0 || tag_len != SD_NOISE_TAG_LEN)
+        goto done;
+    ++s.nonce;
+
+    stage = "first-message transcript hash";
+    if (mix_hash(&s, tag, tag_len) != 0)
+        goto done;
+
+    /*
+     * Both NK and KK have a 48-byte first message for an empty payload:
+     * 32-byte ephemeral public key plus a 16-byte AEAD tag. KK's static
+     * public keys are pre-messages, not extra bytes in this frame.
+     */
+    memcpy(m1, epub, sizeof(epub));
+    memcpy(m1 + sizeof(epub), tag, tag_len);
+    stage = "send first Noise message";
+    if (write_msg(io, m1, sizeof(m1)) != 0)
+        goto done;
+
+    stage = "read responder Noise message";
+    if (read_msg(io, m2, sizeof(m2), &m2_len) != 0 ||
+        m2_len != 48u)
+        goto done;
+
+    stage = "responder ephemeral transcript";
+    if (mix_hash(&s, m2, 32u) != 0)
+        goto done;
+
+    stage = "ee X25519";
+    if (x25519_dh(epriv, m2, dh) != 0)
+        goto done;
+    stage = "ee HKDF";
+    if (mix_key(&s, dh, sizeof(dh)) != 0)
+        goto done;
+
+    if (use_kk) {
+        /*
+         * In the second KK message the initiator processes DHSE as
+         * DH(client static private, responder ephemeral public).
+         */
+        stage = "se X25519";
+        if (x25519_dh(client_static_priv, m2, dh) != 0)
+            goto done;
+        stage = "se HKDF";
+        if (mix_key(&s, dh, sizeof(dh)) != 0)
+            goto done;
+    }
+
+    stage = "decrypt responder empty payload";
+    if (aead_decrypt(s.key, s.nonce, s.h, sizeof(s.h),
+                     m2 + 32u, SD_NOISE_TAG_LEN,
+                     empty, &plain_len) != 0 || plain_len != 0u)
+        goto done;
+    ++s.nonce;
+
+    stage = "responder ciphertext transcript hash and split";
+    if (mix_hash(&s, m2 + 32u, SD_NOISE_TAG_LEN) != 0 ||
+        split_keys(s.ck, send_key, recv_key) != 0)
+        goto done;
+
+    n->io = *io;
+    memcpy(n->send_key, send_key, sizeof(n->send_key));
+    memcpy(n->recv_key, recv_key, sizeof(n->recv_key));
+
+    stage = "send mutex initialization";
+    if (pthread_mutex_init(&n->send_lock, NULL) != 0)
+        goto done;
+    stage = "receive mutex initialization";
+    if (pthread_mutex_init(&n->recv_lock, NULL) != 0) {
+        pthread_mutex_destroy(&n->send_lock);
+        goto done;
+    }
+    n->mutex_ready = 1;
+    rc = 0;
+
 done:
-    if(rc!=0)fprintf(stderr,"Noise NK C handshake failed at stage: %s\n",stage);
-    OPENSSL_cleanse(&s,sizeof(s));OPENSSL_cleanse(epriv,sizeof(epriv));OPENSSL_cleanse(epub,sizeof(epub));OPENSSL_cleanse(dh,sizeof(dh));OPENSSL_cleanse(m1,sizeof(m1));OPENSSL_cleanse(m2,sizeof(m2));OPENSSL_cleanse(tag,sizeof(tag));OPENSSL_cleanse(sk,sizeof(sk));OPENSSL_cleanse(rk,sizeof(rk));OPENSSL_cleanse(empty,sizeof(empty));
+    if (rc != 0) {
+        fprintf(stderr, "Noise %s C handshake failed at stage: %s\n",
+                use_kk ? "KK" : "NK", stage);
+        OPENSSL_cleanse(n, sizeof(*n));
+    }
+    OPENSSL_cleanse(&s, sizeof(s));
+    OPENSSL_cleanse(epriv, sizeof(epriv));
+    OPENSSL_cleanse(epub, sizeof(epub));
+    OPENSSL_cleanse(client_static_pub, sizeof(client_static_pub));
+    OPENSSL_cleanse(dh, sizeof(dh));
+    OPENSSL_cleanse(m1, sizeof(m1));
+    OPENSSL_cleanse(m2, sizeof(m2));
+    OPENSSL_cleanse(tag, sizeof(tag));
+    OPENSSL_cleanse(send_key, sizeof(send_key));
+    OPENSSL_cleanse(recv_key, sizeof(recv_key));
+    OPENSSL_cleanse(empty, sizeof(empty));
     return rc;
 }
+
+int sd_noise_client_handshake(sd_noise *n, const sd_io *io,
+                              const uint8_t server_pub[32]) {
+    return sd_noise_client_handshake_internal(n, io, server_pub, NULL, 0);
+}
+
+int sd_noise_client_handshake_kk(sd_noise *n, const sd_io *io,
+                                 const uint8_t server_pub[32],
+                                 const uint8_t client_static_priv[32]) {
+    return sd_noise_client_handshake_internal(
+        n, io, server_pub, client_static_priv, 1);
+}
+
 int sd_noise_write(sd_noise*n,const void*buf,size_t len){
     const uint8_t*p=buf;int rc=-1;if(!n||(!buf&&len)||!n->mutex_ready)return -1;pthread_mutex_lock(&n->send_lock);
     while(len){uint8_t ct[SD_NOISE_MAX_CIPHERTEXT+2];size_t chunk=len>SD_NOISE_MAX_PLAINTEXT?SD_NOISE_MAX_PLAINTEXT:len,ctn=0;if(n->send_nonce==UINT64_MAX)goto done;if(aead_encrypt(n->send_key,n->send_nonce,NULL,0,p,chunk,ct+2,&ctn)||ctn>UINT16_MAX)goto done;put_be16(ct,(uint16_t)ctn);if(write_all(&n->io,ct,ctn+2))goto done;n->send_nonce++;p+=chunk;len-=chunk;}rc=0;
