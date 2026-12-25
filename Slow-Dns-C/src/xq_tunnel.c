@@ -1279,7 +1279,6 @@ static int sd_xq_pipeline_send_data(
         return -1;
     }
 
-    request.active = 1;
     request.dns_id = dns_id;
     request.sent_at_ns = now_ns;
     request.deadline_ns = now_ns +
@@ -1554,7 +1553,7 @@ static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
         if (!request_capacity_blocked && offset == length) {
             int probe_result;
             probe_result = sd_xq_sender_tail_probe_candidate(
-                &t->sender, now_ns, 1, t->max_payload,
+                &t->sender, now_ns, t->max_payload,
                 &retransmit_sequence);
             if (probe_result < 0) {
                 sd_xq_set_error(t, "XQ sender rejected native tail-probe state");
