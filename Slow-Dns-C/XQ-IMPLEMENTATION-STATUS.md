@@ -36,7 +36,7 @@ Validation:
 - `slowdnsC` Noise oracle Run #1: [C Noise NK vs flynn/noise v1.0.0](https://github.com/winpotatoaja/slowdnsC/actions/runs/51635856813) — PASS. The responder authenticated the 48-byte Noise message 1, sent a 48-byte message 2, authenticated an 11-byte client transport record, and completed the bidirectional record round-trip.
 - `slowdnsC` Noise and smux regression Run #2: [C Noise NK and smux v2 keepalive regression](https://github.com/winpotatoaja/slowdnsC/actions/runs/51640002948) — PASS. CI confirmed the independent NK handshake/record round-trip and the smux v2 keepalive idle-timeout regression. The keepalive test used shortened compile-time intervals, while production defaults remain 10 s ping and 120 s idle timeout.
 - `slowdnsC` Noise NK/KK and smux regression Run #3: [C Noise NK/KK and smux v2 keepalive regression](https://github.com/winpotatoaja/slowdnsC/actions/runs/51711138419) — PASS. The C binaries compiled; both independent Go Noise responder oracles authenticated the 48-byte M1/M2 and completed bidirectional encrypted-record round trips; smux v2 keepalive/idle-timeout regression passed.
-- `slowdnsC` integrated Engine B XQ build Run #4: [Noise NK/KK, smux, and Engine B XQ build](https://github.com/winpotatoaja/slowdnsC/actions/runs/51712473295) — triggered and still in progress when recorded. This adds the full `engineb-xq-runtime` compile so the XQ tunnel/session sources are compiled together with Noise and smux. No result is claimed yet.
+- `slowdnsC` integrated Engine B XQ build Run #4: [Noise NK/KK, smux, and Engine B XQ build](https://github.com/winpotatoaja/slowdnsC/actions/runs/51712473295) — **PASS**. The job compiled the complete diagnostic `engineb-xq-runtime` target after NK/KK Go oracle round trips and smux keepalive regression. This proves the integrated experimental C sources compile together; it does not prove live Engine B server interoperability.
 - The test workflow is manual-only; the static-disassembly workflow is also restored to manual-only after its scoped artifact run is triggered.
 
 **Scope boundary:** all XQ C modules remain host-test-only. They are not linked into `build/slowdns`, the OpenWrt package, or production workflows. The legacy DNSTT/KCP path is unchanged. These results do not prove live Engine B server interoperability.
@@ -319,6 +319,10 @@ A host-only endpoint harness now composes the packet codec, receiver, and sender
 The integration scenario encodes and parses DATA packets, simulates loss of an intermediate sequence, returns a receiver-generated cumulative ACK/SACK packet, schedules the sender's eligible retransmission, fills the receive gap, drains buffered data in stream order, rejects a duplicate, and retires the sender window. A second scenario exercises sequence wrap across 65535 to 0 through the packet/receiver/sender path.
 
 The new binary is part of the complete `make test` suite, including the CI sanitizer pass. This is a deterministic in-memory transport simulation. It does not yet exercise UDP sockets, DNS QNAME/RDATA framing, Noise handshake, smux, Engine B server code, or live interoperability. The new target is host-test-only and is not linked into `build/slowdns` or OpenWrt.
+
+## Native XQ sender pump and runtime parity
+
+The exact native sender/pump functions and the current C runtime gap are documented in [ENGINEB-XQ-SENDER-PUMP-FINDINGS.md](ENGINEB-XQ-SENDER-PUMP-FINDINGS.md). The C runtime compiles, but its stream writer is still synchronous stop-and-wait: it sends one DATA segment and waits for ACK/SACK before advancing. It does not yet run the native multi-slot `pumpLocked` arbitration, FIFO `nextWithLimit` loss scheduler, or separate tail-probe lifecycle. Run #4 is compile validation only, not a live XQ exchange.
 
 ## Engine B XQ runtime integration (first C runtime pass)
 
