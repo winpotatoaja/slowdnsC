@@ -109,9 +109,9 @@ jobs:
             done
 
             for record_type in TXT NULL; do
-              # AUTO-compatible probe shape: 17 random bytes, padded lowercase Base32,
+              # Engine B AUTO: 17 random bytes, unpadded lowercase Base32 (28 chars),
               # no ordinary XQ carrier label "0", and EDNS UDP size 1232.
-              label="$(python3 -c 'import base64,secrets; print(base64.b32encode(secrets.token_bytes(17)).decode("ascii").lower())')"
+              label="$(python3 -c 'import base64,secrets; print(base64.b32encode(secrets.token_bytes(17)).decode("ascii").rstrip("=").lower())')"
               qname="${label}.${suffix}"
               echo "===== AUTO-style ${record_type}: ${qname} via ${resolver} ====="
               response="$(dig @"${resolver}" "${qname}" "${record_type}" \
