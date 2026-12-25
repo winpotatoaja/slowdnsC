@@ -32,7 +32,23 @@ This is **Noise_KK**, not Noise_IK. The private key is not a field in the SSH Sl
 
 The helper is gated by a separate client app-lock boolean. The inspected `scRunXQ` → `xqDial` → `noise.NewClient` call chain forwards that boolean into the app-lock setup, but the top-level call-site value has not yet been proven for every Android execution path. Consequently this analysis does not claim that all 1FTunnel sessions always use KK. The C API keeps NK as the default and requires an explicit call for KK.
 
-## 3. KK wire layout
+## 3. App-lock activation in the inspected Android XQ path
+
+The ARM64 source-line map and disassembly now resolve the activation path, rather than leaving it as an unknown UI boolean:
+
+- `main.xqDial` in the inspected native library maps source line 761 to the inlined `noise/sc_applock.go` `SetClientAppLock` path. The inline expansion maps through `scAppPrivkey` and then `SetClientAppLock` itself (source lines 26, 29, 30, and 41).
+- The corresponding call is made with app-lock enabled. The inline implementation reconstructs the app private key from the baked XOR representation and applies the 32-byte key-length gate before storing the atomic client-lock flag.
+- The following `xqDial` source line proceeds to Noise client creation. `noise.NewClient` calls `scClientStaticKeypair()`; when the gate is true and the baked public/private pair is valid, it selects `HandshakeKK`.
+- Therefore the **normal XQ path in the inspected 1FTunnel v0.7.26 build 152 uses Noise_KK when its baked app key is present**. This is no longer an unverified optional UI setting for that build. It does not depend on `slowdnskey` or on the profile's record type.
+
+The relevant function-map entries are `main.xqDial` (source range beginning at line 753), `noise.NewClient`, and `noise.scClientStaticKeypair`. The exact source-line mapping is in the static disassembly artifact previously checked against the APK SHA-256 above. The private key and XOR bytes are intentionally not reproduced.
+
+The server-side companion source implements app-lock mode first and retains anonymous NK as a compatibility fallback unless strict mode is enabled. In that implementation the strict switch is `SLOWDNS_APP_LOCK`; the default atomic strict flag is false. This is corroborating source for the server design, not proof of every deployed server's environment configuration. Consequently:
+- C Noise_KK is the path that matches the inspected 1FTunnel client.
+- C Noise_NK can still connect to a server using the compatibility fallback.
+- A strict app-lock server requires the matching client app identity; the C repository does not contain that private key.
+
+## 4. KK wire layout
 
 The Noise_KK pattern is:
 
@@ -51,7 +67,7 @@ Therefore frame length alone cannot distinguish NK from KK. A captured 48-byte m
 
 Both patterns retain the same two-byte big-endian Noise-message length prefix, the same prologue, and the same cipher suite. After the handshake, the existing encrypted record framing remains unchanged: two-byte big-endian ciphertext length and a 16-byte ChaChaPoly tag.
 
-## 4. C implementation
+## 5. C implementation
 
 The experimental C Noise module now provides two explicit client entry points:
 
@@ -64,12 +80,12 @@ The Engine B session layer also exposes:
 
 No application private key, XOR pad, or reconstructed key bytes are committed to this repository. A caller must supply the correct key from an authorized, secure source, and the server must be configured with its matching app public key. KK will fail authentication when either side does not have the corresponding identity material.
 
-## 5. Remaining evidence boundaries
+## 6. Remaining evidence boundaries
 
 - The static client control flow confirms the existence of the conditional NK/KK selection.
 - The source-level app-lock implementation in the related dnstt reconstruction documents a server that tries KK first and can retain NK compatibility unless strict app-lock mode is enabled. That source-side policy is useful corroboration, but does not independently prove the exact configuration of every deployed Engine B server.
-- The exact boolean passed by all Android top-level paths into `scRunXQ` has not yet been established. Do not assume KK is always selected.
-- The C KK implementation and independent Go responder oracle are now included in the manual Noise CI workflow. GitHub Actions run [#3](https://github.com/winpotatoaja/slowdnsC/actions/runs/51711138419) was triggered to build and run NK, KK, and smux keepalive coverage; it was still in progress when this note was updated, so no PASS/FAIL result is claimed.
-- Earlier successful C Noise oracle coverage established NK only. It does not validate the new KK branch until run #3 completes successfully.
+- The exact activation result above is specific to the inspected v0.7.26 build 152 binary. Do not generalize it to other versions without checking their call-sites and embedded key material.
+- The C KK implementation and independent Go responder oracle are included in the manual Noise CI workflow. GitHub Actions run [#3](https://github.com/winpotatoaja/slowdnsC/actions/runs/51711138419) **passed**: C compilation, NK handshake/record round-trip, KK app-lock handshake/record round-trip, and smux v2 keepalive regression all succeeded.
+- This verifies C KK interoperability with the independent Go Noise implementation. It does not prove live Engine B server interoperability or that a deployed server is configured with the matching app public key.
 
 The XQ/Noise experiment remains host-side and is not linked into `build/slowdns`, OpenWrt packages, or production DNSTT/KCP.
