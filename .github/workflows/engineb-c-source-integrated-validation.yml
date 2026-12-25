@@ -1,0 +1,47 @@
+name: Engine B C source-integrated validation
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "Slow-Dns-C/src/engineb_xq_probe.c"
+      - "Slow-Dns-C/src/smux_v2.c"
+      - "Slow-Dns-C/src/xq_tunnel.c"
+      - ".github/workflows/engineb-c-source-integrated-validation.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  engineb-c-source:
+    name: Build Engine B C runtime and integrated transport checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install OpenSSL development headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y libssl-dev
+
+      - name: Set up Go reference toolchain for the smux interoperability oracle
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.4"
+
+      - name: Build complete native Engine B XQ + Noise + smux C runtime
+        run: make -C Slow-Dns-C engineb-xq-runtime
+
+      - name: Run integrated XQ runtime stress and lifecycle validation
+        run: |
+          make -C Slow-Dns-C build/test_xq_runtime_stress
+          ./Slow-Dns-C/build/test_xq_runtime_stress
+
+      - name: Run smux v2 C-to-reference-server interoperability
+        run: |
+          make -C Slow-Dns-C build/test_smux
+          sh Slow-Dns-C/tests/run_smux_interop.sh
