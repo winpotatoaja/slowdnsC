@@ -763,8 +763,8 @@ static int sd_xq_pipeline_can_transmit(const sd_xq_tunnel *t) {
 }
 
 /*
- * Native sendLocked(false) is the lower-watermark pass that may append SACK.
- * The exact pending-work-counter arbitration remains a separate parity item.
+ * Native sendLocked(false) is the credit-limited lower-watermark pass that
+ * may append SACK while still carrying DATA.
  */
 static void sd_xq_pipeline_fill_sack(
     sd_xq_tunnel *t, sd_xq_packet *packet,
