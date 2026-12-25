@@ -1394,7 +1394,8 @@ static void *sd_xq_tunnel_timer_main(void *context) {
         if (atomic_load(&t->timer_stop) || atomic_load(&t->stopped))
             break;
         if (pthread_mutex_trylock(&t->io_lock) == 0) {
-            (void)sd_xq_tunnel_tick_locked(t, sd_xq_now_ns());
+            if (sd_xq_tunnel_tick_locked(t, sd_xq_now_ns()))
+                sd_xq_tunnel_shutdown(t);
             pthread_mutex_unlock(&t->io_lock);
         }
     }
@@ -1560,6 +1561,7 @@ static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
             t, items, item_capacity, now_ns, &active_requests);
         sd_xq_pipeline_send_fallbacks(t, items, item_capacity, now_ns);
         if (sd_xq_tunnel_tick_locked(t, now_ns)) {
+            sd_xq_tunnel_shutdown(t);
             failed = 1;
             break;
         }
@@ -1699,6 +1701,7 @@ static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
 
         now_ns = sd_xq_now_ns();
         if (sd_xq_tunnel_tick_locked(t, now_ns)) {
+            sd_xq_tunnel_shutdown(t);
             failed = 1;
             break;
         }
@@ -1769,6 +1772,7 @@ static ssize_t sd_xq_tunnel_read_bytes(sd_xq_tunnel *t,
 
         now_ns = sd_xq_now_ns();
         if (sd_xq_tunnel_tick_locked(t, now_ns)) {
+            sd_xq_tunnel_shutdown(t);
             pthread_mutex_unlock(&t->io_lock);
             return -1;
         }
