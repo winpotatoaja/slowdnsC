@@ -58,12 +58,33 @@ The experimental runtime now has a per-write event pump in `sd_xq_tunnel_write_b
 - Every outstanding DATA segment has its own DNS transaction ID and cached query datagram. The receive pump demultiplexes replies by DNS ID and the path(s) on which that transaction was sent.
 - DNS requests can be outstanding simultaneously. The pump services resolver-path fallback timers, receives replies from all persistent sockets, updates path-health timestamps, and applies each valid XQ ACK/SACK/DATA response to the single sender/receiver state.
 - A stream item is released when it is acknowledged cumulatively or selectively. SACK delivery reduces in-flight bytes; the sender sequence slot remains governed by the cumulative sequence window.
-- The runtime invokes the sender FIFO loss-candidate scheduler and its delivery-watermark/RTO eligibility gate. DNS transaction timeout is separate: a request is retried only after its own deadline expires, while a valid DNS answer completes that transaction even if the returned XQ packet carries no new ACK progress. This avoids treating an ordinary sender RTO as proof that a still-pending DNS request failed.
-- Each stream item tracks its own DNS timeout retry count. Reaching the configured retry bound fails the diagnostic write; this DNS retry ceiling is distinct from the sender's 16-bit transmission counter and native outer 60-second tunnel close guard.
+- The runtime invokes the sender FIFO loss-candidate scheduler and its delivery-watermark/RTO eligibility gate. DNS transaction expiry only releases the local DNS-ID correlation slot; it does not resend DATA. A valid DNS answer completes that transaction even if the returned XQ packet carries no new ACK progress. XQ retransmission remains a sender-level decision based on native ACK/SACK loss state, not a per-query timeout.
+- The runtime's local DNS deadline is therefore only a bounded correlation lifetime for matching a response to a still-outstanding stream item. It is not a native retry timer, a slot transmission-count limit, or the outer 60-second tunnel close guard.
 - When all DATA DNS transactions have completed but sender items still await further ACK/SACK progress, the pump emits an ACK/control query to solicit an updated peer state.
 - The whole write-side pump runs while holding the existing XQ state lock. It does not create a new background thread or allow several workers to mutate the sender concurrently. Incoming DATA is placed in the existing receiver queue for the smux read callback.
 
 This is a meaningful architectural change from the previous synchronous one-segment exchange. It is not yet a complete copy of the native goroutine topology. The smux read callback still uses short serialized control polls when no writer owns the pump; a continuously running independent receive/timer worker is not present. The native tail-probe candidate/emission lifecycle is also not yet connected to this pump because the inspected feature-enable state has not been proven. Path error classification/cooldown and exact native concurrency arbitration remain open.
+
+## Resolver receive failure and retry behavior
+
+The ARM64 `multiUDPConn.readLoop` is mapped to `0x714140` (`sc_multi_udp.go:90`). Its read path uses a 4096-byte buffer and maintains a per-path last-response timestamp:
+
+- Every successful UDP read updates that path's last-response timestamp, before higher-level DNS/XQ parsing. The same path's send eligibility is determined separately by `WriteTo`: the last-response age must be at most 15 seconds.
+- When a UDP read fails, the loop first checks `errors.Is(err, net.ErrClosed)`. That error ends the reader for that path.
+- Other read errors clear the path's last-response timestamp and enter a cancellable timer backoff. The delay starts at 100 ms, doubles after each retryable read failure, and is capped at 2 seconds.
+- A successful read resets the next error backoff to 100 ms and marks the path responsive again. Therefore expiry of the backoff alone does not reactivate a path; only a successful datagram refreshes the 15-second eligibility timestamp.
+- The outer `xqTunnel.recvLoop` has its own 100 ms to 2 s error backoff around `multiUDPConn.ReadFrom`. In the C runtime, direct per-socket polling replaces that intermediate channel/read-loop layer; the per-path error/backoff behavior is applied directly to each UDP socket.
+
+The disassembly also distinguishes this read retry from DATA retransmission. `sendLocked` sends a DNS datagram through the multi-UDP writer; XQ DATA retransmission is scheduled later by the sender's ACK/SACK loss queue and its RTO/watermark gates. The native path does not resend a DATA packet merely because a local per-query DNS deadline elapsed. Accordingly, the C pump lets a DNS transaction deadline expire only to release its local response-correlation slot.
+
+C implementation in `src/xq_tunnel.c` now:
+- tracks `read_backoff_ns`, `read_retry_at_ns`, and terminal closed-read state per UDP path;
+- clears the last-response timestamp on retryable errors and temporarily excludes that socket from `select()`;
+- uses 100 ms initial backoff, exponential doubling, and a 2 s maximum;
+- resets backoff and refreshes path health after any successfully received datagram, even if DNS decoding later rejects it;
+- treats `EBADF`/`ENOTSOCK` as local closed-descriptor equivalents to the native `net.ErrClosed` branch.
+
+There is no additional fixed per-resolver cooldown interval in the inspected client path: the 15-second response-freshness window is the eligibility rule, while exponential backoff limits repeated read errors.
 
 ## 5. Validation status
 
