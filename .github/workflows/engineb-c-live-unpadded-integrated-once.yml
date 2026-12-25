@@ -1,0 +1,45 @@
+name: Engine B C live unpadded AUTO integration (one-time)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/engineb-c-live-unpadded-integrated-once.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    name: C AUTO discovery through XQ, Noise NK, smux and SSH banner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    env:
+      SLOWDNS_SUFFIX: ns-sgt.vipreem.my.id
+      SERVER_PUBKEY: 0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12
+      RESOLVERS: "1.1.1.1,8.8.8.8"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install native build dependency
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y libssl-dev
+
+      - name: Build native Engine B C runtime
+        run: make -C Slow-Dns-C engineb-xq-runtime
+
+      - name: Run live unpadded AUTO, XQ, Noise NK, smux and SSH-banner probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Target suffix: ${SLOWDNS_SUFFIX}"
+          echo "Resolver path: ${RESOLVERS}"
+          echo "AUTO encoding: 17 random bytes -> 28 lowercase Base32 characters, no padding"
+          echo "Noise mode: NK"
+          timeout --signal=TERM --kill-after=5s 120s \
+            ./Slow-Dns-C/build/engineb-xq-probe \
+              "${RESOLVERS}" "${SLOWDNS_SUFFIX}" "${SERVER_PUBKEY}" AUTO \
+              --noise-mode nk --dns-timeout-ms 3000 --noise-timeout-ms 60000
