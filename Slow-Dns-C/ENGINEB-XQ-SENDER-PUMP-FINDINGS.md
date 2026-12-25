@@ -34,9 +34,9 @@ The sender's ACK path and the host-side model already establish the following na
 - The delivery watermark is the lexicographically latest `(slot.lastSentAt, slot.sequence)` pair delivered by cumulative ACK or a newly set SACK bit. Loss candidates must be strictly older than that watermark before normal retransmission is considered.
 - The loss queue is FIFO. Stale, retired, SACKed, or otherwise invalid items are discarded; candidates not yet eligible by age/size remain in their original queue order; at most one eligible candidate is chosen per scheduler invocation.
 - A selected retransmission increments its 16-bit slot transmission counter, updates last-send time, and clears its loss-candidate flag. It must be reported missing again by a subsequent SACK before normal loss scheduling can choose it again.
-- Tail probing is separate from ordinary loss retransmission. It has its own threshold `SRTT + max(SRTT/4, 2*RTTVAR)`, requires initialized RTT and enabled feature state, is gated by sender idle time and the newest outstanding slot's age/SACK state, and sets a pending-probe bit. Delivery clears that pending bit.
+- Tail probing is separate from ordinary loss retransmission. It has its own threshold `SRTT + max(SRTT/4, 2*RTTVAR)`. `nextWithLimit` calls it internally after the FIFO loss queue has no eligible retransmission; there is no separate configuration/feature-enable bit. It requires initialized RTT, no pending probe, outstanding data, sender idle time and newest-slot age at the threshold, an unsacked final slot, and a payload within the caller's size cap. Emission updates the slot send timestamp/count and sets the pending bit; a newly delivered slot clears that bit.
 
-The C sender model in `src/xq_sender.c` implements these slot, ACK/SACK, FIFO loss, delivery-watermark, ordinary RTO, and tail-probe states. The integrated tunnel currently uses only a subset of this model.
+The C sender model in `src/xq_sender.c` implements these slot, ACK/SACK, FIFO loss, delivery-watermark, ordinary RTO, and tail-probe states. The runtime write pump now connects the tail-probe candidate and pending/delivery lifecycle after the ordinary FIFO loss scheduler has no eligible retransmission.
 
 ## 3. Native pump and send path
 
@@ -55,7 +55,7 @@ The experimental runtime now has a per-write event pump in `sd_xq_tunnel_write_b
 
 - It allocates a bounded transmit-item table sized to the sender sequence window.
 - It fills multiple DATA slots before waiting, subject to the native outbound byte allowance (`SC_XQ_MAXOUT` plus adaptive upload-window allowance), the negotiated maximum payload, and the sender sequence-window limit.
-- Every outstanding DATA segment has its own DNS transaction ID and cached query datagram. The receive pump demultiplexes replies by DNS ID and the path(s) on which that transaction was sent.
+- Every outstanding DATA segment can have multiple live DNS transaction IDs and cached query datagrams. The receive pump demultiplexes replies by DNS ID and the path(s) on which each transaction was sent. The C runtime keeps up to four bounded correlation records per DATA sequence so an original request, ordinary retransmission, and tail probe can overlap without overwriting a delayed response mapping; query buffers are allocated only while a request is active.
 - DNS requests can be outstanding simultaneously. The pump services resolver-path fallback timers, receives replies from all persistent sockets, updates path-health timestamps, and applies each valid XQ ACK/SACK/DATA response to the single sender/receiver state.
 - A stream item is released when it is acknowledged cumulatively or selectively. SACK delivery reduces in-flight bytes; the sender sequence slot remains governed by the cumulative sequence window.
 - The runtime invokes the sender FIFO loss-candidate scheduler and its delivery-watermark/RTO eligibility gate. DNS transaction expiry only releases the local DNS-ID correlation slot; it does not resend DATA. A valid DNS answer completes that transaction even if the returned XQ packet carries no new ACK progress. XQ retransmission remains a sender-level decision based on native ACK/SACK loss state, not a per-query timeout.
@@ -63,7 +63,7 @@ The experimental runtime now has a per-write event pump in `sd_xq_tunnel_write_b
 - When all DATA DNS transactions have completed but sender items still await further ACK/SACK progress, the pump emits an ACK/control query to solicit an updated peer state.
 - The whole write-side pump runs while holding the existing XQ state lock. It does not create a new background thread or allow several workers to mutate the sender concurrently. Incoming DATA is placed in the existing receiver queue for the smux read callback.
 
-This is a meaningful architectural change from the previous synchronous one-segment exchange. It is not yet a complete copy of the native goroutine topology. The smux read callback still uses short serialized control polls when no writer owns the pump; a continuously running independent receive/timer worker is not present. The native per-path read-error classification and 100 ms–2 s backoff are now modeled directly on the C sockets, but the higher-level channel/read-loop topology is intentionally collapsed into the serialized poller. The native tail-probe candidate/emission lifecycle is not yet connected because the inspected feature-enable state has not been proven. Exact native concurrency arbitration remains open.
+This is a meaningful architectural change from the previous synchronous one-segment exchange. It is not yet a complete copy of the native goroutine topology. The smux read callback still uses short serialized control polls when no writer owns the pump; a continuously running independent receive/timer worker is not present. The native per-path read-error classification and 100 ms–2 s backoff are modeled directly on the C sockets, but the higher-level channel/read-loop topology is intentionally collapsed into the serialized poller. Tail-probe emission is now connected to the write pump, but its execution has a C-side bound of four overlapping DNS correlation records per DATA sequence. Exact native concurrency arbitration remains open.
 
 ## Resolver receive failure and retry behavior
 
@@ -100,7 +100,7 @@ There is no additional fixed per-resolver cooldown interval in the inspected cli
 The next meaningful engineering boundary is native parity and end-to-end validation, not more isolated sender fixtures:
 
 - verify the integrated build of the current resolver read-backoff revision;
-- recover and, only when proven enabled, connect the native tail-probe feature gate and its pending/delivery lifecycle;
+- verify the new integrated build of the native tail-probe candidate/emission and overlapping DNS-correlation lifecycle;
 - clarify how the native independent receive/timer workers interact with write scheduling, beyond the C serialized poller;
 - compare multi-path failure and concurrent delivery behavior against the native runtime;
 - complete one real Engine B exchange: AUTO/fixed-QTYPE DNS carrier → XQ DATA/ACK → authenticated Noise_KK → smux v2 → SSH identification banner.
