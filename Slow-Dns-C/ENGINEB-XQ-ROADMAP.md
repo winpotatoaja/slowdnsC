@@ -443,3 +443,18 @@ A deterministic regression test has been added for the exact 28-character output
 - The first authoritative A/B workflow attempt [#51814291844](https://github.com/winpotatoaja/slowdnsC/actions/runs/51814291844) is **not DNS evidence**: its temporary push-triggered run had no workflow-dispatch input values, leaving suffix and parent zone empty. Push-safe defaults were added; the corrected A/B run is [#51814504426](https://github.com/winpotatoaja/slowdnsC/actions/runs/51814504426).
 - The corrected one-time live C probe is [#51814584238](https://github.com/winpotatoaja/slowdnsC/actions/runs/51814584238). It first checks padded/unpadded names through both public resolvers, then runs native C AUTO → XQ → Noise NK → smux/SSH banner. Both the corrected A/B and live C runs were detected after dispatch; no completion result is claimed in this note.
 - One-time workflow files were removed after run detection. Persistent DNS discovery, live C probe, and integrated source-validation workflows remain manual-only.
+
+
+## AUTO live-preflight parser correction — 2026-12-25
+
+[Run #51815490478](https://github.com/winpotatoaja/slowdnsC/actions/runs/51815490478) built the native C runtime successfully and reached the DNS preflight. The live resolver responses included:
+- 1.1.1.1 TXT: NOERROR, one matching answer.
+- 1.1.1.1 NULL: NOERROR, one matching answer.
+- 8.8.8.8 TXT: NOERROR, one matching answer.
+- 8.8.8.8 NULL: SERVFAIL in that individual attempt.
+
+The gate nevertheless exited before invoking the C probe. Its parser extracted `status` from the `;; ->>HEADER` line, then incorrectly attempted to extract `ANSWER` from that same line. `dig +comments` prints the `QUERY/ANSWER` counters on the separate `;; flags: ...; QUERY: ..., ANSWER: ...` line. The diagnostic string `answers=;; ->>HEADER<<- opcode: QUERY` exposed this parser bug. This run is not evidence of an AUTO, XQ, Noise, or smux failure; native live probing was skipped.
+
+The one-time workflow preflight was corrected in commit `b1f941ba792c3e5ae17d626b5eb05c94c6b60ccc` to extract the answer count from the `QUERY:` line while retaining exact owner/type, NOERROR, single-answer, and non-truncated checks. It also uses the explicit resolver target form `dig @<resolver>`. The corrected one-time live run is [#51815723946](https://github.com/winpotatoaja/slowdnsC/actions/runs/51815723946).
+
+At the time this note was written, Run #51815723946 had been detected and was still in progress; no completion or protocol result is claimed. Its one-time workflow file was removed from `main` after run detection. No persistent push trigger was added, and no Engine B C protocol source was changed for this preflight-only correction.
