@@ -2,6 +2,14 @@ name: SlowDNS-C Noise NK/KK, smux, and Engine B XQ build
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "Slow-Dns-C/src/xq_tunnel.c"
+      - "Slow-Dns-C/ENGINEB-XQ-SENDER-PUMP-FINDINGS.md"
+      - "Slow-Dns-C/XQ-IMPLEMENTATION-STATUS.md"
+      - ".github/workflows/slowdns-c-noise-oracle.yml"
 
 permissions:
   contents: read
