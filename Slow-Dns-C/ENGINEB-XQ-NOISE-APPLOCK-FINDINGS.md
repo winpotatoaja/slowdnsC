@@ -30,7 +30,7 @@ The matching app-lock source implementation identifies the static key as a 1FTun
 
 This is **Noise_KK**, not Noise_IK. The private key is not a field in the SSH SlowDNS URI and is not the value of `slowdnskey`. The latter remains the server's Noise public key used by the base NK configuration.
 
-The helper is gated by a separate client app-lock boolean. The inspected `scRunXQ` → `xqDial` → `noise.NewClient` call chain forwards that boolean into the app-lock setup, but the top-level call-site value has not yet been proven for every Android execution path. Consequently this analysis does not claim that all 1FTunnel sessions always use KK. The C API keeps NK as the default and requires an explicit call for KK.
+The helper is gated by a separate client app-lock boolean. Section 3 establishes the value in the inspected v0.7.26 XQ path: `xqDial` calls `SetClientAppLock(true)` before `noise.NewClient`, and the baked 32-byte key enables the gate. The selection is a native app-build behavior, not a profile option.
 
 ## 3. App-lock activation in the inspected Android XQ path
 
