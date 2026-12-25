@@ -18,7 +18,7 @@ func main() {
 	if !ok {
 		panic("listener did not return a TCP address")
 	}
-	fmt.Printf("READY %d\\n", addr.Port)
+	fmt.Println("READY", addr.Port)
 
 	conn, err := ln.Accept()
 	if err != nil {
