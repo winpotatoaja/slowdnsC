@@ -2,17 +2,20 @@ name: Engine B DNS candidate discovery
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
 
 permissions:
   contents: read
 
 jobs:
   discover:
-    name: Check historical Engine B DNS suffix
+    name: Sweep all 14 Engine B QTYPEs
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
-      - name: Inspect historical suffix and carrier handler
+      - name: Probe all Engine B record selectors
         shell: bash
         run: |
           set -uo pipefail
@@ -21,66 +24,98 @@ jobs:
             sudo apt-get install -y -qq dnsutils
           fi
 
-          suffix="ns-sgt.vipreem.my.id"
-          parent="vipreem.my.id"
-          peer_host="sgt.vipreem.my.id"
           recursive_resolvers=("1.1.1.1" "8.8.8.8")
-          echo "===== Candidate suffix: ${suffix} ====="
+          qtype_specs=(
+            "1FT5|16|TXT"
+            "1FT6|10|NULL"
+            "1FT7|2|NS"
+            "1FT8|5|CNAME"
+            "1FT9|15|MX"
+            "1FT10|33|SRV"
+            "1FT11|1|A"
+            "1FT12|28|AAAA"
+            "1F|64|SVCB"
+            "1FT2|65|HTTPS"
+            "1FT3|52|TLSA"
+            "FORCR|44|SSHFP"
+            "AMY|37|CERT"
+            "1FT4|61|OPENPGPKEY"
+          )
 
-          for resolver in "${recursive_resolvers[@]}"; do
-            echo "===== Recursive resolver ${resolver}: suffix NS/A/SOA ====="
-            for record_type in NS A SOA; do
-              echo "--- ${record_type} ${suffix} ---"
-              dig @"${resolver}" "${suffix}" "${record_type}" \
-                +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
+          candidates=(
+            "ns-hyper.sunekvpn.cc.cd|sunekvpn.cc.cd|hyper.sunekvpn.cc.cd"
+            "ns-sgt.vipreem.my.id|vipreem.my.id|sgt.vipreem.my.id"
+          )
+
+          for candidate in "${candidates[@]}"; do
+            IFS='|' read -r suffix parent peer_host <<< "${candidate}"
+            echo
+            echo "############################################################"
+            echo "ENGINE B QTYPE SWEEP: ${suffix}"
+            echo "Parent zone: ${parent}"
+            echo "Peer host: ${peer_host}"
+            echo "############################################################"
+
+            for resolver in "${recursive_resolvers[@]}"; do
+              echo "===== Parent zone health via ${resolver} ====="
+              for record_type in NS SOA; do
+                echo "--- ${record_type} ${parent} ---"
+                dig @"${resolver}" "${parent}" "${record_type}" \
+                  +time=2 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
+              done
+              echo "===== Suffix apex via ${resolver} ====="
+              for record_type in NS A SOA; do
+                echo "--- ${record_type} ${suffix} ---"
+                dig @"${resolver}" "${suffix}" "${record_type}" \
+                  +time=2 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
+              done
+              echo "===== Peer host A via ${resolver} ====="
+              dig @"${resolver}" "${peer_host}" A \
+                +time=2 +tries=1 +noall +comments +answer +authority || true
             done
-            echo "===== Recursive resolver ${resolver}: parent NS/SOA ====="
-            for record_type in NS SOA; do
-              echo "--- ${record_type} ${parent} ---"
-              dig @"${resolver}" "${parent}" "${record_type}" \
-                +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
-            done
-            echo "===== Recursive resolver ${resolver}: historical peer host A ====="
-            dig @"${resolver}" "${peer_host}" A \
-              +time=3 +tries=1 +noall +comments +answer +authority || true
-          done
 
-          echo "===== Direct candidate target resolution ====="
-          peer_ips="$(dig @1.1.1.1 "${peer_host}" A +short +time=3 +tries=1 2>/dev/null || true)"
-          suffix_ips="$(dig @1.1.1.1 "${suffix}" A +short +time=3 +tries=1 2>/dev/null || true)"
-          server_ips="$(printf '%s\n%s\n' "${peer_ips}" "${suffix_ips}" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | sort -u || true)"
+            peer_ips="$(dig @1.1.1.1 "${peer_host}" A +short +time=2 +tries=1 2>/dev/null || true)"
+            suffix_ips="$(dig @1.1.1.1 "${suffix}" A +short +time=2 +tries=1 2>/dev/null || true)"
+            server_ips="$(printf '%s\n%s\n' "${peer_ips}" "${suffix_ips}" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | sort -u || true)"
 
-          if [ -z "${server_ips}" ]; then
-            echo "No IPv4 candidate server target was resolved."
-          else
-            echo "Candidate DNS server IPs:"
+            if [ -z "${server_ips}" ]; then
+              echo "NO DIRECT TARGET: no IPv4 address resolved for ${peer_host} or ${suffix}"
+              continue
+            fi
+
+            echo "Direct DNS target(s):"
             printf '%s\n' "${server_ips}"
 
             while IFS= read -r server_ip; do
               [ -n "${server_ip}" ] || continue
-              echo "===== Direct suffix apex checks at ${server_ip} ====="
+              echo
+              echo "===== DIRECT AUTHORITATIVE QTYPE SWEEP @${server_ip} ====="
               for record_type in NS A SOA; do
                 echo "--- ${record_type} ${suffix} @${server_ip} ---"
                 dig @"${server_ip}" "${suffix}" "${record_type}" \
-                  +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
+                  +time=2 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
               done
 
-              for record_type in TXT NULL; do
+              for spec in "${qtype_specs[@]}"; do
+                IFS='|' read -r engine_label qtype rr_name <<< "${spec}"
                 label="$(python3 -c 'import base64,secrets; print(base64.b32encode(secrets.token_bytes(17)).decode("ascii").lower())')"
                 qname="${label}.${suffix}"
-                echo "===== AUTO-style ${record_type}: ${qname} @${server_ip} ====="
-                dig @"${server_ip}" "${qname}" "${record_type}" \
-                  +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
+                echo
+                echo "===== ENGINE LABEL ${engine_label}; DNS ${rr_name} / TYPE${qtype}; QNAME ${qname} ====="
+                echo "--- Direct target ${server_ip} ---"
+                dig @"${server_ip}" "${qname}" "TYPE${qtype}" \
+                  +time=2 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
+
+                for resolver in "${recursive_resolvers[@]}"; do
+                  echo "--- Recursive resolver ${resolver} ---"
+                  dig @"${resolver}" "${qname}" "TYPE${qtype}" \
+                    +time=2 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
+                done
               done
             done <<< "${server_ips}"
-          fi
-
-          for record_type in TXT NULL; do
-            label="$(python3 -c 'import base64,secrets; print(base64.b32encode(secrets.token_bytes(17)).decode("ascii").lower())')"
-            qname="${label}.${suffix}"
-            echo "===== Recursive AUTO-style ${record_type}: ${qname} ====="
-            for resolver in "${recursive_resolvers[@]}"; do
-              dig @"${resolver}" "${qname}" "${record_type}" \
-                +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
-            done
           done
+
+          echo
+          echo "===== QTYPE SWEEP COMPLETE ====="
+          echo "14 explicit Engine B record selectors were checked per resolved candidate target."
+          echo "This is diagnostic coverage only; official Engine B AUTO selection remains TXT then NULL."
