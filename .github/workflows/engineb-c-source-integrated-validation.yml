@@ -28,6 +28,11 @@ jobs:
       - name: Build complete native Engine B XQ + Noise + smux C runtime
         run: make -C Slow-Dns-C engineb-xq-runtime
 
+      - name: Verify Engine B AUTO DNS query bytes
+        run: |
+          make -C Slow-Dns-C build/test_xq_dns_query
+          ./Slow-Dns-C/build/test_xq_dns_query
+
       - name: Run integrated XQ runtime stress and lifecycle validation
         run: |
           make -C Slow-Dns-C build/test_xq_runtime_stress
