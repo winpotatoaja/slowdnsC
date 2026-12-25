@@ -1675,8 +1675,7 @@ static int sd_xq_pipeline_fill_outbound(sd_xq_tunnel *t,
         item->payload_len = chunk_len;
 
         send_result = sd_xq_pipeline_send_data(
-                t, item, 0, 0,
-            include_sack);
+            t, item, 0, 0, include_sack);
         if (send_result != 0) {
             free(item->payload);
             memset(item, 0, sizeof(*item));
@@ -1819,7 +1818,7 @@ static void *sd_xq_tunnel_pump_main(void *context) {
                     failed = 1;
                 } else {
                     result = sd_xq_pipeline_send_data(
-                t, item, 1, 1, 0);
+                        t, item, 1, 1, 0);
                     if (result < 0)
                         failed = 1;
                     else if (result > 0)
