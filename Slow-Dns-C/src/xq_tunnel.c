@@ -155,6 +155,8 @@ struct sd_xq_tunnel {
     sd_xq_runtime_chunk *outbound_head;
     sd_xq_runtime_chunk *outbound_tail;
     size_t outbound_queued_bytes;
+    uint64_t outbound_write_request_id;
+    uint64_t outbound_write_completed_id;
     int sender_ready;
     int receiver_ready;
     char last_error[192];
@@ -1838,6 +1840,17 @@ static int sd_xq_pipeline_fill_outbound(sd_xq_tunnel *t,
     return 0;
 }
 
+static void sd_xq_tunnel_complete_write_locked(sd_xq_tunnel *tunnel,
+                                                uint64_t request_id) {
+    if (tunnel == NULL ||
+        request_id <= tunnel->outbound_write_completed_id)
+        return;
+
+    tunnel->outbound_write_completed_id = request_id;
+    if (tunnel->work_cond_ready)
+        pthread_cond_broadcast(&tunnel->work_cond);
+}
+
 static void *sd_xq_tunnel_pump_main(void *context) {
     sd_xq_tunnel *t = (sd_xq_tunnel *)context;
 
@@ -1846,6 +1859,7 @@ static void *sd_xq_tunnel_pump_main(void *context) {
         size_t active_items;
         size_t i;
         uint64_t now_ns;
+        uint64_t write_request_target = 0u;
         uint16_t sequence;
         int result;
         int failed = 0;
@@ -1861,6 +1875,7 @@ static void *sd_xq_tunnel_pump_main(void *context) {
             break;
         }
 
+        write_request_target = t->outbound_write_request_id;
         now_ns = sd_xq_now_ns();
         if (sd_xq_tunnel_tick_locked(t, now_ns)) {
             sd_xq_tunnel_shutdown_locked(t);
@@ -1877,6 +1892,7 @@ static void *sd_xq_tunnel_pump_main(void *context) {
          * A fresh write or an accepted answer wakes this scheduler early.
          */
         run_sender = t->sender_pump_wakeup ||
+                     write_request_target > t->outbound_write_completed_id ||
                      t->next_sender_pump_ns == 0u ||
                      now_ns >= t->next_sender_pump_ns;
         if (run_sender) {
@@ -2003,6 +2019,7 @@ static void *sd_xq_tunnel_pump_main(void *context) {
 
         active_items = sd_xq_pipeline_refresh(t, sd_xq_now_ns(),
                                                &active_requests);
+        sd_xq_tunnel_complete_write_locked(t, write_request_target);
 
         if (run_sender && first_pass_budget != 0u &&
             sd_xq_pipeline_can_transmit(t) && active_requests == 0u &&
@@ -2020,6 +2037,7 @@ static void *sd_xq_tunnel_pump_main(void *context) {
                                         &baseline_send_available);
             if (work_credits != 0u)
                 sd_xq_tunnel_add_pending_send_work(t, work_credits);
+            sd_xq_tunnel_complete_write_locked(t, write_request_target);
             pthread_mutex_unlock(&t->io_lock);
             continue;
         }
@@ -2072,6 +2090,9 @@ static void *sd_xq_tunnel_pump_main(void *context) {
 static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
                                         const uint8_t *input, size_t length) {
     sd_xq_runtime_chunk *chunk;
+    uint64_t request_id;
+    int wait_failed = 0;
+    int write_completed;
 
     if (t == NULL || (input == NULL && length != 0u))
         return -1;
@@ -2090,12 +2111,15 @@ static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
     memcpy(chunk->data, input, length);
 
     pthread_mutex_lock(&t->io_lock);
-    if (atomic_load(&t->stopped) ||
-        length > SIZE_MAX - t->outbound_queued_bytes) {
+    if (atomic_load(&t->stopped) || !t->work_cond_ready ||
+        length > SIZE_MAX - t->outbound_queued_bytes ||
+        t->outbound_write_request_id == UINT64_MAX) {
         pthread_mutex_unlock(&t->io_lock);
         free(chunk);
         return -1;
     }
+
+    request_id = ++t->outbound_write_request_id;
     if (t->outbound_tail != NULL)
         t->outbound_tail->next = chunk;
     else
@@ -2103,10 +2127,29 @@ static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
     t->outbound_tail = chunk;
     t->outbound_queued_bytes += length;
     t->sender_pump_wakeup = 1;
-    if (t->work_cond_ready)
-        pthread_cond_signal(&t->work_cond);
+
+    /*
+     * Native xqTunnel.Write invokes pumpLocked before returning. Wait for the
+     * sender thread to complete one pump pass for this callback so adjacent
+     * Noise prefix/body Write calls cannot be coalesced before that pass.
+     * Completion is a scheduling boundary, not a wait for the DNS ACK.
+     */
+    pthread_cond_broadcast(&t->work_cond);
+    while (!atomic_load(&t->stopped) &&
+           t->outbound_write_completed_id < request_id) {
+        int cond_result = pthread_cond_wait(&t->work_cond, &t->io_lock);
+        if (cond_result != 0) {
+            sd_xq_set_error(t, "could not wait for Engine B XQ write pump");
+            sd_xq_tunnel_shutdown_locked(t);
+            wait_failed = 1;
+            break;
+        }
+    }
+
+    write_completed = !wait_failed && !atomic_load(&t->stopped) &&
+                      t->outbound_write_completed_id >= request_id;
     pthread_mutex_unlock(&t->io_lock);
-    return (ssize_t)length;
+    return write_completed ? (ssize_t)length : -1;
 }
 
 static ssize_t sd_xq_tunnel_read_bytes(sd_xq_tunnel *t,
