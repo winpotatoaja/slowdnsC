@@ -107,6 +107,8 @@ struct sd_xq_tunnel {
     int udp_rx_lock_ready;
     pthread_cond_t udp_rx_cond;
     int udp_rx_cond_ready;
+    pthread_cond_t udp_rx_space_cond;
+    int udp_rx_space_cond_ready;
     sd_xq_udp_rx_event *udp_rx_head;
     sd_xq_udp_rx_event *udp_rx_tail;
     size_t udp_rx_queued_bytes;
@@ -258,12 +260,33 @@ static int sd_xq_udp_rx_enqueue(sd_xq_tunnel *t, size_t path_index,
     if (t == NULL || path_index >= t->path_count ||
         (data == NULL && length != 0u) ||
         length > SIZE_MAX - sizeof(*event) ||
-        !t->udp_rx_lock_ready)
+        !t->udp_rx_lock_ready || !t->udp_rx_space_cond_ready)
         return -1;
     allocation_size = sizeof(*event) + length;
-    event = (sd_xq_udp_rx_event *)malloc(allocation_size);
-    if (event == NULL)
+    if (allocation_size > SD_XQ_RUNTIME_DNS_QUEUE_LIMIT)
         return -1;
+
+    /*
+     * Apply backpressure before allocating/copying another datagram. The
+     * queued-byte counter includes detached events currently being handled,
+     * so at most the configured 4 MiB is resident in this receive pipeline.
+     * The caller's stack buffer remains valid while its reader waits here.
+     */
+    pthread_mutex_lock(&t->udp_rx_lock);
+    while (!atomic_load(&t->stopped) &&
+           t->udp_rx_queued_bytes >
+               SD_XQ_RUNTIME_DNS_QUEUE_LIMIT - allocation_size)
+        pthread_cond_wait(&t->udp_rx_space_cond, &t->udp_rx_lock);
+    if (atomic_load(&t->stopped)) {
+        pthread_mutex_unlock(&t->udp_rx_lock);
+        return 0;
+    }
+
+    event = (sd_xq_udp_rx_event *)malloc(allocation_size);
+    if (event == NULL) {
+        pthread_mutex_unlock(&t->udp_rx_lock);
+        return -1;
+    }
     event->next = NULL;
     event->received_at_ns = received_at_ns;
     event->path_index = path_index;
@@ -272,15 +295,6 @@ static int sd_xq_udp_rx_enqueue(sd_xq_tunnel *t, size_t path_index,
     if (length != 0u)
         memcpy(event->data, data, length);
 
-    pthread_mutex_lock(&t->udp_rx_lock);
-    if (atomic_load(&t->stopped) ||
-        allocation_size > SD_XQ_RUNTIME_DNS_QUEUE_LIMIT ||
-        t->udp_rx_queued_bytes >
-            SD_XQ_RUNTIME_DNS_QUEUE_LIMIT - allocation_size) {
-        pthread_mutex_unlock(&t->udp_rx_lock);
-        free(event);
-        return 0;
-    }
     if (t->udp_rx_tail != NULL)
         t->udp_rx_tail->next = event;
     else
@@ -303,6 +317,8 @@ static void sd_xq_udp_rx_account_release(sd_xq_tunnel *t,
         t->udp_rx_queued_bytes -= allocation_size;
     else
         t->udp_rx_queued_bytes = 0u;
+    if (t->udp_rx_space_cond_ready)
+        pthread_cond_broadcast(&t->udp_rx_space_cond);
     pthread_mutex_unlock(&t->udp_rx_lock);
 }
 
@@ -2182,6 +2198,11 @@ sd_xq_tunnel *sd_xq_tunnel_open(const char *resolvers_csv,
         goto fail;
     }
     t->udp_rx_cond_ready = 1;
+    if (pthread_cond_init(&t->udp_rx_space_cond, NULL) != 0) {
+        sd_xq_set_error(t, "could not initialize Engine B UDP receive capacity condition");
+        goto fail;
+    }
+    t->udp_rx_space_cond_ready = 1;
     t->qtype = selection.is_auto ? 0u : selection.qtype;
     t->timeout_ms = dns_timeout_ms != 0u ? dns_timeout_ms :
                     SD_XQ_RUNTIME_DEFAULT_TIMEOUT_MS;
@@ -2342,6 +2363,8 @@ static void sd_xq_tunnel_shutdown_locked(sd_xq_tunnel *tunnel) {
     if (tunnel->udp_rx_lock_ready && tunnel->udp_rx_cond_ready) {
         pthread_mutex_lock(&tunnel->udp_rx_lock);
         pthread_cond_broadcast(&tunnel->udp_rx_cond);
+        if (tunnel->udp_rx_space_cond_ready)
+            pthread_cond_broadcast(&tunnel->udp_rx_space_cond);
         pthread_mutex_unlock(&tunnel->udp_rx_lock);
     }
     /*
@@ -2422,6 +2445,8 @@ void sd_xq_tunnel_close(sd_xq_tunnel *tunnel) {
     }
     tunnel->udp_rx_tail = NULL;
     tunnel->udp_rx_queued_bytes = 0u;
+    if (tunnel->udp_rx_space_cond_ready)
+        pthread_cond_destroy(&tunnel->udp_rx_space_cond);
     if (tunnel->udp_rx_cond_ready)
         pthread_cond_destroy(&tunnel->udp_rx_cond);
     if (tunnel->udp_rx_lock_ready)
