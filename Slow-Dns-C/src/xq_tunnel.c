@@ -1134,10 +1134,10 @@ static int sd_xq_exchange_control(sd_xq_tunnel *t,
 /*
  * Windowed Engine B DATA pump.
  *
- * A stream write may own several XQ sender slots at once. Each slot has one
- * current DNS transaction (identified independently by DNS ID), while ACK and
- * SACK state remains owned by the single caller holding io_lock. Resolver
- * fallback, DNS reply demultiplexing, XQ delivery, and retransmission timers
+ * A stream write may own several XQ sender slots at once. Every initial send,
+ * retransmission, and tail probe owns a DNS-ID correlation in a global map;
+ * multiple unanswered requests may reference one sequence. ACK/SACK and resolver
+ * reply processing remain serialized under io_lock.
  * are therefore serialized without blocking after every individual segment.
  */
 
@@ -1583,7 +1583,6 @@ static int sd_xq_pipeline_poll(sd_xq_tunnel *t, uint64_t wait_ns) {
         uint8_t dns_response[SD_XQ_RUNTIME_DNS_MAX];
         ssize_t received;
         uint16_t response_id;
-        size_t j;
 
         if (t->paths[i].fd < 0 ||
             !FD_ISSET(t->paths[i].fd, &read_fds))
