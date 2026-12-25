@@ -30,6 +30,9 @@ The matching app-lock source implementation identifies the static key as a 1FTun
 
 This is **Noise_KK**, not Noise_IK. The private key is not a field in the SSH SlowDNS URI and is not the value of `slowdnskey`. The latter remains the server's Noise public key used by the base NK configuration.
 
+**Profile-key implication for the C client:** the ordinary Engine B profile carries the server's public Noise key only; it does not carry the app-lock client private identity. The inspected Android app obtains that separate identity from its own native build. The repository secret `SERVER_PUBKEY` therefore belongs only in the responder-public-key input. It must never be reused as the C client's static private key. A profile-only C run can use NK without a client private key; a matching KK run is possible only when the exact authorized app identity is available through a separate legitimate provisioning path. The APK identity is not extracted or reconstructed as part of this project.
+
+
 The helper is gated by a separate client app-lock boolean. Section 3 establishes the value in the inspected v0.7.26 XQ path: `xqDial` calls `SetClientAppLock(true)` before `noise.NewClient`, and the baked 32-byte key enables the gate. The selection is a native app-build behavior, not a profile option.
 
 ## 3. App-lock activation in the inspected Android XQ path
