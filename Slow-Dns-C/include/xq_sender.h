@@ -99,7 +99,7 @@ size_t sd_xq_sender_send_limit(const sd_xq_sender *sender,
                                size_t caller_limit_bytes,
                                size_t window_limit_bytes);
 
-/* Check whether the recovered idle-tail probe conditions are met. */
+/* Check native idle-tail probe eligibility after FIFO loss scheduling yields none. */
 int sd_xq_sender_tail_probe_candidate(const sd_xq_sender *sender,
                                       uint64_t now_ns,
                                       size_t max_payload_bytes,
