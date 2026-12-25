@@ -9,12 +9,16 @@ import (
 )
 
 func main() {
-	ln, err := net.Listen("tcp", "127.0.0.1:39282")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		panic(err)
 	}
 	defer ln.Close()
-	fmt.Println("READY")
+	addr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		panic("listener did not return a TCP address")
+	}
+	fmt.Printf("READY %d\\n", addr.Port)
 
 	conn, err := ln.Accept()
 	if err != nil {
