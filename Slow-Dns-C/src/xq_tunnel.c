@@ -2374,7 +2374,6 @@ sd_io sd_xq_tunnel_io(sd_xq_tunnel *tunnel) {
 }
 
 static void sd_xq_tunnel_shutdown_locked(sd_xq_tunnel *tunnel) {
-    size_t i;
     if (tunnel == NULL)
         return;
     atomic_store(&tunnel->timer_stop, 1);
