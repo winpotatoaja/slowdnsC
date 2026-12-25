@@ -393,3 +393,18 @@ These are not explanations for NXDOMAIN and have not yet been claimed as live-se
 **Noise mode remains conditional:** the inspected Android v0.7.26 XQ path uses KK when its app-lock identity is present. The C probe supports KK only with an authorized client key and retains NK fallback as its current default. No APK private material will be extracted or embedded, and KK is not the cause of an AUTO-stage NXDOMAIN result.
 
 **Next gate:** obtain a same-time packet capture of the working Android `com.oneftunnel.app` session and compare it with the C client on the same network and actual resolver path. Include the initial AUTO DNS exchange, any resolver/bootstrap traffic (including DoH/DoT if present), and first XQ exchange. Do not repeat the 14-QTYPE sweep or rerun the unchanged profile through the same Actions resolver set. M2 remains blocked before Noise until this path is understood or a fresh profile's carrier is independently verified.
+
+## Integrated validation harness repair — 2026-12-25
+
+The first Engine B C source-integrated validation [Run #51812623450](https://github.com/winpotatoaja/slowdnsC/actions/runs/51812623450) produced:
+- Complete native Engine B XQ + Noise + smux runtime build: **PASS**.
+- Integrated XQ runtime stress/lifecycle check: **PASS**.
+- smux v2 C-to-reference-server interoperability step: **BLOCKED by test harness**, before any socket or smux frame exchange. The script attempted `cd ../Slow-Dns`, a legacy directory no longer present in this repository checkout.
+
+The harness has been corrected without changing the C smux protocol:
+- The smux reference server now has an isolated Go module under `tests/smuxref/`, pinned to `github.com/xtaci/smux v1.5.63`.
+- `tests/run_smux_interop.sh` builds that reference directly from the isolated module; it no longer enters or depends on the removed legacy `Slow-Dns/` tree.
+- The existing `tests/go.mod` for the independent Noise oracle was restored unchanged after identifying that it serves a separate reference test.
+- The integrated validation workflow was temporarily triggered and then restored to `workflow_dispatch` only.
+
+Corrected integrated validation: [Run #51813193448](https://github.com/winpotatoaja/slowdnsC/actions/runs/51813193448). It was detected as in progress; no result is claimed here. This remains a host-side reference test, not a live Engine B server interoperability result.
