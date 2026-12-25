@@ -458,3 +458,23 @@ The gate nevertheless exited before invoking the C probe. Its parser extracted `
 The one-time workflow preflight was corrected in commit `b1f941ba792c3e5ae17d626b5eb05c94c6b60ccc` to extract the answer count from the `QUERY:` line while retaining exact owner/type, NOERROR, single-answer, and non-truncated checks. It also uses the explicit resolver target form `dig @<resolver>`. The corrected one-time live run is [#51815723946](https://github.com/winpotatoaja/slowdnsC/actions/runs/51815723946).
 
 At the time this note was written, Run #51815723946 had been detected and was still in progress; no completion or protocol result is claimed. Its one-time workflow file was removed from `main` after run detection. No persistent push trigger was added, and no Engine B C protocol source was changed for this preflight-only correction.
+
+
+## First live XQ REJECT and authoritative single-path isolation — 2026-12-25
+
+[Run #51815723946](https://github.com/winpotatoaja/slowdnsC/actions/runs/51815723946) is the first post-padding-correction attempt that passed AUTO and entered the native C XQ session.
+
+Observed:
+- Native Engine B C runtime compiled.
+- AUTO selected TXT and accepted a valid zero-byte discovery response (`payload=0B`); this is successful discovery, not an empty XQ DATA packet.
+- The run used two recursive resolvers and the default eight UDP sockets per resolver: 16 initial path sends.
+- The C runtime received a mixture of three correlated DNS SERVFAIL responses and one correlated XQ packet with `flags=0x04` (REJECT), `counter=0`, `ack=0`, `data_len=0`.
+- The runtime stopped on XQ REJECT while the Noise NK reader was waiting for the responder message. Noise authentication was not reached; smux and SSH were not started.
+
+This is no longer an AUTO-padding or preflight-parser failure. It is a live XQ-stage rejection. The observed response does not by itself identify why the server rejected the request. In particular, it does not prove an NK/KK mismatch, because the client has not received a Noise responder message. No XQ packet builder, sequence, counter, Noise framing, carrier mask, or ClientID source change is justified from this response alone.
+
+### Next isolation run
+
+The next discriminator is [Run #51816593829](https://github.com/winpotatoaja/slowdnsC/actions/runs/51816593829): use the current parent-authoritative delegated endpoint `129.226.95.101:53` directly, with one persistent UDP path (`--paths 1`) and the same suffix/public server key, initially in NK mode. This removes recursive-resolver forwarding and the 16-path initial fanout from the prior run while holding the profile constant. The workflow first verifies an exact unpadded AUTO TXT/NULL response, then captures the direct DNS exchange to a one-day Actions artifact.
+
+The first version of the one-time workflow failed before creating a job because it referenced `runner.temp` in job-level `env`; that invalid placement was corrected. The corrected run was detected and was in progress when this note was written. Both one-time workflow files were removed from `main` after run detection. No persistent `push` trigger remains. No C protocol source was changed for this isolation.
