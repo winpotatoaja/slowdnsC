@@ -56,9 +56,9 @@ The following findings are already recorded in the Engine B research documents. 
 
 - Inspected Engine B client: 1FTunnel v0.7.26 build 152. XQ is a separate stack from classic DNSTT/KCP and does not use KCP.
 - Native flow: XQ tunnel → Noise client → smux client.
-- Default Noise pattern is `Noise_NK_25519_ChaChaPoly_BLAKE2s`; the APK has a conditional IK path. The C client must match the actual mode selected by the target runtime.
+- The inspected 1FTunnel v0.7.26 XQ path uses `Noise_NK_25519_ChaChaPoly_BLAKE2s` by default and selects `Noise_KK_25519_ChaChaPoly_BLAKE2s` when the app-lock client identity is available. This is KK, not IK. The C implementation has NK and KK APIs; the current probe selects NK only.
 - Noise prologue: `dnstt 2020-04-13`.
-- NK first flight is 48 bytes for the empty payload; IK first flight is 96 bytes. The responder's second message is 48 bytes in both observed patterns.
+- NK and KK first flights are both 48 bytes for an empty payload; the responder's second message is 48 bytes in both patterns. Frame length alone cannot distinguish NK from KK.
 - Engine B profile fields: `slowdns` is the nameserver suffix; `slowdnskey` is the 64-hex-character server Noise public key. These are not QTYPE values.
 - Native XQ uses persistent UDP paths and a stream adapter. Its Noise stream wrapper writes the two-byte big-endian message length and the Noise message in separate writes.
 - Native AUTO discovery is a separate TXT (16), then NULL (10) probe sequence. The C source already contains an AUTO selector; source presence is not live interoperability proof.
@@ -69,7 +69,7 @@ The following findings are already recorded in the Engine B research documents. 
 |---|---|---|
 | Static reverse engineering | The protocol facts above are documented in the Engine B findings files. | Does not prove the C client is byte-for-byte/runtime compatible. |
 | C Noise NK and KK | C interoperability against the Flynn Noise reference passed in [Run #23](https://github.com/winpotatoaja/slowdnsC/actions/runs/51795923630). | Does not prove authentication with the real Engine B server. |
-| Python Noise NK and IK oracle | Both patterns passed against the Flynn reference in [Run #23](https://github.com/winpotatoaja/slowdnsC/actions/runs/51795923630). | Python IK is not C IK support and neither result is a live Engine B handshake. |
+| Python Noise reference oracle | Python NK and IK reference checks passed in [Run #23](https://github.com/winpotatoaja/slowdnsC/actions/runs/51795923630). | The IK check is not relevant to the inspected Engine B app-lock path (KK); neither Python result is a live Engine B handshake. |
 | smux v2 | Keepalive test passed in [Run #23](https://github.com/winpotatoaja/slowdnsC/actions/runs/51795923630). | Does not prove smux works over the real Engine B Noise/XQ stream. |
 | XQ queues and lifecycle | Backpressure, resolver paths, fallback and shutdown stress passed in [Run #21](https://github.com/winpotatoaja/slowdnsC/actions/runs/51792820552). | Local stress is not server interoperability. |
 | Live Engine B boundary probe | The Hyper diagnostic received early fragment acknowledgements, then timed out and was rejected; no authenticated Noise response was obtained. See [Run #1](https://github.com/winpotatoaja/slowdnsC/actions/runs/51794512658). | The probe was a Python boundary diagnostic, not the complete native C runtime. It does not isolate the final root cause. |
@@ -93,7 +93,9 @@ Do not claim the root cause is known until the real server returns a Noise respo
 
 ### M1 — Native Engine B ↔ C runtime compatibility audit
 
-**Status: NEXT / ACTIVE.**
+**Status: COMPLETE (source classification only).**
+
+The source-level findings and MATCH/MISMATCH/NOT IMPLEMENTED/UNKNOWN table are recorded in [ENGINEB-XQ-SOURCE-PARITY-AUDIT.md](ENGINEB-XQ-SOURCE-PARITY-AUDIT.md). In particular, the Noise prefix/body write boundary and persistent UDP reader pool already match the recovered contract; do not change them without new wire evidence. The audit records the remaining KK identity-selection, handshake-cancellation, response-diagnostics and build/runtime gaps.
 
 Perform one focused source audit of the existing C implementation against the already-recovered native behavior. Inspect the actual production/runtime path, not only test helpers.
 
@@ -113,14 +115,15 @@ Record each item in a single parity table with one of: **MATCH**, **MISMATCH**, 
 
 ### M2 — Close critical Noise and stream-contract gaps in C
 
-**Status: PENDING M1.**
+**Status: NEXT / ACTIVE.**
 
-- Preserve the confirmed NK implementation and its existing C/reference coverage.
-- Verify the NK handshake in the actual XQ runtime using the exact Engine B prologue, server public key and stream framing.
-- Correct any mismatch found in M1 before adding alternate behavior.
-- Treat IK as a conditional compatibility requirement, not a reason to delay the first NK end-to-end path when the target Engine B runtime is using NK.
-- Implement C IK only when the audited target path requires it and the legitimate client static-key provisioning/identity contract is understood. Do not extract or reconstruct private key material from the APK.
-- Make handshake failure distinguishable from DNS, XQ transport and stream-framing failure in runtime diagnostics.
+- Preserve the confirmed NK and KK implementations and their existing C/reference coverage.
+- Make the runnable Engine B client choose NK or KK explicitly; do not silently assume NK reproduces the inspected app-lock client.
+- Provide a secure, operator-controlled source for an authorized KK client static key if the server requires app-lock. Never extract, reconstruct or commit the APK's private identity. Retain NK only for servers that permit anonymous/fallback mode.
+- Add an explicit Noise-handshake deadline and cancellation path that interrupts a blocked XQ read and shuts down the session cleanly.
+- Keep the confirmed separate prefix/body write boundary intact; the source audit found it already matches the native contract.
+- Make handshake failure distinguishable from DNS, XQ transport, responder authentication and stream-framing failure in runtime diagnostics.
+- Do not implement IK based on the earlier mistaken identification; the inspected build uses KK.
 
 **Exit gate:** the real server's Noise response is received and authenticated by the C client; the handshake completes through the production XQ stream adapter. Oracle-only success is insufficient.
 
@@ -200,7 +203,7 @@ Only after M5:
 
 ## 5. Work discipline — prevent scope drift
 
-1. **One active milestone at a time.** Do not start M3/M4/UI/package work while M1/M2 blockers are still unknown.
+1. **One active milestone at a time.** Do not start M3/M4/UI/package work while M2 blockers remain unresolved.
 2. **No test loops for their own sake.** Do not create another tiny unit test, repeat an already-passed oracle test, or rerun the same Python boundary probe without a concrete source change and a stated expected result.
 3. **Tests must prove a capability or a changed contract.** Prefer one integrated test covering the affected path. Run sanitizers/regressions when source changes warrant them; do not use them as a substitute for live interoperability.
 4. **Use the real Engine B endpoint for compatibility gates.** Local fixtures and Flynn Noise are reference tools, not the final server.
@@ -211,7 +214,7 @@ Only after M5:
 
 ## 6. Immediate next action
 
-Start M1 with a source-level parity audit of the C Noise stream adapter and XQ writer/reader path, specifically verifying the separate length-prefix/body writes and how they are scheduled through the persistent XQ path pool. Produce the MATCH/MISMATCH/NOT IMPLEMENTED/UNKNOWN table, then implement the critical source mismatches as one coherent change.
+Proceed with M2: add bounded DNS/XQ response-failure classification, explicit Noise-handshake timeout/cancellation, and a deliberate NK-versus-KK runtime selection interface backed only by an authorized key source. Keep the XQ prefix/body write path unchanged. Treat these as one coherent runtime-hardening change, then validate the affected integrated C path against the real Engine B endpoint.
 
 **Do not start another standalone Python handshake probe. Do not ask again for the already-discussed Engine B installation path. Do not reopen confirmed APK facts without contradictory evidence.**
 
@@ -220,4 +223,5 @@ Start M1 with a source-level parity audit of the C Noise stream adapter and XQ w
 | Date | Milestone | Result |
 |---|---|---|
 | 2026-12-25 | M0 | Confirmed Engine B protocol facts and evidence boundaries consolidated in this roadmap. |
-| 2026-12-25 | Pre-M1 baseline | C NK/KK reference interoperability, Python NK/IK reference interoperability, smux keepalive, XQ runtime stress and runtime compile passed. Real Engine B authenticated handshake and SSH remain unverified. |
+| 2026-12-25 | Pre-M1 baseline | C NK/KK reference interoperability, Python reference checks, smux keepalive, XQ runtime stress and runtime compile passed. Real Engine B authenticated handshake and SSH remain unverified. |
+| 2026-12-25 | M1 | Source parity audit completed. Prefix/body writes and persistent UDP pool match; runnable probe's NK-only selection, missing handshake cancellation, silent DNS/XQ decode failures, and experimental-only build wiring are recorded in [ENGINEB-XQ-SOURCE-PARITY-AUDIT.md](ENGINEB-XQ-SOURCE-PARITY-AUDIT.md). M2 is now active. |
