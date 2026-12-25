@@ -1208,8 +1208,7 @@ static int sd_xq_pipeline_has_oldest_timeout(
 }
 
 static uint64_t sd_xq_pipeline_wait_ns(
-    sd_xq_tunnel *t, const sd_xq_runtime_tx *items,
-    size_t item_count, uint64_t now_ns) {
+    const sd_xq_runtime_tx *items, size_t item_count, uint64_t now_ns) {
     const uint64_t poll_cap_ns = UINT64_C(25000000);
     uint64_t next_ns = now_ns + poll_cap_ns;
     size_t i;
@@ -1491,7 +1490,7 @@ static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
 
         {
             uint64_t wait_ns = sd_xq_pipeline_wait_ns(
-                t, items, item_capacity, now_ns);
+                items, item_capacity, now_ns);
             int poll_result = sd_xq_pipeline_poll(
                 t, items, item_capacity, wait_ns);
             if (poll_result < 0) {
