@@ -318,3 +318,17 @@ No probe produced a positive DNS answer or carrier RDATA. The direct authoritati
 **Interpretation:** sweeping all fourteen QTYPEs does not repair either historical suffix and does not reveal a working alternative QTYPE. It would be incorrect to modify the official AUTO sequence, which reverse-engineering confirms is TXT then NULL, based on these negative DNS results. Keep all QTYPE mappings and C DNS response acceptance unchanged. Do not repeat this sweep against these unchanged endpoints.
 
 The diagnostic workflow was restored to `workflow_dispatch` only after the run. No C source or production DNS behavior was changed. M2 remains blocked until a verified active Engine B profile supplies its current `slowdns` suffix and matching `slowdnskey`, or the DNS service owner restores a tested suffix/handler.
+
+
+## Active-profile live workflow preparation — 2026-12-25
+
+The live workflow `.github/workflows/engineb-c-live-smux-probe.yml` was changed in commit `c027b69045861b3a13adaa7b640ac32e503a7cee` to remove the hardcoded historical Hyper suffix and repository `SERVER_PUBKEY` dependency. It is now parameterized through manual `workflow_dispatch` inputs:
+
+- `slowdns_suffix`: exact current `slowdns` value from the Engine B profile;
+- `slowdnskey`: matching 64-hex-character server Noise public key;
+- `noise_mode`: explicit `nk` or `kk`;
+- `resolvers`: comma-separated DNS resolver list.
+
+For KK mode, the workflow requires the operator-provided repository secret `ENGINEB_CLIENT_STATIC_KEY`. It writes that authorized client identity to a temporary owner-only file, passes only the file path to the C probe, and removes the file on exit. The workflow never extracts or reconstructs private identity material from the Android APK. It validates suffix and public-key formats, performs DNS preflight for the supplied suffix, then builds/runs the native C AUTO → Noise → smux/SSH-banner probe.
+
+The workflow was fetched back from `main` after the commit and verified to contain `workflow_dispatch` only, with no `push` trigger, no hardcoded old suffix, and no dependency on the old `SERVER_PUBKEY` secret. This is workflow preparation only; **no live run was started**, because neither a verified active profile's `slowdns` suffix nor its matching `slowdnskey` has been supplied. M2 remains blocked at the external DNS/profile prerequisite. Do not run against either historical suffix again.
