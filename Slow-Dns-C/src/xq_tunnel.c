@@ -981,7 +981,7 @@ static int sd_xq_pipeline_is_delivered(
 
 static size_t sd_xq_pipeline_refresh(
     sd_xq_tunnel *t, sd_xq_runtime_tx *items, size_t item_count,
-    size_t *active_requests) {
+    uint64_t now_ns, size_t *active_requests) {
     size_t i;
     size_t active_items = 0u;
     size_t requests = 0u;
@@ -989,6 +989,8 @@ static size_t sd_xq_pipeline_refresh(
         sd_xq_runtime_tx *item = &items[i];
         if (!item->active)
             continue;
+        if (item->request.active && now_ns >= item->request.deadline_ns)
+            item->request.active = 0;
         if (sd_xq_pipeline_is_delivered(t, item)) {
             item->active = 0;
             item->request.active = 0;
@@ -1163,7 +1165,8 @@ static void sd_xq_pipeline_send_fallbacks(
     size_t i;
     for (i = 0u; i < item_count; ++i) {
         sd_xq_runtime_request *request;
-        if (!items[i].active || !items[i].request.active)
+        if (!items[i].active || !items[i].request.active ||
+            now_ns >= items[i].request.deadline_ns)
             continue;
         request = &items[i].request;
         while (request->next_send < request->send_count &&
@@ -1342,7 +1345,8 @@ static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
         int retransmit_result;
 
         active_items = sd_xq_pipeline_refresh(
-            t, items, item_capacity, &active_requests);
+            t, items, item_capacity, now_ns, &active_requests);
+        sd_xq_pipeline_send_fallbacks(t, items, item_capacity, now_ns);
         if (sd_xq_pipeline_has_oldest_timeout(t, now_ns)) {
             failed = 1;
             break;
@@ -1442,7 +1446,7 @@ static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
             break;
 
         active_items = sd_xq_pipeline_refresh(
-            t, items, item_capacity, &active_requests);
+            t, items, item_capacity, sd_xq_now_ns(), &active_requests);
         if (offset == length && active_items == 0u)
             break;
 
@@ -1462,9 +1466,6 @@ static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
             }
             continue;
         }
-
-        now_ns = sd_xq_now_ns();
-        sd_xq_pipeline_send_fallbacks(t, items, item_capacity, now_ns);
 
         now_ns = sd_xq_now_ns();
         if (sd_xq_pipeline_has_oldest_timeout(t, now_ns)) {
