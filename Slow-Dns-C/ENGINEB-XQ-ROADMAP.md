@@ -240,3 +240,17 @@ Run the native C live workflow with its DNS suffix preflight. First determine wh
 
 
 | 2026-12-25 | M2 live AUTO diagnosis | [Run #51799330268](https://github.com/winpotatoaja/slowdnsC/actions/runs/51799330268) passed the C build and showed all 16 UDP paths sent/received datagrams with matching DNS IDs. TXT: RCODE 2=8 and 3=8; NULL: RCODE 2=10 and 3=6; all matched responses had ANCOUNT=0. AUTO cannot select either QTYPE. Added DNS suffix NS/A/SOA and delegation-trace preflight to the same live workflow (commit `0fcfb03a6abafe3072b09ef7dd245f32548dfcda`). The blocker is now DNS delegation or Engine B server-side wildcard/handler state; no Noise stage reached. |
+
+
+## M2 authoritative DNS follow-up — 2026-12-25
+
+**Run [#51799895958](https://github.com/winpotatoaja/slowdnsC/actions/runs/51799895958)** built the native C runtime successfully, but AUTO still failed before Noise. The additional preflight corrects the earlier working hypothesis:
+
+- The parent zone `sunekvpn.cc.cd` returns its Cloudflare NS and SOA records successfully through both public resolvers.
+- Recursive NS/A/SOA lookups for `ns-hyper.sunekvpn.cc.cd` return NXDOMAIN through both `1.1.1.1` and `8.8.8.8`.
+- `dig +trace` does show a child-zone delegation: `ns-hyper.sunekvpn.cc.cd` delegates to `hyper.sunekvpn.cc.cd`, and the trace reaches `31.58.103.226:53`.
+- Therefore, do **not** describe this as “no delegation”. What remains unverified is whether the delegated server is serving the child zone correctly and whether its Engine B AUTO handler answers carrier-format TXT/NULL names. The trace output alone does not prove that it does.
+
+The workflow now performs direct NS/A/SOA queries against `31.58.103.226`, resolves the delegated nameserver host through both recursive resolvers, and sends a fresh 17-byte-random / 32-character padded lowercase Base32 AUTO-style QNAME for TXT and NULL directly to the authoritative target and both public resolvers. These diagnostics use EDNS buffer size 1232 and leave the C implementation untouched. The native C AUTO → Noise NK → smux/SSH-banner probe still runs afterward.
+
+**Next decision gate:** compare direct-authoritative and recursive responses for the same generated QNAME. If the authoritative target itself returns NXDOMAIN/SERVFAIL or no usable carrier answer, the server-side DNS zone/Engine B handler or endpoint configuration must be fixed by its operator. If direct authoritative answers are valid but recursive answers differ, investigate delegation/recursor behavior. Do not change QTYPE order, accept negative RCODEs, or modify the DNS decoder/Noise path without evidence from this comparison.
