@@ -1555,8 +1555,8 @@ static int sd_xq_pipeline_poll(
                     result = sd_xq_process_answer(
                         t, dns_response, (size_t)received,
                         request->sent_at_ns, 1, item->sequence);
-                    if (result == -2)
-                        return -2;
+                    if (result < 0)
+                        return result;
                     if (result == 1) {
                         sd_xq_pipeline_request_release(request);
                         if (t->rx_cond_ready)
