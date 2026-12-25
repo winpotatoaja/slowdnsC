@@ -141,6 +141,12 @@ struct sd_xq_tunnel {
     int sender_pump_wakeup;
     int gate_open;
     unsigned int nxdomain_count;
+    uint64_t diag_dns_rcode[16];
+    uint64_t diag_dns_truncated;
+    uint64_t diag_dns_decode_reject;
+    uint64_t diag_empty_carrier;
+    uint64_t diag_invalid_xq_packet;
+    uint64_t diag_xq_reject;
     unsigned int timeout_ms;
     size_t max_payload;
     size_t max_qname_wire;
@@ -1005,31 +1011,54 @@ static int sd_xq_process_answer(sd_xq_tunnel *t,
     uint64_t cumulatively_acked_before;
     uint64_t selectively_acked_before;
     uint64_t loss_candidates_before;
+    unsigned int rcode;
 
-    /* Native unsupported detection counts pre-gate DNS NXDOMAIN answers. */
-    if (!t->gate_open && wire != NULL && wire_len >= 4u &&
-        (wire[3] & 0x0fu) == 3u) {
-        if (t->nxdomain_count < 3u)
-            ++t->nxdomain_count;
-        if (t->nxdomain_count >= 3u) {
-            sd_xq_set_error(t,
-                "Engine B XQ tunnel unsupported after three NXDOMAIN answers");
-            atomic_store(&t->stopped, 1);
-            return -2;
+    if (wire == NULL || wire_len < 12u) {
+        return 0;
+    }
+
+    rcode = (unsigned int)(wire[3] & 0x0fu);
+    if (rcode != 0u) {
+        if (rcode < 16u)
+            ++t->diag_dns_rcode[rcode];
+
+        /* Native unsupported detection counts pre-gate DNS NXDOMAIN answers. */
+        if (!t->gate_open && rcode == 3u) {
+            if (t->nxdomain_count < 3u)
+                ++t->nxdomain_count;
+            if (t->nxdomain_count >= 3u) {
+                sd_xq_set_error(t,
+                    "Engine B XQ tunnel unsupported after three NXDOMAIN answers");
+                atomic_store(&t->stopped, 1);
+                return -2;
+            }
         }
+        return 0;
+    }
+
+    /* TC responses are not decoded as XQ payload; retain the request for retry. */
+    if ((wire[2] & 0x02u) != 0u) {
+        ++t->diag_dns_truncated;
         return 0;
     }
 
     if (sd_xq_dns_response_decode(
             wire, wire_len, t->expected_suffix_wire,
             t->expected_suffix_wire_len, t->qtype,
-            decoded, sizeof(decoded), &decoded_len) != 0)
+            decoded, sizeof(decoded), &decoded_len) != 0) {
+        ++t->diag_dns_decode_reject;
         return 0;
-    if (decoded_len == 0u)
+    }
+    if (decoded_len == 0u) {
+        ++t->diag_empty_carrier;
         return 0;
-    if (sd_xq_packet_parse(decoded, decoded_len, &response) != 0)
+    }
+    if (sd_xq_packet_parse(decoded, decoded_len, &response) != 0) {
+        ++t->diag_invalid_xq_packet;
         return 0;
+    }
     if ((response.flags & SD_XQ_FLAG_REJECT) != 0u) {
+        ++t->diag_xq_reject;
         fprintf(stderr,
                 "Engine B XQ RX REJECT: qtype=%u flags=0x%02x counter=%u ack=%u data=%u data_len=%zu\\n",
                 (unsigned int)t->qtype, (unsigned int)response.flags,
@@ -2463,6 +2492,58 @@ void sd_xq_tunnel_shutdown(sd_xq_tunnel *tunnel) {
     pthread_mutex_unlock(&tunnel->io_lock);
 }
 
+static void sd_xq_log_response_diagnostics(const sd_xq_tunnel *tunnel) {
+    unsigned int rcode;
+    int have_diagnostics = 0;
+
+    if (tunnel == NULL)
+        return;
+    for (rcode = 1u; rcode < 16u; ++rcode) {
+        if (tunnel->diag_dns_rcode[rcode] != 0u) {
+            fprintf(stderr,
+                    "Engine B DNS/XQ RX diagnostic: RCODE=%u correlated_responses=%llu\\n",
+                    rcode,
+                    (unsigned long long)tunnel->diag_dns_rcode[rcode]);
+            have_diagnostics = 1;
+        }
+    }
+    if (tunnel->diag_dns_truncated != 0u) {
+        fprintf(stderr,
+                "Engine B DNS/XQ RX diagnostic: truncated=%llu\\n",
+                (unsigned long long)tunnel->diag_dns_truncated);
+        have_diagnostics = 1;
+    }
+    if (tunnel->diag_dns_decode_reject != 0u) {
+        fprintf(stderr,
+                "Engine B DNS/XQ RX diagnostic: dns_decode_reject=%llu "
+                "(question/owner/type/class/RDATA or malformed envelope)\\n",
+                (unsigned long long)tunnel->diag_dns_decode_reject);
+        have_diagnostics = 1;
+    }
+    if (tunnel->diag_empty_carrier != 0u) {
+        fprintf(stderr,
+                "Engine B DNS/XQ RX diagnostic: empty_carrier=%llu\\n",
+                (unsigned long long)tunnel->diag_empty_carrier);
+        have_diagnostics = 1;
+    }
+    if (tunnel->diag_invalid_xq_packet != 0u) {
+        fprintf(stderr,
+                "Engine B DNS/XQ RX diagnostic: invalid_xq_packet=%llu\\n",
+                (unsigned long long)tunnel->diag_invalid_xq_packet);
+        have_diagnostics = 1;
+    }
+    if (tunnel->diag_xq_reject != 0u) {
+        fprintf(stderr,
+                "Engine B DNS/XQ RX diagnostic: xq_reject=%llu\\n",
+                (unsigned long long)tunnel->diag_xq_reject);
+        have_diagnostics = 1;
+    }
+    if (have_diagnostics)
+        fprintf(stderr,
+                "Engine B DNS/XQ RX diagnostic: invalid replies were not "
+                "accepted as ACK or DATA; pending requests expired/retried normally.\\n");
+}
+
 void sd_xq_tunnel_close(sd_xq_tunnel *tunnel) {
     size_t i;
     if (tunnel == NULL)
@@ -2535,6 +2616,7 @@ void sd_xq_tunnel_close(sd_xq_tunnel *tunnel) {
         pthread_cond_destroy(&tunnel->work_cond);
     if (tunnel->io_lock_ready)
         pthread_mutex_destroy(&tunnel->io_lock);
+    sd_xq_log_response_diagnostics(tunnel);
     free(tunnel);
 }
 
