@@ -1212,32 +1212,17 @@ static uint64_t sd_xq_pipeline_wait_ns(
     size_t item_count, uint64_t now_ns) {
     const uint64_t poll_cap_ns = UINT64_C(25000000);
     uint64_t next_ns = now_ns + poll_cap_ns;
-    uint64_t rto_ns = sd_xq_sender_retransmission_rto_ns(&t->sender);
     size_t i;
 
     for (i = 0u; i < item_count; ++i) {
         const sd_xq_runtime_tx *item = &items[i];
-        uint64_t retry_at_ns;
-        size_t slot_index;
-        const sd_xq_tx_slot *slot;
-        if (!item->active)
+        if (!item->active || !item->request.active)
             continue;
-        if (item->request.active) {
-            if (item->request.deadline_ns < next_ns)
-                next_ns = item->request.deadline_ns;
-            if (item->request.next_send < item->request.send_count &&
-                item->request.next_fallback_ns < next_ns)
-                next_ns = item->request.next_fallback_ns;
-        }
-        slot_index = (size_t)item->sequence & t->sender.window_mask;
-        slot = &t->sender.slots[slot_index];
-        if (!slot->occupied || slot->sequence != item->sequence ||
-            (slot->flags & (SD_XQ_TX_FLAG_SACKED |
-                            SD_XQ_TX_FLAG_LOSS_CANDIDATE)) != 0u)
-            continue;
-        retry_at_ns = item->last_sent_at_ns + rto_ns;
-        if (retry_at_ns < next_ns)
-            next_ns = retry_at_ns;
+        if (item->request.deadline_ns < next_ns)
+            next_ns = item->request.deadline_ns;
+        if (item->request.next_send < item->request.send_count &&
+            item->request.next_fallback_ns < next_ns)
+            next_ns = item->request.next_fallback_ns;
     }
     return next_ns > now_ns ? next_ns - now_ns : 0u;
 }
@@ -1355,7 +1340,6 @@ static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
     pthread_mutex_lock(&t->io_lock);
     while (!atomic_load(&t->stopped)) {
         uint64_t now_ns = sd_xq_now_ns();
-        uint64_t rto_ns;
         size_t active_requests = 0u;
         size_t active_items;
         size_t i;
@@ -1419,13 +1403,12 @@ static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
                 item->request.timed_out = 0u;
                 continue;
             }
-            if (item->request.dns_id == 0u ||
-                item->request.deadline_ns == 0u) {
+            if (item->request.deadline_ns == 0u) {
                 sd_xq_set_error(t, "timed-out XQ DNS transaction lost its deadline metadata");
                 failed = 1;
                 break;
             }
-            if (item->request.dns_retries > t->max_retries) {
+            if (item->request.dns_retries >= t->max_retries) {
                 sd_xq_set_error(t, "Engine B DNS DATA transaction exceeded retry limit");
                 failed = 1;
                 break;
