@@ -643,6 +643,90 @@ static int sd_xq_parse_resolvers(sd_xq_tunnel *t, const char *csv,
 }
 
 
+typedef struct sd_xq_auto_probe_stats {
+    unsigned int send_attempts;
+    unsigned int send_successes;
+    unsigned int send_failures;
+    int last_send_errno;
+    uint64_t rx_datagrams;
+    uint64_t rx_short;
+    uint64_t rx_unsent_path;
+    uint64_t rx_id_other;
+    uint64_t rx_id_match;
+    uint64_t rx_decode_reject;
+    uint64_t rx_truncated;
+    uint64_t rcode_counts[16];
+    uint16_t tx_path_mask;
+    uint16_t rx_path_mask;
+    uint16_t last_flags;
+    uint16_t last_qdcount;
+    uint16_t last_ancount;
+    uint16_t last_nscount;
+    uint16_t last_arcount;
+    int have_matching_header;
+} sd_xq_auto_probe_stats;
+
+static int sd_xq_auto_send_probe(sd_xq_tunnel *t, size_t path_index,
+                                 const uint8_t *query, size_t query_len,
+                                 uint8_t *sent_mask,
+                                 sd_xq_auto_probe_stats *stats) {
+    ssize_t sent;
+
+    ++stats->send_attempts;
+    sent = send(t->paths[path_index].fd, query, query_len, 0);
+    if (sent == (ssize_t)query_len) {
+        ++stats->send_successes;
+        sent_mask[path_index] = 1u;
+        stats->tx_path_mask |= (uint16_t)(1u << path_index);
+        return 0;
+    }
+
+    ++stats->send_failures;
+    stats->last_send_errno = sent < 0 ? errno : EIO;
+    return -1;
+}
+
+static void sd_xq_log_auto_probe_summary(
+    uint16_t qtype, const sd_xq_auto_probe_stats *stats,
+    int accepted, size_t decoded_len) {
+    const char *label = qtype == 16u ? "TXT" : "NULL";
+    unsigned int rcode;
+
+    fprintf(stderr,
+            "Engine B AUTO %s: accepted=%s payload=%zuB "
+            "udp_send=%u/%u send_fail=%u send_errno=%d tx_paths=0x%04x "
+            "rx=%llu rx_paths=0x%04x rx_short=%llu rx_unsent_path=%llu "
+            "id_match=%llu id_other=%llu decode_reject=%llu truncated=%llu",
+            label, accepted ? "yes" : "no", decoded_len,
+            stats->send_successes, stats->send_attempts,
+            stats->send_failures, stats->last_send_errno,
+            (unsigned int)stats->tx_path_mask,
+            (unsigned long long)stats->rx_datagrams,
+            (unsigned int)stats->rx_path_mask,
+            (unsigned long long)stats->rx_short,
+            (unsigned long long)stats->rx_unsent_path,
+            (unsigned long long)stats->rx_id_match,
+            (unsigned long long)stats->rx_id_other,
+            (unsigned long long)stats->rx_decode_reject,
+            (unsigned long long)stats->rx_truncated);
+    for (rcode = 0u; rcode < 16u; ++rcode) {
+        if (stats->rcode_counts[rcode] != 0u) {
+            fprintf(stderr, " rcode%u=%llu", rcode,
+                    (unsigned long long)stats->rcode_counts[rcode]);
+        }
+    }
+    if (stats->have_matching_header) {
+        fprintf(stderr,
+                " last_flags=0x%04x qd=%u an=%u ns=%u ar=%u",
+                (unsigned int)stats->last_flags,
+                (unsigned int)stats->last_qdcount,
+                (unsigned int)stats->last_ancount,
+                (unsigned int)stats->last_nscount,
+                (unsigned int)stats->last_arcount);
+    }
+    fputc('\n', stderr);
+}
+
 /*
  * Reproduce main.chooseRecordType("AUTO") from the bundled Android client.
  *
@@ -675,6 +759,7 @@ static int sd_xq_select_auto_qtype(sd_xq_tunnel *t) {
         size_t next_send = 0u;
         sd_xq_path_plan plan;
         uint16_t qtype = candidates[candidate_index];
+        sd_xq_auto_probe_stats stats = {0};
         uint16_t dns_id;
         uint64_t started_ns;
         uint64_t deadline_ns;
@@ -738,20 +823,16 @@ static int sd_xq_select_auto_qtype(sd_xq_tunnel *t) {
         if (plan.mode == SD_XQ_PATH_SEND_FANOUT) {
             for (i = 0u; i < send_count; ++i) {
                 size_t path_index = send_order[i];
-                ssize_t sent = send(t->paths[path_index].fd,
-                                    query, query_len, 0);
-                if (sent == (ssize_t)query_len)
-                    sent_mask[path_index] = 1u;
+                (void)sd_xq_auto_send_probe(t, path_index, query, query_len,
+                                            sent_mask, &stats);
             }
             next_send = send_count;
         } else {
             /* writeOne: try active paths in order until one send succeeds. */
             for (i = 0u; i < send_count; ++i) {
                 size_t path_index = send_order[i];
-                ssize_t sent = send(t->paths[path_index].fd,
-                                    query, query_len, 0);
-                if (sent == (ssize_t)query_len) {
-                    sent_mask[path_index] = 1u;
+                if (sd_xq_auto_send_probe(t, path_index, query, query_len,
+                                          sent_mask, &stats) == 0) {
                     next_send = i + 1u;
                     break;
                 }
@@ -759,6 +840,7 @@ static int sd_xq_select_auto_qtype(sd_xq_tunnel *t) {
         }
 
         if (next_send == 0u && plan.mode == SD_XQ_PATH_SEND_ONE) {
+            sd_xq_log_auto_probe_summary(qtype, &stats, 0, 0u);
             sd_xq_set_error(t, "all active resolver paths failed to send AUTO probe");
             return -1;
         }
@@ -767,6 +849,7 @@ static int sd_xq_select_auto_qtype(sd_xq_tunnel *t) {
                 break;
         }
         if (i == t->path_count) {
+            sd_xq_log_auto_probe_summary(qtype, &stats, 0, 0u);
             sd_xq_set_error(t, "all resolver paths failed to send AUTO DNS probe");
             return -1;
         }
@@ -792,10 +875,8 @@ static int sd_xq_select_auto_qtype(sd_xq_tunnel *t) {
             if (plan.mode == SD_XQ_PATH_SEND_ONE &&
                 next_send < send_count && now_ns >= next_fallback_ns) {
                 size_t path_index = send_order[next_send++];
-                ssize_t sent = send(t->paths[path_index].fd,
-                                    query, query_len, 0);
-                if (sent == (ssize_t)query_len)
-                    sent_mask[path_index] = 1u;
+                (void)sd_xq_auto_send_probe(t, path_index, query, query_len,
+                                            sent_mask, &stats);
                 next_fallback_ns +=
                     (uint64_t)fallback_step_ms * UINT64_C(1000000);
             }
@@ -841,6 +922,7 @@ static int sd_xq_select_auto_qtype(sd_xq_tunnel *t) {
                     continue;
                 if (atomic_load(&t->stopped))
                     return -1;
+                sd_xq_log_auto_probe_summary(qtype, &stats, 0, 0u);
                 sd_xq_set_error(t, "select() failed during Engine B AUTO discovery");
                 return -1;
             }
@@ -868,12 +950,43 @@ static int sd_xq_select_auto_qtype(sd_xq_tunnel *t) {
                 /* Any successful datagram refreshes native path health. */
                 sd_xq_path_note_read_success(&t->paths[i],
                                              sd_xq_now_ns());
-                if (sent_mask[i] == 0u || received < 12)
+                ++stats.rx_datagrams;
+                stats.rx_path_mask |= (uint16_t)(1u << i);
+                if (sent_mask[i] == 0u) {
+                    ++stats.rx_unsent_path;
                     continue;
+                }
+                if (received < 12) {
+                    ++stats.rx_short;
+                    continue;
+                }
                 response_id = (uint16_t)(((uint16_t)dns_response[0] << 8) |
                                          (uint16_t)dns_response[1]);
-                if (response_id != dns_id)
+                if (response_id != dns_id) {
+                    ++stats.rx_id_other;
                     continue;
+                }
+
+                ++stats.rx_id_match;
+                stats.last_flags = (uint16_t)(
+                    ((uint16_t)dns_response[2] << 8) |
+                    (uint16_t)dns_response[3]);
+                stats.last_qdcount = (uint16_t)(
+                    ((uint16_t)dns_response[4] << 8) |
+                    (uint16_t)dns_response[5]);
+                stats.last_ancount = (uint16_t)(
+                    ((uint16_t)dns_response[6] << 8) |
+                    (uint16_t)dns_response[7]);
+                stats.last_nscount = (uint16_t)(
+                    ((uint16_t)dns_response[8] << 8) |
+                    (uint16_t)dns_response[9]);
+                stats.last_arcount = (uint16_t)(
+                    ((uint16_t)dns_response[10] << 8) |
+                    (uint16_t)dns_response[11]);
+                stats.have_matching_header = 1;
+                ++stats.rcode_counts[stats.last_flags & 0x000fu];
+                if ((stats.last_flags & 0x0200u) != 0u)
+                    ++stats.rx_truncated;
 
                 /*
                  * AUTO discovery ends at successful DNS decoding. The
@@ -883,14 +996,18 @@ static int sd_xq_select_auto_qtype(sd_xq_tunnel *t) {
                         dns_response, (size_t)received,
                         expected_qname, expected_qname_len,
                         qtype, decoded, sizeof(decoded),
-                        &decoded_len) != 0)
+                        &decoded_len) != 0) {
+                    ++stats.rx_decode_reject;
                     continue;
+                }
 
+                sd_xq_log_auto_probe_summary(qtype, &stats, 1, decoded_len);
                 t->qtype = qtype;
                 return 0;
             }
         }
         /* Five seconds elapsed without a fully decodable answer: try next. */
+        sd_xq_log_auto_probe_summary(qtype, &stats, 0, 0u);
     }
 
     sd_xq_set_error(t, "Engine B AUTO discovery timed out for TXT and NULL");
