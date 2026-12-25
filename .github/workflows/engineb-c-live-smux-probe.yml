@@ -2,88 +2,160 @@ name: Engine B C live XQ, Noise, smux, and SSH banner probe
 
 on:
   workflow_dispatch:
+    inputs:
+      slowdns_suffix:
+        description: "Exact slowdns nameserver suffix from the active Engine B profile (without trailing dot)"
+        required: true
+        type: string
+      slowdnskey:
+        description: "Matching Engine B server Noise public key from slowdnskey (64 hexadecimal characters)"
+        required: true
+        type: string
+      noise_mode:
+        description: "Engine B Noise pattern: NK fallback or KK when an authorized client identity is required"
+        required: true
+        type: choice
+        options:
+          - nk
+          - kk
+        default: nk
+      resolvers:
+        description: "Comma-separated DNS resolver IPs"
+        required: true
+        type: string
+        default: "1.1.1.1,8.8.8.8"
 
 permissions:
   contents: read
 
 jobs:
   engineb-c-live:
-    name: Native C client against Engine B Hyper
+    name: Native C client against supplied Engine B profile
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Validate active profile inputs
+        env:
+          SLOWDNS_SUFFIX: ${{ inputs.slowdns_suffix }}
+          SERVER_PUBKEY: ${{ inputs.slowdnskey }}
+          NOISE_MODE: ${{ inputs.noise_mode }}
+          RESOLVERS: ${{ inputs.resolvers }}
+        run: |
+          set -euo pipefail
+          python3 - "${SLOWDNS_SUFFIX}" "${SERVER_PUBKEY}" <<'PY'
+          import re
+          import sys
+
+          suffix = sys.argv[1].rstrip(".")
+          key = sys.argv[2]
+          if not suffix or len(suffix) > 253:
+              raise SystemExit("Invalid slowdns suffix length")
+          labels = suffix.split(".")
+          if any(
+              not label
+              or len(label) > 63
+              or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?", label)
+              for label in labels
+          ):
+              raise SystemExit("Invalid slowdns suffix syntax")
+          if not re.fullmatch(r"[0-9A-Fa-f]{64}", key):
+              raise SystemExit("slowdnskey must be exactly 64 hexadecimal characters")
+          print("Profile suffix and server public-key format are valid.")
+          PY
+          case "${NOISE_MODE}" in
+            nk|kk) ;;
+            *) echo "::error::Unsupported Noise mode"; exit 2 ;;
+          esac
+          if [ -z "${RESOLVERS}" ]; then
+            echo "::error::At least one DNS resolver is required."
+            exit 2
+          fi
+          echo "Noise mode: ${NOISE_MODE}"
+          echo "Resolvers: ${RESOLVERS}"
+          echo "The public key value is intentionally not printed."
+
       - name: Build native Engine B C runtime
         run: make -C Slow-Dns-C engineb-xq-runtime
 
-      - name: Inspect Engine B DNS suffix and authoritative carrier responses
+      - name: Inspect supplied Engine B DNS suffix and AUTO carrier
+        env:
+          SLOWDNS_SUFFIX: ${{ inputs.slowdns_suffix }}
+          RESOLVERS: ${{ inputs.resolvers }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
           if ! command -v dig >/dev/null 2>&1; then
             sudo apt-get update -qq
             sudo apt-get install -y -qq dnsutils
           fi
-          suffix="ns-hyper.sunekvpn.cc.cd"
-          zone="sunekvpn.cc.cd"
-          ns_host="hyper.sunekvpn.cc.cd"
-          authoritative="31.58.103.226"
+          suffix="${SLOWDNS_SUFFIX%.}"
+          IFS=',' read -r -a resolver_list <<< "${RESOLVERS}"
 
-          for resolver in 1.1.1.1 8.8.8.8; do
+          echo "===== Supplied Engine B suffix: ${suffix} ====="
+          echo "===== Delegation trace ====="
+          dig +trace "${suffix}" NS +time=3 +tries=1 || true
+
+          for resolver in "${resolver_list[@]}"; do
+            resolver="$(printf '%s' "${resolver}" | xargs)"
+            [ -n "${resolver}" ] || continue
             echo "===== Resolver ${resolver}: suffix NS/A/SOA ====="
             for record_type in NS A SOA; do
               echo "--- ${record_type} ${suffix} ---"
               dig @"${resolver}" "${suffix}" "${record_type}" \
                 +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
             done
-            echo "===== Resolver ${resolver}: parent zone NS/SOA ====="
-            for record_type in NS SOA; do
-              echo "--- ${record_type} ${zone} ---"
-              dig @"${resolver}" "${zone}" "${record_type}" \
-                +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
-            done
-            echo "===== Resolver ${resolver}: delegated nameserver host A ====="
-            dig @"${resolver}" "${ns_host}" A \
-              +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
-          done
 
-          echo "===== Delegation trace for ${suffix} ====="
-          dig +trace "${suffix}" NS +time=3 +tries=1 || true
-
-          echo "===== Direct child-zone apex checks at authoritative target ${authoritative} ====="
-          for record_type in NS A SOA; do
-            echo "--- ${record_type} ${suffix} @${authoritative} ---"
-            dig @"${authoritative}" "${suffix}" "${record_type}" \
-              +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
-          done
-
-          for record_type in TXT NULL; do
-            # Match AUTO's one-label, 17-random-byte, padded lowercase Base32 QNAME.
-            label="$(python3 -c 'import base64,secrets; print(base64.b32encode(secrets.token_bytes(17)).decode("ascii").lower())')"
-            qname="${label}.${suffix}"
-            echo "===== Engine B AUTO-style ${record_type} query: ${qname} ====="
-            for server in "${authoritative}" 1.1.1.1 8.8.8.8; do
-              echo "--- ${record_type} ${qname} @${server} ---"
-              dig @"${server}" "${qname}" "${record_type}" \
+            for record_type in TXT NULL; do
+              # AUTO-compatible probe shape: 17 random bytes, padded lowercase Base32,
+              # no ordinary XQ carrier label "0", and EDNS UDP size 1232.
+              label="$(python3 -c 'import base64,secrets; print(base64.b32encode(secrets.token_bytes(17)).decode("ascii").lower())')"
+              qname="${label}.${suffix}"
+              echo "===== AUTO-style ${record_type}: ${qname} via ${resolver} ====="
+              dig @"${resolver}" "${qname}" "${record_type}" \
                 +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
             done
           done
 
       - name: Run one live Engine B C session
         env:
-          SERVER_PUBKEY: ${{ secrets.SERVER_PUBKEY }}
+          SERVER_PUBKEY: ${{ inputs.slowdnskey }}
+          SLOWDNS_SUFFIX: ${{ inputs.slowdns_suffix }}
+          NOISE_MODE: ${{ inputs.noise_mode }}
+          RESOLVERS: ${{ inputs.resolvers }}
+          CLIENT_STATIC_KEY: ${{ secrets.ENGINEB_CLIENT_STATIC_KEY }}
         run: |
           set -euo pipefail
-          if [ -z "${SERVER_PUBKEY}" ]; then
-            echo "::error::Repository secret SERVER_PUBKEY is not configured."
-            exit 2
+          suffix="${SLOWDNS_SUFFIX%.}"
+          args=(
+            "${RESOLVERS}"
+            "${suffix}"
+            "${SERVER_PUBKEY}"
+            "AUTO"
+            --noise-mode "${NOISE_MODE}"
+            --noise-timeout-ms 60000
+          )
+
+          key_file=""
+          cleanup() {
+            if [ -n "${key_file}" ]; then
+              rm -f -- "${key_file}"
+            fi
+          }
+          trap cleanup EXIT
+
+          if [ "${NOISE_MODE}" = "kk" ]; then
+            if [ -z "${CLIENT_STATIC_KEY}" ]; then
+              echo "::error::KK requires the authorized ENGINEB_CLIENT_STATIC_KEY repository secret."
+              exit 2
+            fi
+            umask 077
+            key_file="$(mktemp)"
+            chmod 600 "${key_file}"
+            printf '%s' "${CLIENT_STATIC_KEY}" > "${key_file}"
+            args+=(--client-static-key-file "${key_file}")
           fi
+
           timeout --signal=TERM --kill-after=5s 120s \
-            ./Slow-Dns-C/build/engineb-xq-probe \
-              "1.1.1.1,8.8.8.8" \
-              "ns-hyper.sunekvpn.cc.cd" \
-              "${SERVER_PUBKEY}" \
-              "AUTO" \
-              --noise-mode nk \
-              --noise-timeout-ms 60000
+            ./Slow-Dns-C/build/engineb-xq-probe "${args[@]}"
