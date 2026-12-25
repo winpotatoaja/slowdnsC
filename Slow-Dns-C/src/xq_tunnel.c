@@ -732,7 +732,7 @@ static void sd_xq_log_auto_probe_summary(
  *
  * The chooser makes two sequential probes: TXT (16), then NULL (10). Each
  * probe has a fresh 17-byte CSPRNG value, used both as the DNS ID (first two
- * bytes, big-endian) and as one padded lowercase Base32 QNAME label. The
+ * bytes, big-endian) and as one 28-character lowercase unpadded Base32 label. The
  * chooser waits up to five seconds for a decodable response; malformed or
  * unrelated answers are ignored without restarting that candidate's timer.
  */
