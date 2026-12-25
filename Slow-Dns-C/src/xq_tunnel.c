@@ -1772,6 +1772,11 @@ static void *sd_xq_tunnel_pump_main(void *context) {
             continue;
         }
 
+        /*
+         * SACK can retire the local DATA correlation before cumulative ACK
+         * retires the sender sequence slot. Never sleep while outstanding
+         * sequence state remains; the next sender tick must solicit an ACK.
+         */
         if (active_items == 0u && t->outbound_head == NULL &&
             t->sender.outstanding_count == 0u && active_requests == 0u) {
             while (!atomic_load(&t->stopped) &&
