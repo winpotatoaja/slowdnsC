@@ -46,7 +46,7 @@ jobs:
               qname="${label}.${SLOWDNS_SUFFIX}"
               echo
               echo "===== AUTO ${rr} via ${resolver}: ${qname} ====="
-              response="$(dig "${resolver}" "${qname}" "${rr}" +time=4 +tries=1 +bufsize=1232 +noall +comments +answer 2>&1 || true)"
+              response="$(dig @"${resolver}" "${qname}" "${rr}" +time=4 +tries=1 +bufsize=1232 +noall +comments +answer 2>&1 || true)"
               printf '%s\n' "${response}"
 
               header="$(printf '%s\n' "${response}" | grep -m1 'status:' || true)"
