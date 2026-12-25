@@ -7,18 +7,7 @@ on:
         description: "Exact slowdns nameserver suffix from the active Engine B profile (without trailing dot)"
         required: true
         type: string
-      slowdnskey:
-        description: "Matching Engine B server Noise public key from slowdnskey (64 hexadecimal characters)"
-        required: true
-        type: string
-      noise_mode:
-        description: "Engine B Noise pattern: NK fallback or KK when an authorized client identity is required"
-        required: true
-        type: choice
-        options:
-          - nk
-          - kk
-        default: nk
+      # SERVER_PUBKEY is read from the existing repository Actions secret.
       resolvers:
         description: "Comma-separated DNS resolver IPs"
         required: true
@@ -40,8 +29,7 @@ jobs:
       - name: Validate active profile inputs
         env:
           SLOWDNS_SUFFIX: ${{ inputs.slowdns_suffix }}
-          SERVER_PUBKEY: ${{ inputs.slowdnskey }}
-          NOISE_MODE: ${{ inputs.noise_mode }}
+          SERVER_PUBKEY: ${{ secrets.SERVER_PUBKEY }}
           RESOLVERS: ${{ inputs.resolvers }}
         run: |
           set -euo pipefail
@@ -65,15 +53,11 @@ jobs:
               raise SystemExit("slowdnskey must be exactly 64 hexadecimal characters")
           print("Profile suffix and server public-key format are valid.")
           PY
-          case "${NOISE_MODE}" in
-            nk|kk) ;;
-            *) echo "::error::Unsupported Noise mode"; exit 2 ;;
-          esac
           if [ -z "${RESOLVERS}" ]; then
             echo "::error::At least one DNS resolver is required."
             exit 2
           fi
-          echo "Noise mode: ${NOISE_MODE}"
+          echo "Noise mode: nk (profile-only; no client private key required)"
           echo "Resolvers: ${RESOLVERS}"
           echo "The public key value is intentionally not printed."
 
@@ -143,11 +127,9 @@ jobs:
 
       - name: Run one live Engine B C session
         env:
-          SERVER_PUBKEY: ${{ inputs.slowdnskey }}
+          SERVER_PUBKEY: ${{ secrets.SERVER_PUBKEY }}
           SLOWDNS_SUFFIX: ${{ inputs.slowdns_suffix }}
-          NOISE_MODE: ${{ inputs.noise_mode }}
           RESOLVERS: ${{ inputs.resolvers }}
-          CLIENT_STATIC_KEY: ${{ secrets.ENGINEB_CLIENT_STATIC_KEY }}
         run: |
           set -euo pipefail
           suffix="${SLOWDNS_SUFFIX%.}"
@@ -156,29 +138,9 @@ jobs:
             "${suffix}"
             "${SERVER_PUBKEY}"
             "AUTO"
-            --noise-mode "${NOISE_MODE}"
+            --noise-mode nk
             --noise-timeout-ms 60000
           )
-
-          key_file=""
-          cleanup() {
-            if [ -n "${key_file}" ]; then
-              rm -f -- "${key_file}"
-            fi
-          }
-          trap cleanup EXIT
-
-          if [ "${NOISE_MODE}" = "kk" ]; then
-            if [ -z "${CLIENT_STATIC_KEY}" ]; then
-              echo "::error::KK requires the authorized ENGINEB_CLIENT_STATIC_KEY repository secret."
-              exit 2
-            fi
-            umask 077
-            key_file="$(mktemp)"
-            chmod 600 "${key_file}"
-            printf '%s' "${CLIENT_STATIC_KEY}" > "${key_file}"
-            args+=(--client-static-key-file "${key_file}")
-          fi
 
           timeout --signal=TERM --kill-after=5s 120s \
             ./Slow-Dns-C/build/engineb-xq-probe "${args[@]}"
