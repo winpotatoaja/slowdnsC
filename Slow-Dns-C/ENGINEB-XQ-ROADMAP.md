@@ -436,3 +436,10 @@ The earlier NXDOMAIN runs (#51807960512 and #51810099393) used padded QNAMEs. Th
 The DNS decoder already accepts the empty TXT string RDATA `00` and the empty NULL RDATA as successful zero-byte discovery results. AUTO selection does not require a nonempty XQ payload at this stage.
 
 A deterministic regression test has been added for the exact 28-character output and the resulting DNS envelope. A source-integrated workflow now runs it alongside the Engine B runtime compile, XQ stress, and smux reference check. The next live C attempt must use the same current profile suffix/key and public resolvers, with NK initially; only after AUTO accepts should later XQ REJECT/Noise behavior be assessed as a separate stage. Do not run another 14-QTYPE sweep or treat an empty AUTO RDATA as failure.
+
+### AUTO no-padding validation runs — 2026-12-25
+
+- Integrated source validation [#51814331505](https://github.com/winpotatoaja/slowdnsC/actions/runs/51814331505) **PASSED**: native runtime build, deterministic AUTO query-byte regression, XQ runtime stress/lifecycle, and smux v2 C↔Go reference interoperability.
+- The first authoritative A/B workflow attempt [#51814291844](https://github.com/winpotatoaja/slowdnsC/actions/runs/51814291844) is **not DNS evidence**: its temporary push-triggered run had no workflow-dispatch input values, leaving suffix and parent zone empty. Push-safe defaults were added; the corrected A/B run is [#51814504426](https://github.com/winpotatoaja/slowdnsC/actions/runs/51814504426).
+- The corrected one-time live C probe is [#51814584238](https://github.com/winpotatoaja/slowdnsC/actions/runs/51814584238). It first checks padded/unpadded names through both public resolvers, then runs native C AUTO → XQ → Noise NK → smux/SSH banner. Both the corrected A/B and live C runs were detected after dispatch; no completion result is claimed in this note.
+- One-time workflow files were removed after run detection. Persistent DNS discovery, live C probe, and integrated source-validation workflows remain manual-only.
