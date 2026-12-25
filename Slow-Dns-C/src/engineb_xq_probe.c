@@ -12,22 +12,26 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+static int hex_nibble(char c) {
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+
 static int parse_hex_key(const char *hex, uint8_t output[32]) {
     size_t i;
-    if (hex == NULL || strlen(hex) != 64u)
+    if (hex == NULL || output == NULL || strlen(hex) != 64u)
         return -1;
     for (i = 0u; i < 32u; ++i) {
-        unsigned int value = 0u;
-        char pair[3];
-        char *end = NULL;
-        pair[0] = hex[i * 2u];
-        pair[1] = hex[i * 2u + 1u];
-        pair[2] = '\0';
-        errno = 0;
-        value = (unsigned int)strtoul(pair, &end, 16);
-        if (errno != 0 || end == pair || *end != '\0' || value > 255u)
+        int high = hex_nibble(hex[i * 2u]);
+        int low = hex_nibble(hex[i * 2u + 1u]);
+        if (high < 0 || low < 0)
             return -1;
-        output[i] = (uint8_t)value;
+        output[i] = (uint8_t)((high << 4) | low);
     }
     return 0;
 }
