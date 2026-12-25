@@ -63,7 +63,7 @@ The experimental runtime now has a per-write event pump in `sd_xq_tunnel_write_b
 - When all DATA DNS transactions have completed but sender items still await further ACK/SACK progress, the pump emits an ACK/control query to solicit an updated peer state.
 - The whole write-side pump runs while holding the existing XQ state lock. It does not create a new background thread or allow several workers to mutate the sender concurrently. Incoming DATA is placed in the existing receiver queue for the smux read callback.
 
-This is a meaningful architectural change from the previous synchronous one-segment exchange. It is not yet a complete copy of the native goroutine topology. The smux read callback still uses short serialized control polls when no writer owns the pump; a continuously running independent receive/timer worker is not present. The native tail-probe candidate/emission lifecycle is also not yet connected to this pump because the inspected feature-enable state has not been proven. Path error classification/cooldown and exact native concurrency arbitration remain open.
+This is a meaningful architectural change from the previous synchronous one-segment exchange. It is not yet a complete copy of the native goroutine topology. The smux read callback still uses short serialized control polls when no writer owns the pump; a continuously running independent receive/timer worker is not present. The native per-path read-error classification and 100 ms–2 s backoff are now modeled directly on the C sockets, but the higher-level channel/read-loop topology is intentionally collapsed into the serialized poller. The native tail-probe candidate/emission lifecycle is not yet connected because the inspected feature-enable state has not been proven. Exact native concurrency arbitration remains open.
 
 ## Resolver receive failure and retry behavior
 
@@ -89,18 +89,20 @@ There is no additional fixed per-resolver cooldown interval in the inspected cli
 ## 5. Validation status
 
 - Noise NK and KK C↔Go interoperability plus smux keepalive regression: [Run #3 PASS](https://github.com/winpotatoaja/slowdnsC/actions/runs/51711138419).
-- Integrated `engineb-xq-runtime` compile: [Run #4 PASS](https://github.com/winpotatoaja/slowdnsC/actions/runs/51712473295). The job compiled `engineb-xq-probe` together with `engineb_xq_session`, `xq_tunnel`, packet/receiver/sender/path/window/carrier/DNS modules, Noise, and smux.
+- Previous integrated `engineb-xq-runtime` compile: [Run #4 PASS](https://github.com/winpotatoaja/slowdnsC/actions/runs/51712473295).
+- Windowed multi-slot pump compile: [Run #5 PASS](https://github.com/winpotatoaja/slowdnsC/actions/runs/51714114965). This compiled the runtime after the stop-and-wait writer was replaced by the multi-slot pump.
+- DNS transaction/sender timer-separation compile: [Run #6 PASS](https://github.com/winpotatoaja/slowdnsC/actions/runs/51716269623). This compiled the previous revision after removing request-timeout retries from sender-RTO behavior.
 - Neither run is a live Engine B server test. No successful DNS carrier → XQ → authenticated KK → smux → SSH banner exchange has been established.
-- The current multi-slot pump source revision was submitted to the same integrated build workflow after the Run #4 baseline. The workflow was immediately restored to `workflow_dispatch` only. Its result has not been verified here; no compile PASS is claimed for this pump revision.
+- The subsequent resolver read-backoff implementation and its final removal of per-query DATA retry have now been submitted to the integrated build workflow. The workflow was immediately restored to `workflow_dispatch` only; this newest build result is not yet verified.
 
 ## 6. Next engineering boundary
 
 The next meaningful engineering boundary is native parity and end-to-end validation, not more isolated sender fixtures:
 
-- verify the integrated build of the new multi-slot pump;
+- verify the integrated build of the current resolver read-backoff revision;
 - recover and, only when proven enabled, connect the native tail-probe feature gate and its pending/delivery lifecycle;
-- finish native resolver error classification/cooldown and clarify how its independent receive/timer workers interact with write scheduling;
-- verify timeout/retry behavior against the native DNS transaction layer rather than assuming sender RTO and DNS timeout are the same;
+- clarify how the native independent receive/timer workers interact with write scheduling, beyond the C serialized poller;
+- compare multi-path failure and concurrent delivery behavior against the native runtime;
 - complete one real Engine B exchange: AUTO/fixed-QTYPE DNS carrier → XQ DATA/ACK → authenticated Noise_KK → smux v2 → SSH identification banner.
 
-Until the current pump build passes and a live server completes the authenticated KK + smux exchange, the C runtime should remain diagnostic-only and outside production packaging.
+Until the current resolver-backoff build passes and a live server completes the authenticated KK + smux exchange, the C runtime should remain diagnostic-only and outside production packaging.
