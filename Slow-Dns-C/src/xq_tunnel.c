@@ -697,12 +697,32 @@ static void sd_xq_fill_sack(sd_xq_tunnel *t, sd_xq_packet *packet,
 }
 
 /*
- * Native pumpLocked uses the pending application-read queue as its backpressure
- * signal: ordinary sendLocked(true) work is allowed below MAXOUT + adaptive,
- * while the SACK-capable sendLocked(false) pass is only allowed below MAXOUT.
- * Keep this independent from sender.in_flight_bytes and the sequence window.
+ * Native pumpLocked compares len(t.pendingDNS) against MAXOUT and
+ * MAXOUT+adaptiveWindow. The map is keyed by DNS transaction ID and handleAnswer
+ * removes entries as replies arrive. Mirror that count using active per-DATA
+ * request correlations; it is intentionally separate from XQ in-flight bytes
+ * and the sender sequence-slot window.
  */
-static size_t sd_xq_pipeline_output_high_water(const sd_xq_tunnel *t) {
+static size_t sd_xq_pipeline_request_count(const sd_xq_tunnel *t) {
+    size_t count = 0u;
+    size_t i;
+    size_t j;
+
+    if (t == NULL || t->tx_items == NULL)
+        return 0u;
+    for (i = 0u; i < t->tx_item_capacity; ++i) {
+        const sd_xq_runtime_tx *item = &t->tx_items[i];
+        if (!item->active)
+            continue;
+        for (j = 0u; j < SD_XQ_RUNTIME_REQUESTS_PER_TX; ++j) {
+            if (item->requests[j].active)
+                ++count;
+        }
+    }
+    return count;
+}
+
+static size_t sd_xq_pipeline_request_high_water(const sd_xq_tunnel *t) {
     if (t == NULL)
         return 0u;
     if (t->upload_window.window > SIZE_MAX - t->maxout_bytes)
@@ -712,15 +732,19 @@ static size_t sd_xq_pipeline_output_high_water(const sd_xq_tunnel *t) {
 
 static int sd_xq_pipeline_can_transmit(const sd_xq_tunnel *t) {
     return t != NULL &&
-           t->receiver.stream_length <
-               sd_xq_pipeline_output_high_water(t);
+           sd_xq_pipeline_request_count(t) <
+               sd_xq_pipeline_request_high_water(t);
 }
 
-/* Native's lower MAXOUT threshold gates the pass that appends SACK pages. */
+/*
+ * Native sendLocked(false) is the lower-watermark pass that may append SACK.
+ * The exact pending-work-counter arbitration remains a separate parity item.
+ */
 static void sd_xq_pipeline_fill_sack(
     sd_xq_tunnel *t, sd_xq_packet *packet,
     uint8_t bitmap[SD_XQ_RUNTIME_SACK_BYTES]) {
-    if (t != NULL && t->receiver.stream_length < t->maxout_bytes)
+    if (t != NULL &&
+        sd_xq_pipeline_request_count(t) < t->maxout_bytes)
         sd_xq_fill_sack(t, packet, bitmap);
 }
 
@@ -1617,8 +1641,8 @@ static int sd_xq_pipeline_fill_outbound(sd_xq_tunnel *t) {
         sd_xq_runtime_chunk *chunk = t->outbound_head;
         size_t remaining = chunk->length - chunk->offset;
         /*
-         * MAXOUT is receiver-output backpressure, not a sender byte window.
-         * The actual sender bound is the native sequence-slot window above.
+         * MAXOUT limits concurrent DNS transactions; the actual XQ sender
+         * sequence-slot window remains the independent in-flight bound.
          */
         size_t allowed = sd_xq_sender_send_limit(
             &t->sender, t->outbound_queued_bytes, t->max_payload, SIZE_MAX);
@@ -1669,8 +1693,8 @@ static int sd_xq_pipeline_fill_outbound(sd_xq_tunnel *t) {
 
         /*
          * C uses one serialized socket reader. Drain replies already ready
-         * after each send so the output-queue high-water mark can stop this
-         * burst before the full sender slot window is populated.
+         * after each send so completed DNS transactions release map slots
+         * before the next request is admitted under MAXOUT+adaptiveWindow.
          */
         {
             int poll_result = sd_xq_pipeline_poll(
@@ -1913,13 +1937,6 @@ static ssize_t sd_xq_tunnel_read_bytes(sd_xq_tunnel *t,
     for (;;) {
         available = sd_xq_receiver_read(&t->receiver, output, capacity);
         if (available != 0u) {
-            /*
-             * A read may move the native output queue below MAXOUT or its
-             * adaptive high-water mark; wake the sender pump to resume work.
-             */
-            t->sender_pump_wakeup = 1;
-            if (t->work_cond_ready)
-                pthread_cond_signal(&t->work_cond);
             pthread_mutex_unlock(&t->io_lock);
             return (ssize_t)available;
         }
