@@ -1,0 +1,114 @@
+name: Engine B DNS candidate discovery
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  discover:
+    name: Check historical Engine B DNS suffix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Inspect historical suffix and carrier handler
+        shell: bash
+        run: |
+          set -uo pipefail
+          if ! command -v dig >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq dnsutils
+          fi
+
+          suffix="ns-sgt.vipreem.my.id"
+          parent="vipreem.my.id"
+          recursive_resolvers=("1.1.1.1" "8.8.8.8")
+          echo "===== Candidate suffix: ${suffix} ====="
+
+          for resolver in "${recursive_resolvers[@]}"; do
+            echo "===== Recursive resolver ${resolver}: suffix NS/A/SOA ====="
+            for record_type in NS A SOA; do
+              echo "--- ${record_type} ${suffix} ---"
+              dig @"${resolver}" "${suffix}" "${record_type}" \
+                +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
+            done
+            echo "===== Recursive resolver ${resolver}: parent NS/SOA ====="
+            for record_type in NS SOA; do
+              echo "--- ${record_type} ${parent} ---"
+              dig @"${resolver}" "${parent}" "${record_type}" \
+                +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
+            done
+          done
+
+          echo "===== Delegation trace ====="
+          trace_output="$(dig +trace "${suffix}" NS +time=3 +tries=1 2>&1 || true)"
+          printf '%s\n' "${trace_output}"
+
+          ns_targets="$(dig @1.1.1.1 "${suffix}" NS +short +time=3 +tries=1 2>/dev/null | sed 's/\\.$//' || true)"
+          if [ -z "${ns_targets}" ]; then
+            ns_targets="$(printf '%s\n' "${trace_output}" | awk -v q="${suffix}." 'tolower($1)==tolower(q) && $4=="NS" {gsub(/\\.$/,"",$5); print $5}' | sort -u)"
+          fi
+
+          # Include the historical matching host-label convention as a fallback
+          # only when the DNS delegation did not publish a nameserver target.
+          if [ -z "${ns_targets}" ]; then
+            echo "No NS target was returned; checking the conventional peer hostname as a diagnostic candidate only."
+            ns_targets="sgt.vipreem.my.id"
+          fi
+
+          echo "===== Nameserver targets discovered/candidate ====="
+          printf '%s\n' "${ns_targets}"
+
+          server_ips=""
+          while IFS= read -r ns_host; do
+            [ -n "${ns_host}" ] || continue
+            echo "===== Address lookup for nameserver ${ns_host} ====="
+            for resolver in "${recursive_resolvers[@]}"; do
+              dig @"${resolver}" "${ns_host}" A \
+                +time=3 +tries=1 +noall +comments +answer +authority || true
+            done
+            ips="$(dig @1.1.1.1 "${ns_host}" A +short +time=3 +tries=1 2>/dev/null || true)"
+            server_ips="${server_ips}${ips}"$'\n'
+          done <<< "${ns_targets}"
+
+          # If the suffix itself has an A record, include it as a direct DNS
+          # endpoint candidate without assuming it is authoritative.
+          suffix_ips="$(dig @1.1.1.1 "${suffix}" A +short +time=3 +tries=1 2>/dev/null || true)"
+          server_ips="${server_ips}${suffix_ips}"$'\n'
+          server_ips="$(printf '%s\n' "${server_ips}" | awk '/^[0-9]+(\\.[0-9]+){3}$/ && !seen[$0]++')"
+
+          if [ -z "${server_ips}" ]; then
+            echo "No IPv4 authoritative/server target could be resolved for this historical candidate."
+          else
+            echo "===== Direct server targets ====="
+            printf '%s\n' "${server_ips}"
+            while IFS= read -r server_ip; do
+              [ -n "${server_ip}" ] || continue
+              echo "===== Direct suffix apex checks at ${server_ip} ====="
+              for record_type in NS A SOA; do
+                dig @"${server_ip}" "${suffix}" "${record_type}" \
+                  +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
+              done
+            done <<< "${server_ips}"
+
+            for record_type in TXT NULL; do
+              label="$(python3 -c 'import base64,secrets; print(base64.b32encode(secrets.token_bytes(17)).decode("ascii").lower())')"
+              qname="${label}.${suffix}"
+              echo "===== AUTO-style ${record_type}: ${qname} ====="
+              while IFS= read -r server_ip; do
+                [ -n "${server_ip}" ] || continue
+                echo "--- authoritative candidate ${server_ip} ---"
+                dig @"${server_ip}" "${qname}" "${record_type}" \
+                  +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
+              done <<< "${server_ips}"
+              for resolver in "${recursive_resolvers[@]}"; do
+                echo "--- recursive resolver ${resolver} ---"
+                dig @"${resolver}" "${qname}" "${record_type}" \
+                  +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
+              done
+            done
+          fi
