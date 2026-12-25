@@ -67,6 +67,67 @@ static void test_all_native_qtypes_and_transaction_id_bytes(void) {
     }
 }
 
+static void test_engineb_auto_query_uses_unpadded_base32(void) {
+    static const uint8_t suffix[] = {
+        3u, 'n', 's', '1',
+        7u, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
+        3u, 'n', 'e', 't',
+        0u
+    };
+    static const char expected_label[] = "aaaqeayeaudaocajbifqydiob4ia";
+    uint8_t random_bytes[17];
+    uint8_t packet[282];
+    uint8_t expected_qname[255];
+    size_t packet_len = 0u;
+    size_t expected_qname_len = 0u;
+    size_t i;
+    const uint16_t qtypes[] = {16u, 10u};
+
+    for (i = 0u; i < sizeof(random_bytes); ++i)
+        random_bytes[i] = (uint8_t)i;
+
+    for (i = 0u; i < sizeof(qtypes) / sizeof(qtypes[0]); ++i) {
+        size_t question_offset;
+
+        assert(sd_xq_dns_auto_query_build(
+                   random_bytes, qtypes[i], suffix, sizeof(suffix),
+                   packet, sizeof(packet), &packet_len,
+                   expected_qname, sizeof(expected_qname),
+                   &expected_qname_len) == 0);
+
+        assert(expected_qname[0] == 28u);
+        assert(expected_qname_len == 1u + 28u + sizeof(suffix));
+        assert(memcmp(expected_qname + 1u, expected_label, 28u) == 0);
+        assert(memcmp(expected_qname + 29u, suffix, sizeof(suffix)) == 0);
+        for (size_t j = 0u; j < 28u; ++j)
+            assert(expected_qname[1u + j] != (uint8_t)'=');
+
+        assert(packet[0] == random_bytes[0]);
+        assert(packet[1] == random_bytes[1]);
+        assert(packet[2] == 0x01u && packet[3] == 0x00u);
+        assert(packet[4] == 0x00u && packet[5] == 0x01u);
+        assert(packet[10] == 0x00u && packet[11] == 0x01u);
+        assert(memcmp(packet + 12u, expected_qname, expected_qname_len) == 0);
+
+        question_offset = 12u + expected_qname_len;
+        assert(packet[question_offset] == (uint8_t)(qtypes[i] >> 8));
+        assert(packet[question_offset + 1u] == (uint8_t)qtypes[i]);
+        assert(packet[question_offset + 2u] == 0x00u);
+        assert(packet[question_offset + 3u] == 0x01u);
+        assert(packet[packet_len - 11u] == 0x00u);
+        assert(packet[packet_len - 10u] == 0x00u);
+        assert(packet[packet_len - 9u] == 0x29u);
+        assert(packet[packet_len - 8u] == 0x04u);
+        assert(packet[packet_len - 7u] == 0xd0u);
+        assert(packet[packet_len - 6u] == 0x00u);
+        assert(packet[packet_len - 5u] == 0x00u);
+        assert(packet[packet_len - 4u] == 0x00u);
+        assert(packet[packet_len - 3u] == 0x00u);
+        assert(packet[packet_len - 2u] == 0x00u);
+        assert(packet[packet_len - 1u] == 0x00u);
+    }
+}
+
 static void test_reject_invalid_inputs_and_capacity(void) {
     static const uint8_t valid_suffix[] = {2u, 'i', 'd', 0u};
     static const uint8_t malformed_suffix[] = {2u, 'i', 'd'};
@@ -97,6 +158,7 @@ static void test_reject_invalid_inputs_and_capacity(void) {
 int main(void) {
     test_exact_engineb_dns_query();
     test_all_native_qtypes_and_transaction_id_bytes();
+    test_engineb_auto_query_uses_unpadded_base32();
     test_reject_invalid_inputs_and_capacity();
     puts("Engine B XQ DNS query packet tests: PASS");
     return 0;
