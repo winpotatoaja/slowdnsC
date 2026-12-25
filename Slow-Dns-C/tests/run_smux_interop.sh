@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p build
-(cd tests && go mod tidy && go build -trimpath -o ../build/smux_server ./smux_server.go)
+(cd tests/smuxref && go mod tidy && go build -trimpath -o ../../build/smux_server .)
 ./build/smux_server > build/smux_server.log 2>&1 &
 server_pid=$!
 cleanup() {
