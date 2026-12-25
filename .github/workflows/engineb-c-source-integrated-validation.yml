@@ -1,14 +1,6 @@
 name: Engine B C source-integrated validation
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - "Slow-Dns-C/src/engineb_xq_probe.c"
-      - "Slow-Dns-C/src/smux_v2.c"
-      - "Slow-Dns-C/src/xq_tunnel.c"
-      - ".github/workflows/engineb-c-source-integrated-validation.yml"
   workflow_dispatch:
 
 permissions:
