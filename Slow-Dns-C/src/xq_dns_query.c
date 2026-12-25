@@ -114,8 +114,6 @@ static void sd_xq_base32_encode_auto(const uint8_t input[17], char output[28]) {
         output[out_pos++] = alphabet[(accumulator << (5u - bit_count)) & 0x1fu];
     }
     /* 17 bytes = 136 bits = 27 full Base32 groups plus one residual group. */
-    if (out_pos != 28u)
-        return;
 }
 
 int sd_xq_dns_auto_query_build(const uint8_t random_bytes[17], uint16_t qtype,
