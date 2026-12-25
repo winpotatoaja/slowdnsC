@@ -1,118 +1,116 @@
-name: Engine B DNS candidate discovery
+name: Engine B DNS delegation and AUTO carrier preflight
 
 on:
   workflow_dispatch:
+    inputs:
+      slowdns_suffix:
+        description: "Exact slowdns suffix from the active Engine B profile"
+        required: true
+        type: string
+        default: "ns-sgt.vipreem.my.id"
+      parent_zone:
+        description: "Parent zone that publishes the child NS referral"
+        required: true
+        type: string
+        default: "vipreem.my.id"
 
 permissions:
   contents: read
 
 jobs:
-  discover:
-    name: Sweep all 14 Engine B QTYPEs
+  delegation:
+    name: Verify parent-authoritative referral and AUTO TXT/NULL
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 8
     steps:
-      - name: Probe all Engine B record selectors
+      - name: Install DNS tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq dnsutils
+
+      - name: Trace current child delegation and query the delegated target
+        env:
+          SLOWDNS_SUFFIX: ${{ inputs.slowdns_suffix }}
+          PARENT_ZONE: ${{ inputs.parent_zone }}
         shell: bash
         run: |
-          set -uo pipefail
-          if ! command -v dig >/dev/null 2>&1; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq dnsutils
-          fi
+          set -euo pipefail
+          suffix="${SLOWDNS_SUFFIX%.}"
+          parent="${PARENT_ZONE%.}"
+          resolvers=("1.1.1.1" "8.8.8.8")
+          found_target=0
 
-          recursive_resolvers=("1.1.1.1" "8.8.8.8")
-          qtype_specs=(
-            "1FT5|16|TXT"
-            "1FT6|10|NULL"
-            "1FT7|2|NS"
-            "1FT8|5|CNAME"
-            "1FT9|15|MX"
-            "1FT10|33|SRV"
-            "1FT11|1|A"
-            "1FT12|28|AAAA"
-            "1F|64|SVCB"
-            "1FT2|65|HTTPS"
-            "1FT3|52|TLSA"
-            "FORCR|44|SSHFP"
-            "AMY|37|CERT"
-            "1FT4|61|OPENPGPKEY"
-          )
+          echo "===== Input ====="
+          echo "SlowDNS suffix: ${suffix}"
+          echo "Parent zone: ${parent}"
+          echo "This workflow does not infer the DNS target from the SSH peer hostname."
 
-          candidates=(
-            "ns-hyper.sunekvpn.cc.cd|sunekvpn.cc.cd|hyper.sunekvpn.cc.cd"
-            "ns-sgt.vipreem.my.id|vipreem.my.id|sgt.vipreem.my.id"
-          )
-
-          for candidate in "${candidates[@]}"; do
-            IFS='|' read -r suffix parent peer_host <<< "${candidate}"
+          for resolver in "${resolvers[@]}"; do
             echo
-            echo "############################################################"
-            echo "ENGINE B QTYPE SWEEP: ${suffix}"
-            echo "Parent zone: ${parent}"
-            echo "Peer host: ${peer_host}"
-            echo "############################################################"
-
-            for resolver in "${recursive_resolvers[@]}"; do
-              echo "===== Parent zone health via ${resolver} ====="
-              for record_type in NS SOA; do
-                echo "--- ${record_type} ${parent} ---"
-                dig @"${resolver}" "${parent}" "${record_type}" \
-                  +time=2 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
-              done
-              echo "===== Suffix apex via ${resolver} ====="
-              for record_type in NS A SOA; do
-                echo "--- ${record_type} ${suffix} ---"
-                dig @"${resolver}" "${suffix}" "${record_type}" \
-                  +time=2 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
-              done
-              echo "===== Peer host A via ${resolver} ====="
-              dig @"${resolver}" "${peer_host}" A \
-                +time=2 +tries=1 +noall +comments +answer +authority || true
-            done
-
-            peer_ips="$(dig @1.1.1.1 "${peer_host}" A +short +time=2 +tries=1 2>/dev/null || true)"
-            suffix_ips="$(dig @1.1.1.1 "${suffix}" A +short +time=2 +tries=1 2>/dev/null || true)"
-            server_ips="$(printf '%s\n%s\n' "${peer_ips}" "${suffix_ips}" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | sort -u || true)"
-
-            if [ -z "${server_ips}" ]; then
-              echo "NO DIRECT TARGET: no IPv4 address resolved for ${peer_host} or ${suffix}"
+            echo "===== Recursive resolver ${resolver}: parent NS ====="
+            parent_ns="$(dig @"${resolver}" "${parent}" NS +time=3 +tries=1 +short 2>/dev/null | sed 's/\\.$//' | sort -u || true)"
+            if [ -z "${parent_ns}" ]; then
+              echo "No parent NS records returned by ${resolver}."
               continue
             fi
+            printf '%s\\n' "${parent_ns}"
 
-            echo "Direct DNS target(s):"
-            printf '%s\n' "${server_ips}"
-
-            while IFS= read -r server_ip; do
-              [ -n "${server_ip}" ] || continue
-              echo
-              echo "===== DIRECT AUTHORITATIVE QTYPE SWEEP @${server_ip} ====="
-              for record_type in NS A SOA; do
-                echo "--- ${record_type} ${suffix} @${server_ip} ---"
-                dig @"${server_ip}" "${suffix}" "${record_type}" \
-                  +time=2 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
-              done
-
-              for spec in "${qtype_specs[@]}"; do
-                IFS='|' read -r engine_label qtype rr_name <<< "${spec}"
-                label="$(python3 -c 'import base64,secrets; print(base64.b32encode(secrets.token_bytes(17)).decode("ascii").lower())')"
-                qname="${label}.${suffix}"
+            while IFS= read -r parent_server; do
+              [ -n "${parent_server}" ] || continue
+              parent_ips="$(dig @"${resolver}" "${parent_server}" A +time=3 +tries=1 +short 2>/dev/null | grep -E '^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$' | sort -u || true)"
+              while IFS= read -r parent_ip; do
+                [ -n "${parent_ip}" ] || continue
                 echo
-                echo "===== ENGINE LABEL ${engine_label}; DNS ${rr_name} / TYPE${qtype}; QNAME ${qname} ====="
-                echo "--- Direct target ${server_ip} ---"
-                dig @"${server_ip}" "${qname}" "TYPE${qtype}" \
-                  +time=2 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
+                echo "===== Referral from parent authoritative server ${parent_server} (${parent_ip}) ====="
+                referral="$(dig @"${parent_ip}" "${suffix}" NS +norecurse +time=3 +tries=1 +noall +comments +answer +authority +additional 2>&1 || true)"
+                printf '%s\\n' "${referral}"
 
-                for resolver in "${recursive_resolvers[@]}"; do
-                  echo "--- Recursive resolver ${resolver} ---"
-                  dig @"${resolver}" "${qname}" "TYPE${qtype}" \
-                    +time=2 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
-                done
-              done
-            done <<< "${server_ips}"
+                delegated_ns="$(printf '%s\\n' "${referral}" | awk 'toupper($4) == "NS" {print $5}' | sed 's/\\.$//' | sort -u)"
+                if [ -z "${delegated_ns}" ]; then
+                  echo "No delegated NS target found in this parent referral."
+                  continue
+                fi
+                printf '%s\\n' "${delegated_ns}"
+
+                while IFS= read -r ns_host; do
+                  [ -n "${ns_host}" ] || continue
+                  glue_ips="$(printf '%s\\n' "${referral}" | awk -v owner="${ns_host}." 'tolower($1) == tolower(owner) && toupper($4) == "A" {print $5}' | grep -E '^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$' | sort -u || true)"
+                  ns_ips="${glue_ips}"
+                  if [ -z "${ns_ips}" ]; then
+                    ns_ips="$(dig @"${resolver}" "${ns_host}" A +time=3 +tries=1 +short 2>/dev/null | grep -E '^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$' | sort -u || true)"
+                  fi
+                  if [ -z "${ns_ips}" ]; then
+                    echo "No IPv4 glue or recursive address for delegated NS ${ns_host}."
+                    continue
+                  fi
+
+                  while IFS= read -r target_ip; do
+                    [ -n "${target_ip}" ] || continue
+                    found_target=1
+                    echo
+                    echo "===== Current delegated DNS target: ${ns_host} @ ${target_ip}:53 ====="
+                    echo "--- Child-zone SOA (non-recursive) ---"
+                    dig @"${target_ip}" "${suffix}" SOA +norecurse +time=3 +tries=1 +noall +comments +answer +authority +additional || true
+
+                    for record_type in TXT NULL; do
+                      label="$(python3 -c 'import base64,secrets; print(base64.b32encode(secrets.token_bytes(17)).decode("ascii").lower())')"
+                      qname="${label}.${suffix}"
+                      echo
+                      echo "===== AUTO-style ${record_type} query @${target_ip}: ${qname} ====="
+                      dig @"${target_ip}" "${qname}" "${record_type}" +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
+                    done
+                  done <<< "${ns_ips}"
+                done <<< "${delegated_ns}"
+              done <<< "${parent_ips}"
+            done <<< "${parent_ns}"
           done
 
+          if [ "${found_target}" -ne 1 ]; then
+            echo "::error::No current delegated IPv4 nameserver target could be derived from parent-authoritative referrals."
+            exit 20
+          fi
+
           echo
-          echo "===== QTYPE SWEEP COMPLETE ====="
-          echo "14 explicit Engine B record selectors were checked per resolved candidate target."
-          echo "This is diagnostic coverage only; official Engine B AUTO selection remains TXT then NULL."
+          echo "===== Delegation preflight complete ====="
+          echo "Inspect the parent Authority referral, Additional glue, SOA result, and AUTO TXT/NULL responses together."
+          echo "This GitHub-hosted test is not a substitute for a same-network Android packet capture."
