@@ -1,5 +1,12 @@
 # SlowDNS C implementation
 
+> **Current Engine B objective:** complete a native C Engine B XQ tunnel (DNS carrier → XQ reliability → Noise → smux → SSH) and verify bidirectional SSH traffic against the real Engine B server. The current repository contains both the legacy DNSTT/KCP implementation and ongoing Engine B XQ work; they are separate protocol paths. Engine B XQ must not be treated as classic DNSTT/KCP.
+
+**Execution plan:** [Engine B XQ Roadmap](ENGINEB-XQ-ROADMAP.md). This is the source of truth for milestones, acceptance gates, scope boundaries and the next implementation action. The [QTYPE implementation roadmap](QTYPE-IMPLEMENTATION-ROADMAP.md) is a separate research/implementation track and does not replace the Engine B XQ roadmap.
+
+The Go client under `../Slow-Dns` is not the implementation target for this work. It may be used only as a narrow reference/oracle where that adds evidence.
+
+
 The Go client under `../Slow-Dns` remains the protocol reference and stable fallback. This C implementation keeps the same user-facing executable name: **`slowdns`**.
 
 ## Implemented
