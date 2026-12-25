@@ -541,3 +541,17 @@ The earlier live single-flight result [Run #51821465397](https://github.com/winp
 
 **Next evidence gate:** obtain the Android capture using [ENGINEB-ANDROID-SESSION-CAPTURE.md](ENGINEB-ANDROID-SESSION-CAPTURE.md), then compare the first DNS/XQ exchange against the C artifact. The capture should establish the real resolver/destination, DNS envelope, XQ ClientID and initial ACK/sequence behavior. Keep the C profile-only path on NK while this evidence is pending. No client-private-key secret is expected from the profile, and the APK's embedded app identity is not extracted or reconstructed.
 
+
+
+### C-side PCAP review and Android comparison procedure — 2026-12-26
+
+The saved artifact from [Run #51821465397](https://github.com/winpotatoaja/slowdnsC/actions/runs/51821465397) was downloaded and re-opened for an independent frame-level review:
+
+- The AUTO TXT request reached `129.226.95.101:53` and received a successful one-answer TXT response with an empty TXT string.
+- The first XQ request carried DNS ID 1. Its response contained the three-byte XQ ACK packet `00 00 01`: flags `0x00`, cumulative ACK `1`. This independently matches the C trace's acceptance of DATA seq=0.
+- The next request (DNS ID 2) carried the 48-byte first Noise message body as XQ DATA seq=1, using the two-label Base32 carrier QNAME followed by the `0` label. No response for this request is present in the saved PCAP.
+- The capture used Linux cooked capture on interface `any`: 10 frames were saved, representing five unique packet observations duplicated across interfaces. tcpdump reported zero kernel drops. The retry/REJECT reported by C is still absent from the PCAP, so this capture is not a complete record of the response path.
+
+A focused Android capture procedure is committed in [ENGINEB-ANDROID-SESSION-CAPTURE.md](ENGINEB-ANDROID-SESSION-CAPTURE.md). It captures only the selected phone's UDP/53 traffic on its actual OpenWrt LAN bridge, uses `-U` to flush packets, and avoids the duplicate-interface artifact from `any`.
+
+**Current hold point:** no additional C live retry is justified until one successful Android session capture is available. Compare the first AUTO and XQ exchanges before making packet, timing, identity-selection or retransmission changes. No new unit-test loop is planned.
