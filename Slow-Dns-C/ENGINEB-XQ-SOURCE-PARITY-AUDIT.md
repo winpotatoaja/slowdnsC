@@ -116,3 +116,10 @@ The first native C live-session workflow is `.github/workflows/engineb-c-live-sm
 The temporary push event was created at `106e1451babfce9276ac9698f1ccbd34a374627a`; the workflow was restored to `workflow_dispatch` only at `5a82bf3ae9b3002056a764a1e33f0f3c7ce4d067`.
 
 **First live result:** [Run #51798664032](https://github.com/winpotatoaja/slowdnsC/actions/runs/51798664032) — C runtime compiled, then both AUTO candidates (TXT and NULL) timed out. The failure occurred before Noise. The run cannot distinguish no UDP response from unmatched IDs or DNS decode rejection because AUTO had no candidate-level counters. Commit `99a41941cd5aedfc8663c4176327396ba8f25675` adds those counters without changing wire behavior; the next integrated live run must classify the resolver response path.
+
+
+## M2 live DNS delegation follow-up — 2026-12-25
+
+[Run #51799895958](https://github.com/winpotatoaja/slowdnsC/actions/runs/51799895958) compiled the native C runtime, then failed AUTO before Noise. The preflight established that the parent zone `sunekvpn.cc.cd` has working Cloudflare NS/SOA records and that a child delegation exists from `ns-hyper.sunekvpn.cc.cd` to `hyper.sunekvpn.cc.cd`, reached at `31.58.103.226:53`. However, recursive apex NS/A/SOA queries for the child suffix return NXDOMAIN from both public resolvers. This is not evidence that delegation is absent; the authoritative service response and Engine B handler behavior remain unverified.
+
+The next workflow revision adds direct authoritative NS/A/SOA lookups and probes the same style of AUTO QNAME used by C (one 32-character padded lowercase Base32 label derived from 17 random bytes) for TXT and NULL, comparing the response from `31.58.103.226` with both recursive resolvers. This is a targeted live DNS diagnosis, not a unit-test expansion. No C source, QTYPE selection, response decoder, or Noise behavior is changed.
