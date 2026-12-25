@@ -69,7 +69,7 @@ No application private key, XOR pad, or reconstructed key bytes are committed to
 - The static client control flow confirms the existence of the conditional NK/KK selection.
 - The source-level app-lock implementation in the related dnstt reconstruction documents a server that tries KK first and can retain NK compatibility unless strict app-lock mode is enabled. That source-side policy is useful corroboration, but does not independently prove the exact configuration of every deployed Engine B server.
 - The exact boolean passed by all Android top-level paths into `scRunXQ` has not yet been established. Do not assume KK is always selected.
-- The C KK implementation is source-only in this phase. It has not been rebuilt, tested against the Go oracle, or validated against a live Engine B server.
-- Earlier successful C Noise oracle coverage established NK only. It does not validate the new KK branch.
+- The C KK implementation and independent Go responder oracle are now included in the manual Noise CI workflow. GitHub Actions run [#3](https://github.com/winpotatoaja/slowdnsC/actions/runs/51711138419) was triggered to build and run NK, KK, and smux keepalive coverage; it was still in progress when this note was updated, so no PASS/FAIL result is claimed.
+- Earlier successful C Noise oracle coverage established NK only. It does not validate the new KK branch until run #3 completes successfully.
 
 The XQ/Noise experiment remains host-side and is not linked into `build/slowdns`, OpenWrt packages, or production DNSTT/KCP.
