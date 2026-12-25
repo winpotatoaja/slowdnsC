@@ -1211,6 +1211,8 @@ static uint64_t sd_xq_pipeline_wait_ns(
     for (i = 0u; i < item_count; ++i) {
         const sd_xq_runtime_tx *item = &items[i];
         uint64_t retry_at_ns;
+        size_t slot_index;
+        const sd_xq_tx_slot *slot;
         if (!item->active)
             continue;
         if (item->request.active) {
@@ -1220,6 +1222,12 @@ static uint64_t sd_xq_pipeline_wait_ns(
                 item->request.next_fallback_ns < next_ns)
                 next_ns = item->request.next_fallback_ns;
         }
+        slot_index = (size_t)item->sequence & t->sender.window_mask;
+        slot = &t->sender.slots[slot_index];
+        if (!slot->occupied || slot->sequence != item->sequence ||
+            (slot->flags & (SD_XQ_TX_FLAG_SACKED |
+                            SD_XQ_TX_FLAG_LOSS_CANDIDATE)) != 0u)
+            continue;
         retry_at_ns = item->last_sent_at_ns + rto_ns;
         if (retry_at_ns < next_ns)
             next_ns = retry_at_ns;
