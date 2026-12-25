@@ -1,6 +1,9 @@
 name: Engine B C live XQ, Noise, smux, and SSH banner probe
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
