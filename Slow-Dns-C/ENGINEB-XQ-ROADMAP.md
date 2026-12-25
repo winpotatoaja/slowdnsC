@@ -522,3 +522,12 @@ No packet codec, Noise implementation, Android identity, legacy Go code, or prod
 The expanded PCAP still omits the later retry and REJECT frames even though C logs the received DNS ID 3 response. The tcpdump summary reports 14 packets received by filter and 0 packets dropped by kernel, while the saved PCAP has 10 frames (five duplicated packet observations across `any`). The C trace includes the peer and matching DNS ID, so an alternate response source is not supported by this evidence. The capture completeness issue remains unresolved; inspect the tcpdump shutdown/capture path separately, without holding up protocol-level interpretation from the receive trace.
 
 **Next discriminator:** test Noise_KK only through an operator-authorized `ENGINEB_CLIENT_STATIC_KEY` (32 raw bytes or 64 hex characters), never by extracting or reconstructing a private key from the APK. Keep the same direct endpoint, one UDP path, single-flight setting and trace. If KK receives an XQ response with DATA/ACK and completes Noise, the prior NK failure is strongly attributable to the pattern/identity mismatch. If KK also receives REJECT on request sequence 1, investigate the XQ body/retransmission semantics or whether the supplied authorized identity matches this server. No XQ packet codec change is justified yet.
+
+
+### Authorized Noise_KK follow-up started — 2026-12-26
+
+The previous single-flight run isolates the first rejection to the retry of DATA sequence 1 after sequence 0 was cumulatively ACKed. The next controlled discriminator is the same direct authoritative single-flight probe using Noise_KK and only the operator-controlled Actions secret `ENGINEB_CLIENT_STATIC_KEY`.
+
+One-time run: [#51822117021](https://github.com/winpotatoaja/slowdnsC/actions/runs/51822117021). It uses the same server suffix/public key and authoritative endpoint, one UDP path, `SC_XQ_SINGLE_FLIGHT=1`, and `SC_XQ_TRACE=1`. The workflow checks that an authorized key secret is present and accepts only the documented 32-byte raw or 64-character hex format. It creates a mode-0600 temporary key file and removes it on exit. It does not print, commit, extract, or reconstruct any client private key.
+
+The capture allows an additional two-second flush period after the probe exits. The temporary push-trigger workflow was removed from `main` after the job was detected. No persistent push trigger or production default change remains. Result pending; inspect whether KK moves beyond DATA sequence 1 before making any protocol changes.
