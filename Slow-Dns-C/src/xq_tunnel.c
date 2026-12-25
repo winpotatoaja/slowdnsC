@@ -111,6 +111,8 @@ struct sd_xq_tunnel {
     size_t udp_rx_queued_bytes;
     pthread_t pump_thread;
     int pump_thread_started;
+    pthread_t recv_thread;
+    int recv_thread_started;
     pthread_t timer_thread;
     int timer_thread_started;
     atomic_int timer_stop;
@@ -157,6 +159,7 @@ struct sd_xq_tunnel {
 
 static void *sd_xq_tunnel_timer_main(void *context);
 static void *sd_xq_tunnel_pump_main(void *context);
+static void *sd_xq_tunnel_recv_main(void *context);
 static void *sd_xq_udp_path_reader_main(void *context);
 static void sd_xq_tunnel_shutdown_locked(sd_xq_tunnel *tunnel);
 
@@ -1655,10 +1658,8 @@ static int sd_xq_tunnel_tick_locked(sd_xq_tunnel *t, uint64_t now_ns) {
 }
 
 /*
- * Native timerLoop ticks every 25 ms. Resolver socket receive is owned by
- * the tunnel-lifetime sender pump; this thread owns only lifecycle guards.
- * The blocking lock lets lifecycle checks run immediately after an active
- * pump cycle releases its serialized sender/socket state.
+ * Native timerLoop ticks every 25 ms and owns tunnel lifecycle guards. DNS
+ * datagrams are delivered by the independent recvLoop and sender pump.
  */
 static void *sd_xq_tunnel_timer_main(void *context) {
     sd_xq_tunnel *t = (sd_xq_tunnel *)context;
@@ -1695,102 +1696,135 @@ static uint64_t sd_xq_pipeline_wait_ns(const sd_xq_tunnel *t,
     return next_ns > now_ns ? next_ns - now_ns : 0u;
 }
 
-static int sd_xq_pipeline_poll(sd_xq_tunnel *t, uint64_t wait_ns) {
-    sd_xq_udp_rx_event *events;
-    sd_xq_udp_rx_event *event;
-    struct timespec deadline;
-    int processed_count = 0;
+/*
+ * Process one queued DNS datagram under io_lock. The receive dispatcher owns
+ * DNS correlation; the sender pump observes the resulting state/wakeup.
+ */
+static int sd_xq_pipeline_handle_rx_locked(
+    sd_xq_tunnel *t, const sd_xq_udp_rx_event *event) {
+    size_t path_index;
+    sd_xq_udp_path *path;
 
-    if (t == NULL || !t->udp_rx_lock_ready || !t->udp_rx_cond_ready)
+    if (t == NULL || event == NULL)
         return -1;
+    path_index = event->path_index;
+    if (path_index >= t->path_count)
+        return 0;
+    path = &t->paths[path_index];
 
-    pthread_mutex_lock(&t->udp_rx_lock);
-    if (wait_ns != 0u && t->udp_rx_head == NULL &&
-        !atomic_load(&t->stopped)) {
-        uint64_t deadline_ns;
-        if (clock_gettime(CLOCK_REALTIME, &deadline) != 0) {
-            pthread_mutex_unlock(&t->udp_rx_lock);
-            sd_xq_set_error(t, "could not read clock for DNS receive queue wait");
-            return -1;
-        }
-        deadline_ns = (uint64_t)deadline.tv_sec * UINT64_C(1000000000) +
-                      (uint64_t)deadline.tv_nsec;
-        if (UINT64_MAX - deadline_ns < wait_ns)
-            deadline_ns = UINT64_MAX;
-        else
-            deadline_ns += wait_ns;
-        deadline.tv_sec = (time_t)(deadline_ns / UINT64_C(1000000000));
-        deadline.tv_nsec = (long)(deadline_ns % UINT64_C(1000000000));
-
-        while (t->udp_rx_head == NULL && !atomic_load(&t->stopped)) {
-            int wait_result = pthread_cond_timedwait(
-                &t->udp_rx_cond, &t->udp_rx_lock, &deadline);
-            if (wait_result == ETIMEDOUT)
-                break;
-            if (wait_result != 0 && wait_result != EINTR)
-                break;
-        }
+    if (event->error_number != 0) {
+        sd_xq_path_note_read_error(path, event->error_number,
+                                   event->received_at_ns);
+        if (t->work_cond_ready)
+            pthread_cond_signal(&t->work_cond);
+        return 0;
     }
 
-    events = t->udp_rx_head;
-    t->udp_rx_head = NULL;
-    t->udp_rx_tail = NULL;
-    t->udp_rx_queued_bytes = 0u;
-    pthread_mutex_unlock(&t->udp_rx_lock);
+    sd_xq_path_note_read_success(path, event->received_at_ns);
+    if (event->length >= 12u) {
+        uint16_t response_id = (uint16_t)(
+            ((uint16_t)event->data[0] << 8) | (uint16_t)event->data[1]);
+        size_t k;
+        for (k = 0u; k < t->request_capacity; ++k) {
+            sd_xq_runtime_request *request = &t->requests[k];
+            int result;
+            if (!request->active || request->dns_id != response_id ||
+                request->sent_mask[path_index] == 0u)
+                continue;
+            result = sd_xq_process_answer(
+                t, event->data, event->length,
+                request->sent_at_ns, 1, request->sequence);
+            if (result < 0)
+                return result;
+            if (result == 1) {
+                sd_xq_pipeline_request_release(request);
+                if (t->rx_cond_ready)
+                    pthread_cond_broadcast(&t->rx_cond);
+                if (t->work_cond_ready)
+                    pthread_cond_signal(&t->work_cond);
+            }
+            break;
+        }
+    }
+    return 0;
+}
 
-    for (event = events; event != NULL;) {
-        sd_xq_udp_rx_event *next = event->next;
-        size_t path_index = event->path_index;
+/*
+ * Native xqTunnel.recvLoop is independent of pumpLocked. Socket workers
+ * enqueue raw events; this dispatcher resolves DNS IDs and updates protocol
+ * state under io_lock, then wakes the sender scheduler.
+ */
+static void *sd_xq_tunnel_recv_main(void *context) {
+    sd_xq_tunnel *t = (sd_xq_tunnel *)context;
 
-        if (path_index < t->path_count) {
-            sd_xq_udp_path *path = &t->paths[path_index];
-            if (event->error_number != 0) {
-                sd_xq_path_note_read_error(path, event->error_number,
-                                           event->received_at_ns);
-            } else {
-                uint16_t response_id;
-                sd_xq_path_note_read_success(path, event->received_at_ns);
-                if (event->length >= 12u) {
-                    response_id = (uint16_t)(
-                        ((uint16_t)event->data[0] << 8) |
-                        (uint16_t)event->data[1]);
-                    {
-                        size_t k;
-                        for (k = 0u; k < t->request_capacity; ++k) {
-                            sd_xq_runtime_request *request = &t->requests[k];
-                            int result;
-                            if (!request->active ||
-                                request->dns_id != response_id ||
-                                request->sent_mask[path_index] == 0u)
-                                continue;
-                            result = sd_xq_process_answer(
-                                t, event->data, event->length,
-                                request->sent_at_ns, 1, request->sequence);
-                            if (result < 0) {
-                                free(event);
-                                while (next != NULL) {
-                                    sd_xq_udp_rx_event *discard = next;
-                                    next = next->next;
-                                    free(discard);
-                                }
-                                return result;
-                            }
-                            if (result == 1) {
-                                sd_xq_pipeline_request_release(request);
-                                if (t->rx_cond_ready)
-                                    pthread_cond_broadcast(&t->rx_cond);
-                                ++processed_count;
-                            }
-                            break;
-                        }
-                    }
+    while (t != NULL) {
+        sd_xq_udp_rx_event *events;
+        sd_xq_udp_rx_event *event;
+
+        pthread_mutex_lock(&t->udp_rx_lock);
+        while (t->udp_rx_head == NULL && !atomic_load(&t->stopped))
+            pthread_cond_wait(&t->udp_rx_cond, &t->udp_rx_lock);
+        events = t->udp_rx_head;
+        t->udp_rx_head = NULL;
+        t->udp_rx_tail = NULL;
+        t->udp_rx_queued_bytes = 0u;
+        pthread_mutex_unlock(&t->udp_rx_lock);
+
+        if (events == NULL && atomic_load(&t->stopped))
+            break;
+
+        for (event = events; event != NULL;) {
+            sd_xq_udp_rx_event *next = event->next;
+            int result = 0;
+
+            pthread_mutex_lock(&t->io_lock);
+            if (!atomic_load(&t->stopped)) {
+                result = sd_xq_pipeline_handle_rx_locked(t, event);
+                if (result < 0) {
+                    if (t->last_error[0] == '\0')
+                        sd_xq_set_error(t, "Engine B DNS receive dispatcher failed");
+                    sd_xq_tunnel_shutdown_locked(t);
                 }
             }
+            pthread_mutex_unlock(&t->io_lock);
+            free(event);
+            event = next;
+
+            if (result < 0 || atomic_load(&t->stopped)) {
+                while (event != NULL) {
+                    sd_xq_udp_rx_event *discard = event;
+                    event = event->next;
+                    free(discard);
+                }
+                break;
+            }
         }
-        free(event);
-        event = next;
+        if (atomic_load(&t->stopped))
+            break;
     }
-    return processed_count;
+    return NULL;
+}
+
+/* Wait for sender work without consuming the independent DNS receive queue. */
+static int sd_xq_tunnel_wait_locked(sd_xq_tunnel *t, uint64_t wait_ns) {
+    struct timespec deadline;
+    uint64_t deadline_ns;
+    int result;
+
+    if (t == NULL || wait_ns == 0u)
+        return 0;
+    if (clock_gettime(CLOCK_REALTIME, &deadline) != 0)
+        return -1;
+    deadline_ns = (uint64_t)deadline.tv_sec * UINT64_C(1000000000) +
+                  (uint64_t)deadline.tv_nsec;
+    if (UINT64_MAX - deadline_ns < wait_ns)
+        deadline_ns = UINT64_MAX;
+    else
+        deadline_ns += wait_ns;
+    deadline.tv_sec = (time_t)(deadline_ns / UINT64_C(1000000000));
+    deadline.tv_nsec = (long)(deadline_ns % UINT64_C(1000000000));
+    result = pthread_cond_timedwait(&t->work_cond, &t->io_lock, &deadline);
+    return result == 0 || result == ETIMEDOUT || result == EINTR ? 0 : -1;
 }
 
 static int sd_xq_pipeline_fill_outbound(sd_xq_tunnel *t,
@@ -1864,15 +1898,9 @@ static int sd_xq_pipeline_fill_outbound(sd_xq_tunnel *t,
         }
 
         /*
-         * Per-path reader workers enqueue responses independently. Drain the
-         * shared queue after each send so completed DNS transactions release
-         * map slots before admitting another request under MAXOUT+adaptiveWindow.
+         * The independent recvLoop drains DNS answers and releases correlation
+         * slots after this serialized sender-pump critical section completes.
          */
-        {
-            int poll_result = sd_xq_pipeline_poll(t, 0u);
-            if (poll_result < 0)
-                return -1;
-        }
     }
     return 0;
 }
@@ -2081,8 +2109,8 @@ static void *sd_xq_tunnel_pump_main(void *context) {
         now_ns = sd_xq_now_ns();
         {
             uint64_t wait_ns = sd_xq_pipeline_wait_ns(t, now_ns);
-            int poll_result = sd_xq_pipeline_poll(t, wait_ns);
-            if (poll_result < 0) {
+            if (sd_xq_tunnel_wait_locked(t, wait_ns) != 0) {
+                sd_xq_set_error(t, "could not wait for Engine B sender work");
                 sd_xq_tunnel_shutdown_locked(t);
                 pthread_mutex_unlock(&t->io_lock);
                 break;
@@ -2330,10 +2358,17 @@ sd_xq_tunnel *sd_xq_tunnel_open(const char *resolvers_csv,
     }
 
     /*
-     * Start one independent read worker per persistent UDP path only after
-     * AUTO discovery has completed. All later DNS responses flow through the
-     * bounded queue and are correlated by the serialized XQ pump.
+     * Start the tunnel-level receive dispatcher and then one reader worker
+     * per persistent UDP path. The dispatcher and sender pump serialize XQ
+     * state through io_lock but run independently.
      */
+    if (pthread_create(&t->recv_thread, NULL,
+                       sd_xq_tunnel_recv_main, t) != 0) {
+        sd_xq_set_error(t, "could not start Engine B DNS receive dispatcher");
+        goto fail;
+    }
+    t->recv_thread_started = 1;
+
     for (i = 0u; i < t->path_count; ++i) {
         if (pthread_create(&t->paths[i].reader_thread, NULL,
                            sd_xq_udp_path_reader_main, &t->paths[i]) != 0) {
@@ -2382,8 +2417,15 @@ static void sd_xq_tunnel_shutdown_locked(sd_xq_tunnel *tunnel) {
         pthread_cond_broadcast(&tunnel->work_cond);
     if (tunnel->rx_cond_ready)
         pthread_cond_broadcast(&tunnel->rx_cond);
-    if (tunnel->udp_rx_cond_ready)
+    /*
+     * Wake the receive dispatcher while holding the predicate mutex so it
+     * cannot miss shutdown between its empty-queue check and condition wait.
+     */
+    if (tunnel->udp_rx_lock_ready && tunnel->udp_rx_cond_ready) {
+        pthread_mutex_lock(&tunnel->udp_rx_lock);
         pthread_cond_broadcast(&tunnel->udp_rx_cond);
+        pthread_mutex_unlock(&tunnel->udp_rx_lock);
+    }
     /*
      * Reader workers may still be inside poll()/recv(). Keep descriptor
      * numbers stable until sd_xq_tunnel_close() has joined every worker.
@@ -2414,6 +2456,10 @@ void sd_xq_tunnel_close(sd_xq_tunnel *tunnel) {
     if (tunnel->timer_thread_started) {
         (void)pthread_join(tunnel->timer_thread, NULL);
         tunnel->timer_thread_started = 0;
+    }
+    if (tunnel->recv_thread_started) {
+        (void)pthread_join(tunnel->recv_thread, NULL);
+        tunnel->recv_thread_started = 0;
     }
     for (i = 0u; i < tunnel->path_count; ++i) {
         if (tunnel->paths[i].reader_thread_started) {
