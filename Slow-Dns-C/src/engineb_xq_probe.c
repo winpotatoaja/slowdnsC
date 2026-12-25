@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <openssl/crypto.h>
+#include <openssl/rand.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,6 +34,28 @@ static int parse_hex_key(const char *hex, uint8_t output[32]) {
             return -1;
         output[i] = (uint8_t)((high << 4) | low);
     }
+    return 0;
+}
+
+static int ensure_device_tag_env(void) {
+    const char *current = getenv("SC_DEVICE_TAG");
+    uint8_t tag[3];
+    char encoded[7];
+    int written;
+
+    /* The Android launcher supplies one process-local random 3-byte tag. */
+    if (current != NULL && *current != '\0')
+        return 0;
+    if (RAND_bytes(tag, sizeof(tag)) != 1)
+        return -1;
+    written = snprintf(encoded, sizeof(encoded), "%02x%02x%02x",
+                       tag[0], tag[1], tag[2]);
+    OPENSSL_cleanse(tag, sizeof(tag));
+    if (written != 6 || setenv("SC_DEVICE_TAG", encoded, 1) != 0) {
+        OPENSSL_cleanse(encoded, sizeof(encoded));
+        return -1;
+    }
+    OPENSSL_cleanse(encoded, sizeof(encoded));
     return 0;
 }
 
@@ -229,6 +252,11 @@ int main(int argc, char **argv) {
             goto done;
         }
         client_key_loaded = 1;
+    }
+
+    if (ensure_device_tag_env() != 0) {
+        fprintf(stderr, "Could not generate the Engine B device tag.\\n");
+        goto done;
     }
 
     fprintf(stderr,
