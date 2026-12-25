@@ -374,3 +374,22 @@ Before running the native C Noise/smux probe, its DNS preflight now requires at 
 If neither candidate meets that conservative eligibility check, the workflow exits before running the live C session. NXDOMAIN, SERVFAIL, timeout, empty answers, mismatched owner/type, and truncated replies therefore no longer cause a redundant Noise-stage attempt. This is a CI workflow guard only; it does not change C AUTO selection, DNS wire bytes, or response decoder behavior.
 
 The workflow was fetched back from `main` and checked to retain `workflow_dispatch` only, with no `push` trigger. This change has not been run against a new profile because the only supplied suffix remains the one already proven DNS-negative. Do not trigger a fresh run for that unchanged suffix.
+
+## Independent audit reconciliation and source fixes — 2026-12-25
+
+A second-source Gemini audit was compared with the C implementation and the checked-in reverse-engineering artifacts.
+
+**What is confirmed:** Run [#51810099393](https://github.com/winpotatoaja/slowdnsC/actions/runs/51810099393) receives correlated DNS replies, but both AUTO candidates return NXDOMAIN with no Answer RR. The C client stops before XQ/Noise. The recovered AUTO builder remains consistent with the source-level findings; there is still no Android PCAP proving byte-for-byte runtime parity.
+
+**Important correction to the historical DNS interpretation:** the 2026-12-23 delegation artifact confirms a real referral for `ns-sgt.vipreem.my.id` to `sgt.vipreem.my.id`, with glue `129.226.95.101`. This target was not merely guessed from the SSH host A record. But the companion historical polling artifact reports zero XQ ACKs and zero authenticated Noise replies; empty payloads and the `dnstt.invalid` sentinel were not successful Engine B carrier traffic. It is therefore not valid to say the endpoint was proven to work with Engine B on December 23 and then broke on December 25. The current parent-authoritative referral still needs fresh verification.
+
+**Three post-AUTO source risks have been corrected on main:**
+- `7e49679f25f885ee04c8c01a40961f3c9e3552fd`: `smux_v2.c` writes all four bytes of 32-bit little-endian fields.
+- `2d8b92c7d6798a8b7f51d59de7a80c52dee9cee0`: XQ control/SACK requests use `t->timeout_ms`, not a 150 ms constant.
+- `1488997c2c5cc1a51b4fd800fa23d83c9cec9bcc`: the standalone C probe creates a process-local random three-byte `SC_DEVICE_TAG` if one is not supplied, matching the Android launcher construction.
+
+These are not explanations for NXDOMAIN and have not yet been claimed as live-server fixes. The AUTO builder, TXT→NULL order, DNS decoder, and Noise prefix/body write boundary remain unchanged.
+
+**Noise mode remains conditional:** the inspected Android v0.7.26 XQ path uses KK when its app-lock identity is present. The C probe supports KK only with an authorized client key and retains NK fallback as its current default. No APK private material will be extracted or embedded, and KK is not the cause of an AUTO-stage NXDOMAIN result.
+
+**Next gate:** obtain a same-time packet capture of the working Android `com.oneftunnel.app` session and compare it with the C client on the same network and actual resolver path. Include the initial AUTO DNS exchange, any resolver/bootstrap traffic (including DoH/DoT if present), and first XQ exchange. Do not repeat the 14-QTYPE sweep or rerun the unchanged profile through the same Actions resolver set. M2 remains blocked before Noise until this path is understood or a fresh profile's carrier is independently verified.
