@@ -92,9 +92,10 @@ int sd_xq_dns_query_build(uint16_t transaction_id, uint16_t qtype,
 
 /*
  * AUTO probes are deliberately separate from ordinary XQ carrier queries:
- * they use one padded lowercase Base32 label and no leading "0" label.
+ * 17 bytes encode to exactly 28 lowercase Base32 characters without '='
+ * padding. The query uses one 28-octet label and no leading "0" label.
  */
-static void sd_xq_base32_encode_auto(const uint8_t input[17], char output[32]) {
+static void sd_xq_base32_encode_auto(const uint8_t input[17], char output[28]) {
     static const char alphabet[] = "abcdefghijklmnopqrstuvwxyz234567";
     uint32_t accumulator = 0u;
     unsigned int bit_count = 0u;
@@ -112,8 +113,9 @@ static void sd_xq_base32_encode_auto(const uint8_t input[17], char output[32]) {
     if (bit_count != 0u) {
         output[out_pos++] = alphabet[(accumulator << (5u - bit_count)) & 0x1fu];
     }
-    while (out_pos < 32u)
-        output[out_pos++] = '=';
+    /* 17 bytes = 136 bits = 27 full Base32 groups plus one residual group. */
+    if (out_pos != 28u)
+        return;
 }
 
 int sd_xq_dns_auto_query_build(const uint8_t random_bytes[17], uint16_t qtype,
@@ -128,7 +130,7 @@ int sd_xq_dns_auto_query_build(const uint8_t random_bytes[17], uint16_t qtype,
         0x00u, 0x00u, 0x29u, 0x04u, 0xd0u,
         0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u
     };
-    char label[32];
+    char label[28];
     uint8_t packet[SD_XQ_DNS_QUERY_MAX];
     uint8_t qname[SD_XQ_DNS_NAME_MAX];
     size_t qname_len;
@@ -140,11 +142,11 @@ int sd_xq_dns_auto_query_build(const uint8_t random_bytes[17], uint16_t qtype,
         expected_qname_wire == NULL || expected_qname_len == NULL ||
         (qtype != 16u && qtype != 10u) ||
         domain_suffix_wire_len == 0u ||
-        domain_suffix_wire_len > SD_XQ_DNS_NAME_MAX - 33u)
+        domain_suffix_wire_len > SD_XQ_DNS_NAME_MAX - 29u)
         return -1;
 
     sd_xq_base32_encode_auto(random_bytes, label);
-    qname[0] = 32u;
+    qname[0] = (uint8_t)sizeof(label);
     memcpy(qname + 1u, label, sizeof(label));
     memcpy(qname + 1u + sizeof(label), domain_suffix_wire,
            domain_suffix_wire_len);
