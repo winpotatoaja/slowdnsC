@@ -115,7 +115,7 @@ Record each item in a single parity table with one of: **MATCH**, **MISMATCH**, 
 
 ### M2 — Close critical Noise and stream-contract gaps in C
 
-**Status: IN PROGRESS — source changes committed; integrated CI passed; live C handshake pending.**
+**Status: IN PROGRESS — source changes committed; integrated regression passed; first live C probe failed during AUTO DNS discovery before Noise. AUTO-level diagnostics are now added and await integrated validation.**
 
 - Preserve the confirmed NK and KK implementations and their existing C/reference coverage.
 - Make the runnable Engine B client choose NK or KK explicitly; do not silently assume NK reproduces the inspected app-lock client. **Implemented:** probe supports `--noise-mode nk|kk`.
@@ -127,7 +127,7 @@ Record each item in a single parity table with one of: **MATCH**, **MISMATCH**, 
 
 **Exit gate:** the real server's Noise response is received and authenticated by the C client; the handshake completes through the production XQ stream adapter. Oracle-only success is insufficient.
 
-**Current validation:** integrated host build and regression Run #24 passed: [51798284064](https://github.com/winpotatoaja/slowdnsC/actions/runs/51798284064). A separate native C live-session workflow was added at commit `106e1451babfce9276ac9698f1ccbd34a374627a` and restored to `workflow_dispatch` only at `5a82bf3ae9b3002056a764a1e33f0f3c7ce4d067`; its result is pending. Live mode currently tries NK fallback. If the deployed server is strict KK, an authorized matching client identity is still required.
+**Current validation:** integrated host build and regression Run #24 passed: [51798284064](https://github.com/winpotatoaja/slowdnsC/actions/runs/51798284064). The first native C live run [#51798664032](https://github.com/winpotatoaja/slowdnsC/actions/runs/51798664032) built successfully but failed in AUTO discovery: TXT and NULL each timed out before Noise was started. The run did not reveal whether UDP replies were absent, had unmatched IDs, or failed strict DNS decoding. Commit `99a41941cd5aedfc8663c4176327396ba8f25675` adds per-candidate diagnostics for send/receive counts, DNS IDs, RCODE, TC, section counts and decode rejection; integrated live validation is the next gate. The probe still selects NK once a QTYPE is discovered; a strict-KK server would require an authorized matching client identity.
 
 ### M3 — Complete the Engine B XQ transport runtime
 
@@ -216,7 +216,7 @@ Only after M5:
 
 ## 6. Immediate next action
 
-Analyze the first native C live-session result against the real Hyper endpoint. Classify the outcome at DNS AUTO selection, XQ carrier/reliability, Noise authentication, smux and SSH-banner stages. Do not repeat the Python boundary experiment or alter the already-matching prefix/body write boundary. If NK is rejected and the server requires strict KK, identify the legitimate authorized client-identity provisioning path before any retry.
+Run the native C live workflow with the new AUTO diagnostics and classify whether the real Hyper endpoint returns UDP datagrams, matching DNS IDs, valid TXT/NULL responses, or decoder-rejected records. Do not repeat the Python boundary experiment, change the already-matching prefix/body write boundary, force a QTYPE, or modify Noise before AUTO reaches a selected record type. Use the resulting evidence to correct only the demonstrated resolver/query/decoder mismatch.
 
 **Do not start another standalone Python handshake probe. Do not ask again for the already-discussed Engine B installation path. Do not reopen confirmed APK facts without contradictory evidence.**
 
@@ -233,4 +233,7 @@ Analyze the first native C live-session result against the real Hyper endpoint. 
 
 
 | 2026-12-25 | M2 integrated validation | [Run #24](https://github.com/winpotatoaja/slowdnsC/actions/runs/51798284064) passed all 13 job steps, including C NK/KK reference interop, smux keepalive, XQ runtime stress and integrated runtime compile. |
-| 2026-12-25 | M2 live C probe | Added `.github/workflows/engineb-c-live-smux-probe.yml`; trigger commit `106e1451`, restored manual-only at `5a82bf3a`. It runs the native C executable against the Hyper endpoint with AUTO QTYPE and NK fallback. Live result remains pending. |
+| 2026-12-25 | M2 live C probe | Added `.github/workflows/engineb-c-live-smux-probe.yml`; trigger commit `106e1451`, restored manual-only at `5a82bf3a`. Run [#51798664032](https://github.com/winpotatoaja/slowdnsC/actions/runs/51798664032) compiled the C runtime but failed during AUTO TXT/NULL discovery before Noise. |
+
+
+| 2026-12-25 | M2 AUTO diagnostics | Added per-candidate UDP send/receive, path mask, DNS-ID, RCODE, TC, section-count and decoder-rejection telemetry in `src/xq_tunnel.c` (commit `99a41941cd5aedfc8663c4176327396ba8f25675`). It does not change DNS query or response acceptance behavior. Integrated live validation is pending. |
