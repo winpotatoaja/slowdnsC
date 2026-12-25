@@ -142,3 +142,10 @@ The current `ns-hyper.sunekvpn.cc.cd` endpoint is not serving Engine B carrier a
 [Run #51802408343](https://github.com/winpotatoaja/slowdnsC/actions/runs/51802408343) completed but had a malformed IPv4-address filter. The lookup did discover `sgt.vipreem.my.id A 129.226.95.101`, but the workflow skipped all direct server and carrier TXT/NULL queries. Thus it did not determine whether the conventional peer host still serves the historical suffix.
 
 The workflow was rewritten to use a straightforward IPv4 filter and explicitly query the peer host IP plus any suffix A address. Corrected diagnostic run: [#51805193884](https://github.com/winpotatoaja/slowdnsC/actions/runs/51805193884). It does not run a C handshake and leaves C source behavior unchanged. The workflow is back to manual-only.
+
+
+## Historical candidate direct-DNS result — 2026-12-25
+
+[Run #51805193884](https://github.com/winpotatoaja/slowdnsC/actions/runs/51805193884) ran the repaired candidate workflow against `ns-sgt.vipreem.my.id`. The parent zone `vipreem.my.id` remains healthy under Cloudflare, and the historical peer host resolves to `129.226.95.101`. The suffix apex returns authoritative `NXDOMAIN` (AA flag) directly from that IP for NS/A/SOA, and fresh AUTO-style TXT and NULL carrier QNAMEs also return authoritative `NXDOMAIN`. Cloudflare and Google recursive resolvers return the same negative results.
+
+Thus `129.226.95.101` is reachable as a DNS responder but is not serving the historical Engine B suffix/carrier data. Along with the direct NXDOMAIN evidence for `ns-hyper.sunekvpn.cc.cd` in [Run #51801033979](https://github.com/winpotatoaja/slowdnsC/actions/runs/51801033979), both known test suffixes are now ruled out for the live AUTO path. Stop probing those endpoints. Wait for a verified active Engine B profile (`slowdns` suffix and matching `slowdnskey`) or a server-side DNS restoration before another native C live attempt. No protocol-layer C change is supported by these failures.
