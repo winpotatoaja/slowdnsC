@@ -311,7 +311,7 @@ Native construction also exposes these environment controls:
 - `SC_XQ_MAXOUT`: default 512, range 1–4096.
 - `SC_XQ_ADDR_NAME_MAX`: A/AAAA default 240, range 64–255; other QTYPEs use 255 in the inspected branch.
 
-The adaptive upload-window helper batches 256 replies and adjusts its internal window in 256-unit steps, clamped to 0–1536. The 256-reply timing predicate, initial zero allowance, and relationship `SC_XQ_MAXOUT + adaptive allowance` in `pumpLocked` are recovered. Direct disassembly now also identifies the separate pending-work counter at tunnel offset `0x100`: each successful send consumes one unit, and DNS-request expiry produces one unit; two additional producer predicates remain to be identified. The C pump still lacks native per-send work-credit accounting.
+The adaptive upload-window helper batches 256 replies and adjusts its internal window in 256-unit steps, clamped to 0–1536. The 256-reply timing predicate, initial zero allowance, and relationship `SC_XQ_MAXOUT + adaptive allowance` in `pumpLocked` are recovered. The separate pending-work counter at tunnel offset `0x100` now has a complete producer map: each successfully handled DATA flag adds one credit, STATE independently adds one, and every expired DNS correlation adds one; stream writes themselves add none. Native pass one permits one baseline send plus each available credit, while pass two consumes only remaining credits below the `MAXOUT` watermark. The C pump now models this budget, with serialized-read event credits deferred to the next iteration.
 
 
 ## Phase 10: ACK delivery watermark for loss retransmission
