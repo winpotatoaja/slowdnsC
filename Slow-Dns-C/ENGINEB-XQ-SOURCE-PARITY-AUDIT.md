@@ -135,3 +135,10 @@ The next workflow revision adds direct authoritative NS/A/SOA lookups and probes
 ## Alternative DNS endpoint candidate check — 2026-12-25
 
 The current `ns-hyper.sunekvpn.cc.cd` endpoint is not serving Engine B carrier answers; authoritative TXT/NULL AUTO-style queries return NXDOMAIN ([Run #51801033979](https://github.com/winpotatoaja/slowdnsC/actions/runs/51801033979)). A DNS-only candidate-discovery workflow now checks the previously used suffix `ns-sgt.vipreem.my.id` ([Run #51802408343](https://github.com/winpotatoaja/slowdnsC/actions/runs/51802408343)). It traces delegation, discovers nameserver targets and IPv4 addresses, checks apex NS/A/SOA directly, and compares random AUTO-style TXT/NULL queries at direct targets and public recursive resolvers. It does not run the C handshake or change source behavior. The workflow was restored to manual-only after the run was triggered. Treat this only as a historical candidate; no current server/account validity is assumed.
+
+
+## Historical suffix probe correction — 2026-12-25
+
+[Run #51802408343](https://github.com/winpotatoaja/slowdnsC/actions/runs/51802408343) completed but had a malformed IPv4-address filter. The lookup did discover `sgt.vipreem.my.id A 129.226.95.101`, but the workflow skipped all direct server and carrier TXT/NULL queries. Thus it did not determine whether the conventional peer host still serves the historical suffix.
+
+The workflow was rewritten to use a straightforward IPv4 filter and explicitly query the peer host IP plus any suffix A address. Corrected diagnostic run: [#51805193884](https://github.com/winpotatoaja/slowdnsC/actions/runs/51805193884). It does not run a C handshake and leaves C source behavior unchanged. The workflow is back to manual-only.
