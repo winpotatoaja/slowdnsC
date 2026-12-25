@@ -43,4 +43,16 @@ const char *sd_xq_tunnel_last_error(const sd_xq_tunnel *tunnel);
 /* Last STATE bit from a valid Engine B XQ packet: 0 or 1; -1 for NULL. */
 int sd_xq_tunnel_peer_state(const sd_xq_tunnel *tunnel);
 
+#ifdef SD_XQ_TESTING
+#define SD_XQ_TEST_DNS_QUEUE_LIMIT (4u * 1024u * 1024u)
+void sd_xq_test_pause_receiver(sd_xq_tunnel *tunnel, int paused);
+int sd_xq_test_enqueue_rx(sd_xq_tunnel *tunnel, size_t path_index,
+                          const uint8_t *data, size_t length);
+size_t sd_xq_test_rx_queue_bytes(sd_xq_tunnel *tunnel);
+size_t sd_xq_test_rx_waiters(sd_xq_tunnel *tunnel);
+size_t sd_xq_test_paths_seen(sd_xq_tunnel *tunnel);
+size_t sd_xq_test_active_requests(sd_xq_tunnel *tunnel);
+uint64_t sd_xq_test_expired_requests(sd_xq_tunnel *tunnel);
+#endif
+
 #endif /* SLOWDNS_XQ_TUNNEL_H */
