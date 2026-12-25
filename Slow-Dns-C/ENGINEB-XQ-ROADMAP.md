@@ -302,3 +302,19 @@ The candidate workflow was rewritten with a simple IPv4 filter and explicit dire
 This confirms that the old peer IP is reachable as a DNS responder, but it does not serve the expected DNS suffix or Engine B AUTO carrier data. The historical suffix is therefore not a viable replacement for `ns-hyper.sunekvpn.cc.cd`.
 
 **Current M2 gate:** both known test suffixes (`ns-hyper.sunekvpn.cc.cd` and `ns-sgt.vipreem.my.id`) have now been ruled out by direct authoritative carrier queries. Do not repeat live probes or add another guessed suffix. Resume the native C live workflow only when a currently active Engine B profile supplies a valid `slowdns` suffix and matching `slowdnskey` public key, or when the owner restores one of the DNS services. No C source, QTYPE order, decoder, or Noise change is justified by these DNS results.
+
+
+## Full 14-selector DNS diagnostic sweep — 2026-12-25
+
+[Run #51807960512](https://github.com/winpotatoaja/slowdnsC/actions/runs/51807960512) completed successfully after the DNS diagnostic workflow was expanded to test all fourteen explicit Engine B selector mappings. It queried a fresh 17-byte random padded-lowercase-Base32 label under each historical suffix, one query per QTYPE, against the resolved peer IP and both public recursive resolvers.
+
+Direct target results:
+
+- `ns-hyper.sunekvpn.cc.cd` at `31.58.103.226`: 13 of 14 QTYPE probes returned authoritative `NXDOMAIN` (AA flag). The SVCB / TYPE64 probe timed out at the direct target. Its recursive comparisons returned NXDOMAIN.
+- `ns-sgt.vipreem.my.id` at `129.226.95.101`: all 14 QTYPE probes returned authoritative `NXDOMAIN` (AA flag).
+
+No probe produced a positive DNS answer or carrier RDATA. The direct authoritative outcomes do not identify a QTYPE-specific compatibility matrix: NXDOMAIN means the queried name is not being served as an existing name in that DNS service, independent of whether another QTYPE might be supported when the correct zone/handler exists. The single TYPE64 timeout is also not a positive carrier result and does not change that conclusion.
+
+**Interpretation:** sweeping all fourteen QTYPEs does not repair either historical suffix and does not reveal a working alternative QTYPE. It would be incorrect to modify the official AUTO sequence, which reverse-engineering confirms is TXT then NULL, based on these negative DNS results. Keep all QTYPE mappings and C DNS response acceptance unchanged. Do not repeat this sweep against these unchanged endpoints.
+
+The diagnostic workflow was restored to `workflow_dispatch` only after the run. No C source or production DNS behavior was changed. M2 remains blocked until a verified active Engine B profile supplies its current `slowdns` suffix and matching `slowdnskey`, or the DNS service owner restores a tested suffix/handler.
