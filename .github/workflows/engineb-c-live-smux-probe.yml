@@ -1,0 +1,40 @@
+name: Engine B C live XQ, Noise, smux, and SSH banner probe
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  engineb-c-live:
+    name: Native C client against Engine B Hyper
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build native Engine B C runtime
+        run: make -C Slow-Dns-C engineb-xq-runtime
+
+      - name: Run one live Engine B C session
+        env:
+          SERVER_PUBKEY: ${{ secrets.SERVER_PUBKEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SERVER_PUBKEY}" ]; then
+            echo "::error::Repository secret SERVER_PUBKEY is not configured."
+            exit 2
+          fi
+          timeout --signal=TERM --kill-after=5s 120s \
+            ./Slow-Dns-C/build/engineb-xq-probe \
+              "1.1.1.1,8.8.8.8" \
+              "ns-hyper.sunekvpn.cc.cd" \
+              "${SERVER_PUBKEY}" \
+              "AUTO" \
+              --noise-mode nk \
+              --noise-timeout-ms 60000
