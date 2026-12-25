@@ -1,0 +1,113 @@
+name: Engine B C direct-authoritative single-path probe (one-time)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/engineb-c-direct-authoritative-single-path-once.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  direct-live:
+    name: Probe authoritative DNS directly with one persistent UDP path
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    env:
+      SLOWDNS_SUFFIX: ns-sgt.vipreem.my.id
+      DNS_TARGET: 129.226.95.101
+      SERVER_PUBKEY: 0d95debb94a843789b6f05ae082cc888169bcf099fecc8cb102af93051ac4d12
+      PCAP_PATH: ${{ runner.temp }}/engineb-direct-authoritative.pcap
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build and DNS capture dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y libssl-dev dnsutils tcpdump
+
+      - name: Build native Engine B C runtime
+        run: make -C Slow-Dns-C engineb-xq-runtime
+
+      - name: Verify direct authoritative AUTO carrier eligibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          valid=0
+          for rr in TXT NULL; do
+            label="$(python3 -c 'import base64,secrets; print(base64.b32encode(secrets.token_bytes(17)).decode("ascii").rstrip("=").lower())')"
+            qname="${label}.${SLOWDNS_SUFFIX}"
+            echo
+            echo "===== Direct authoritative AUTO ${rr} @${DNS_TARGET}:53 ====="
+            response="$(dig @"${DNS_TARGET}" "${qname}" "${rr}" +time=4 +tries=1 +bufsize=1232 +noall +comments +answer 2>&1 || true)"
+            printf '%s\n' "${response}"
+
+            status_line="$(printf '%s\n' "${response}" | grep -m1 'status:' || true)"
+            status="${status_line#*status: }"
+            status="${status%%,*}"
+            counts_line="$(printf '%s\n' "${response}" | grep -m1 'QUERY:' || true)"
+            answer_tail="${counts_line#*ANSWER: }"
+            answer_count="${answer_tail%%,*}"
+            flags_line="$(printf '%s\n' "${response}" | grep -m1 'flags:' || true)"
+            flags="${flags_line#*flags: }"
+            flags="${flags%%;*}"
+            matching_answers="$(printf '%s\n' "${response}" | awk -v owner="${qname}." -v rr="${rr}" 'tolower($1)==tolower(owner) && toupper($3)=="IN" && toupper($4)==toupper(rr) {n++} END {print n+0}')"
+
+            if [ "${status}" = "NOERROR" ] &&
+               [ "${answer_count}" = "1" ] &&
+               [ "${matching_answers}" = "1" ] &&
+               [[ " ${flags} " != *" tc "* ]]; then
+              echo "DIRECT_AUTO_CARRIER_ACCEPTED qtype=${rr}"
+              valid=1
+              break
+            fi
+          done
+          if [ "${valid}" -ne 1 ]; then
+            echo "::error::Direct authoritative server did not return a valid unpadded AUTO carrier response; C probe skipped."
+            exit 20
+          fi
+
+      - name: Capture direct DNS path and run one-path native C session
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo tcpdump -U -i any -s 0 -w "${PCAP_PATH}" \
+            "udp and host ${DNS_TARGET} and port 53" \
+            > "${RUNNER_TEMP}/tcpdump.log" 2>&1 &
+          capture_pid=$!
+          stop_capture() {
+            sudo kill -INT "${capture_pid}" 2>/dev/null || true
+            wait "${capture_pid}" 2>/dev/null || true
+          }
+          trap stop_capture EXIT
+          sleep 2
+
+          set +e
+          timeout --signal=TERM --kill-after=5s 120s \
+            ./Slow-Dns-C/build/engineb-xq-probe \
+              "${DNS_TARGET}" "${SLOWDNS_SUFFIX}" "${SERVER_PUBKEY}" AUTO \
+              --paths 1 --dns-timeout-ms 5000 \
+              --noise-mode nk --noise-timeout-ms 60000
+          probe_rc=$?
+          set -e
+
+          stop_capture
+          trap - EXIT
+          echo "Native C probe exit code: ${probe_rc}"
+          if [ -f "${PCAP_PATH}" ]; then
+            ls -lh "${PCAP_PATH}"
+            sudo tcpdump -nn -r "${PCAP_PATH}" 2>/dev/null | tail -n 40 || true
+          fi
+          exit "${probe_rc}"
+
+      - name: Upload restricted-scope DNS packet capture
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: engineb-direct-authoritative-pcap-${{ github.run_id }}
+          path: ${{ runner.temp }}/engineb-direct-authoritative.pcap
+          if-no-files-found: warn
+          retention-days: 1
