@@ -478,3 +478,29 @@ This is no longer an AUTO-padding or preflight-parser failure. It is a live XQ-s
 The next discriminator is [Run #51816593829](https://github.com/winpotatoaja/slowdnsC/actions/runs/51816593829): use the current parent-authoritative delegated endpoint `129.226.95.101:53` directly, with one persistent UDP path (`--paths 1`) and the same suffix/public server key, initially in NK mode. This removes recursive-resolver forwarding and the 16-path initial fanout from the prior run while holding the profile constant. The workflow first verifies an exact unpadded AUTO TXT/NULL response, then captures the direct DNS exchange to a one-day Actions artifact.
 
 The first version of the one-time workflow failed before creating a job because it referenced `runner.temp` in job-level `env`; that invalid placement was corrected. The corrected run was detected and was in progress when this note was written. Both one-time workflow files were removed from `main` after run detection. No persistent `push` trigger remains. No C protocol source was changed for this isolation.
+
+
+## Single-flight XQ REJECT correlation diagnostic — 2026-12-26
+
+The next live diagnostic was prepared after the PCAP from [Run #51816593829](https://github.com/winpotatoaja/slowdnsC/actions/runs/51816593829) showed both initial DATA packets leaving C but no corresponding DNS response frames in the capture, while the C receive path logged a terminal XQ REJECT.
+
+**Diagnostic-only runtime controls added in `Slow-Dns-C/src/xq_tunnel.c`:**
+
+- `SC_XQ_SINGLE_FLIGHT=1` prevents a second new DATA sequence from being sent while an earlier DATA sequence remains outstanding. The next chunk is released only after cumulative ACK advances the sender. Retransmissions of the same outstanding sequence remain enabled.
+- While single-flight mode has outstanding DATA, XQ control-only packets are withheld so a control packet cannot become an ambiguous REJECT trigger.
+- `SC_XQ_TRACE=1` adds timestamped TX/RX diagnostics correlating DNS ID, path, connected UDP peer, XQ counter, flags, cumulative ACK, request DATA sequence, response DATA sequence, payload size and a short payload prefix. Unmatched and undersized receive datagrams are also reported.
+- Both controls default to disabled. Normal runtime scheduling and packet format remain unchanged when the environment variables are absent.
+
+**One integrated live run started:** [Run #51821465397](https://github.com/winpotatoaja/slowdnsC/actions/runs/51821465397).
+
+The one-time workflow uses the same direct authoritative endpoint and supplied Engine B profile as the prior run, one UDP path, and NK baseline. Its capture filter is widened to all UDP port 53 traffic on `any`, rather than restricting the peer address. It retains the PCAP, decoded tcpdump output, and tcpdump capture/drop statistics as an Actions artifact.
+
+The job was confirmed created and in progress before the temporary push-trigger workflow was deleted from `main` in commit `9fb2d9c07cb0cbdff428eaffdaf4efd20fd9222e`. No persistent push trigger remains. The live result is pending; do not infer whether seq=0 or seq=1 is rejected until the log and PCAP are reviewed.
+
+**Interpretation criteria:**
+- REJECT correlated with request sequence 0: the server rejects the two-byte Noise length prefix / initial XQ DATA before the Noise body is sent.
+- A valid response cumulatively ACKs sequence 0, followed by a transmitted sequence 1 and REJECT correlated with sequence 1: the failure begins after the Noise message 1 payload is delivered; NK versus KK/app-lock remains a candidate, not a proven cause.
+- No matched response, repeated seq=0 retransmissions, and handshake timeout: the first DATA was not acknowledged in the single-flight window; the prior coalesced two-packet run cannot tell whether the server waits for the body or rejects the prefix.
+- If C reports a correlated response but the widened PCAP still has no inbound frame, inspect the captured packet/drop statistics and socket diagnostics before changing protocol code.
+
+No packet codec, Noise implementation, Android identity, legacy Go code, or production default behavior was changed for this experiment.
