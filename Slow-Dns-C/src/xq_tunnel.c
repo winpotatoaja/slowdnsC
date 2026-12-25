@@ -1409,9 +1409,9 @@ static int sd_xq_tunnel_tick_locked(sd_xq_tunnel *t, uint64_t now_ns) {
 }
 
 /*
- * Native timerLoop ticks every 25 ms. It does not read resolver sockets;
- * socket receive remains owned by the serialized XQ I/O path in this C build.
- * trylock avoids delaying a writer already servicing its own deadline guards.
+ * Native timerLoop ticks every 25 ms. Resolver socket receive is owned by
+ * the tunnel-lifetime sender pump; this thread owns only lifecycle guards.
+ * trylock avoids delaying the pump while it processes DNS and XQ state.
  */
 static void *sd_xq_tunnel_timer_main(void *context) {
     sd_xq_tunnel *t = (sd_xq_tunnel *)context;
@@ -1695,11 +1695,14 @@ static void *sd_xq_tunnel_pump_main(void *context) {
                         t, item, t->tx_items, t->tx_item_capacity, 1, 1);
                     if (result < 0)
                         failed = 1;
+                    else if (result > 0)
+                        request_capacity_blocked = 1;
                 }
             }
         }
 
-        if (!failed && sd_xq_pipeline_fill_outbound(t) != 0)
+        if (!failed && !request_capacity_blocked &&
+            sd_xq_pipeline_fill_outbound(t) != 0)
             failed = 1;
 
         if (failed) {
@@ -1714,7 +1717,10 @@ static void *sd_xq_tunnel_pump_main(void *context) {
             t, t->tx_items, t->tx_item_capacity, sd_xq_now_ns(),
             &active_requests);
 
-        if (active_requests == 0u && active_items != 0u) {
+        if (active_requests == 0u &&
+            (active_items != 0u ||
+             (t->outbound_head != NULL &&
+              t->sender.outstanding_count != 0u))) {
             int control_result = sd_xq_exchange_control(t, 150u);
             if (control_result < 0) {
                 sd_xq_tunnel_shutdown_locked(t);
