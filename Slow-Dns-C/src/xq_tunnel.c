@@ -292,6 +292,20 @@ static int sd_xq_udp_rx_enqueue(sd_xq_tunnel *t, size_t path_index,
     return 1;
 }
 
+static void sd_xq_udp_rx_account_release(sd_xq_tunnel *t,
+                                         const sd_xq_udp_rx_event *event) {
+    size_t allocation_size;
+    if (t == NULL || event == NULL || !t->udp_rx_lock_ready)
+        return;
+    allocation_size = sizeof(*event) + event->length;
+    pthread_mutex_lock(&t->udp_rx_lock);
+    if (allocation_size <= t->udp_rx_queued_bytes)
+        t->udp_rx_queued_bytes -= allocation_size;
+    else
+        t->udp_rx_queued_bytes = 0u;
+    pthread_mutex_unlock(&t->udp_rx_lock);
+}
+
 static uint64_t sd_xq_reader_next_backoff(uint64_t delay_ns) {
     if (delay_ns >= SD_XQ_READ_BACKOFF_MAX_NS / 2u)
         return SD_XQ_READ_BACKOFF_MAX_NS;
@@ -1668,7 +1682,7 @@ static void *sd_xq_tunnel_recv_main(void *context) {
         events = t->udp_rx_head;
         t->udp_rx_head = NULL;
         t->udp_rx_tail = NULL;
-        t->udp_rx_queued_bytes = 0u;
+        /* Keep detached/in-flight event bytes charged until each is released. */
         pthread_mutex_unlock(&t->udp_rx_lock);
 
         if (events == NULL && atomic_load(&t->stopped))
@@ -1688,6 +1702,7 @@ static void *sd_xq_tunnel_recv_main(void *context) {
                 }
             }
             pthread_mutex_unlock(&t->io_lock);
+            sd_xq_udp_rx_account_release(t, event);
             free(event);
             event = next;
 
@@ -1695,6 +1710,7 @@ static void *sd_xq_tunnel_recv_main(void *context) {
                 while (event != NULL) {
                     sd_xq_udp_rx_event *discard = event;
                     event = event->next;
+                    sd_xq_udp_rx_account_release(t, discard);
                     free(discard);
                 }
                 break;
