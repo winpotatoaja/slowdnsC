@@ -1774,7 +1774,9 @@ static void *sd_xq_tunnel_pump_main(void *context) {
 
         if (active_items == 0u && t->outbound_head == NULL &&
             t->sender.outstanding_count == 0u && active_requests == 0u) {
-            while (!atomic_load(&t->stopped) && t->outbound_head == NULL)
+            while (!atomic_load(&t->stopped) &&
+                   t->outbound_head == NULL &&
+                   t->sender.outstanding_count == 0u)
                 pthread_cond_wait(&t->work_cond, &t->io_lock);
             pthread_mutex_unlock(&t->io_lock);
             continue;
