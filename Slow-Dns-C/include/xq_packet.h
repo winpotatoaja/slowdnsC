@@ -27,8 +27,10 @@
  *   [data_sequence:u16, data...]  if DATA
  *
  * ACK/sequence/counter numbers are decoded as unsigned big-endian 16-bit
- * values. SACK bitmap semantics are deliberately kept opaque until the
- * remaining native state-machine behavior is independently verified.
+ * values. The inspected Engine B client increments its outbound COUNTER on
+ * each packet construction but does not consume incoming COUNTER values for
+ * replay rejection or deduplication. That does not establish server policy.
+ * SACK bitmap semantics are documented separately from this wire codec.
  */
 typedef struct sd_xq_packet {
     uint8_t flags;
