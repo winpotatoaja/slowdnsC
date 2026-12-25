@@ -1,6 +1,9 @@
 name: SlowDNS-C Noise NK/KK, smux, and Engine B XQ build
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -29,6 +32,17 @@ jobs:
 
       - name: Run independent KK app-lock handshake and record round-trip
         run: sh Slow-Dns-C/tests/run_noise_kk_interop.sh
+
+      - name: Set up Python Noise oracle client
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python Noise oracle dependencies
+        run: python -m pip install --disable-pip-version-check cryptography dnspython
+
+      - name: Verify Python NK and IK against Flynn Noise v1.0.0
+        run: sh Slow-Dns-C/tests/run_noise_python_oracle_interop.sh
 
       - name: Run smux v2 keepalive interval and timeout regression
         run: ./Slow-Dns-C/build/test_smux_keepalive
