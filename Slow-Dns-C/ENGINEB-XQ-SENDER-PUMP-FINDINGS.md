@@ -49,42 +49,36 @@ The adaptive allowance is updated in 256-reply batches and clamped to 0–1536; 
 
 The important architectural point is that the native path can keep several sender slots outstanding and can choose FIFO SACK-loss candidates independently from new queued DATA. It is not a simple loop that sends one segment and synchronously waits for its ACK before taking the next stream chunk.
 
-## 4. Current C runtime: compiled, but still serial
+## 4. Current C runtime: windowed multi-slot write pump
 
-The integrated C runtime now compiles as a single diagnostic executable. `sd_xq_tunnel_write_bytes()` in `src/xq_tunnel.c` currently does the following:
+The experimental runtime now has a per-write event pump in `sd_xq_tunnel_write_bytes()`. It is no longer stop-and-wait:
 
-- chooses one stream chunk;
-- builds one XQ DATA packet;
-- registers one new sender slot;
-- calls the synchronous `sd_xq_exchange()` and waits for a valid DNS response;
-- checks for cumulative ACK or SACK delivery of that same sequence;
-- retries the same sequence on the DNS exchange timeout path;
-- only then advances the input stream offset and builds the next DATA packet.
+- It allocates a bounded transmit-item table sized to the sender sequence window.
+- It fills multiple DATA slots before waiting, subject to the native outbound byte allowance (`SC_XQ_MAXOUT` plus adaptive upload-window allowance), the negotiated maximum payload, and the sender sequence-window limit.
+- Every outstanding DATA segment has its own DNS transaction ID and cached query datagram. The receive pump demultiplexes replies by DNS ID and the path(s) on which that transaction was sent.
+- DNS requests can be outstanding simultaneously. The pump services resolver-path fallback timers, receives replies from all persistent sockets, updates path-health timestamps, and applies each valid XQ ACK/SACK/DATA response to the single sender/receiver state.
+- A stream item is released when it is acknowledged cumulatively or selectively. SACK delivery reduces in-flight bytes; the sender sequence slot remains governed by the cumulative sequence window.
+- The runtime invokes the sender FIFO loss-candidate scheduler and its delivery-watermark/RTO eligibility gate. It also has a separate DNS-request deadline/retry path; these are not interchangeable with the sender's SACK-loss RTO.
+- When all DATA DNS transactions have completed but sender items still await further ACK/SACK progress, the pump emits an ACK/control query to solicit an updated peer state.
+- The whole write-side pump runs while holding the existing XQ state lock. It does not create a new background thread or allow several workers to mutate the sender concurrently. Incoming DATA is placed in the existing receiver queue for the smux read callback.
 
-The integrated runtime calls `sd_xq_sender_on_ack()` so ACK/SACK flags and delivery accounting are updated. It uses the sender byte-window cap to size a stream chunk. However, the runtime's send path does not currently invoke `sd_xq_sender_next_retransmission()`, `sd_xq_sender_tail_probe_candidate()`, or `sd_xq_sender_note_tail_probe_sent()`. Its retry loop is a request/response timeout retry, not the native FIFO SACK-loss scheduler.
-
-A source inspection of `src/xq_tunnel.c` therefore shows these remaining differences:
-- no multi-segment in-flight pump comparable to native `pumpLocked`;
-- no runtime arbitration between queued new DATA, FIFO loss candidates, and a tail probe;
-- no runtime use of the modeled delivery watermark to release the next SACK-loss retransmission;
-- resolver/DNS exchange is serialized around the synchronous caller rather than being serviced by a continuously running receive/timer pump.
-
-This is an intentional first runtime scaffold, not evidence of full sender parity. Simply inserting a call to `next_retransmission()` into the current blocking write loop would still not recreate the native arbitration or concurrency model.
+This is a meaningful architectural change from the previous synchronous one-segment exchange. It is not yet a complete copy of the native goroutine topology. The smux read callback still uses short serialized control polls when no writer owns the pump; a continuously running independent receive/timer worker is not present. The native tail-probe candidate/emission lifecycle is also not yet connected to this pump because the inspected feature-enable state has not been proven. Path error classification/cooldown and exact native concurrency arbitration remain open.
 
 ## 5. Validation status
 
 - Noise NK and KK C↔Go interoperability plus smux keepalive regression: [Run #3 PASS](https://github.com/winpotatoaja/slowdnsC/actions/runs/51711138419).
 - Integrated `engineb-xq-runtime` compile: [Run #4 PASS](https://github.com/winpotatoaja/slowdnsC/actions/runs/51712473295). The job compiled `engineb-xq-probe` together with `engineb_xq_session`, `xq_tunnel`, packet/receiver/sender/path/window/carrier/DNS modules, Noise, and smux.
 - Neither run is a live Engine B server test. No successful DNS carrier → XQ → authenticated KK → smux → SSH banner exchange has been established.
+- The current multi-slot pump source revision was submitted to the same integrated build workflow after the Run #4 baseline. The workflow was immediately restored to `workflow_dispatch` only. Its result has not been verified here; no compile PASS is claimed for this pump revision.
 
 ## 6. Next engineering boundary
 
-The next meaningful implementation unit is the runtime pump, not another isolated sender test:
+The next meaningful engineering boundary is native parity and end-to-end validation, not more isolated sender fixtures:
 
-- introduce a persistent transmit queue and allow multiple sequence slots to be outstanding within the native byte/sequence limits;
-- run a single serialized XQ state machine that handles DNS replies, ACK/SACK updates, timeout/tick events, resolver readiness, and stream-writer wakeups;
-- use the sender's FIFO loss queue and tail-probe state as separate scheduling classes;
-- keep DNS transaction correlation and resolver-path failover independent of XQ sequence delivery;
-- ensure reader and writer workers cannot deadlock by holding the same tunnel lock while blocking on DNS.
+- verify the integrated build of the new multi-slot pump;
+- recover and, only when proven enabled, connect the native tail-probe feature gate and its pending/delivery lifecycle;
+- finish native resolver error classification/cooldown and clarify how its independent receive/timer workers interact with write scheduling;
+- verify timeout/retry behavior against the native DNS transaction layer rather than assuming sender RTO and DNS timeout are the same;
+- complete one real Engine B exchange: AUTO/fixed-QTYPE DNS carrier → XQ DATA/ACK → authenticated Noise_KK → smux v2 → SSH identification banner.
 
-Until that pump exists and a live server completes the authenticated KK + smux exchange, the C runtime should remain diagnostic-only and outside production packaging.
+Until the current pump build passes and a live server completes the authenticated KK + smux exchange, the C runtime should remain diagnostic-only and outside production packaging.
