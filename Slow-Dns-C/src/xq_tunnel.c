@@ -37,9 +37,15 @@
 #define SD_XQ_RUNTIME_DEFAULT_RETRIES 3u
 #define SD_XQ_RUNTIME_RX_LIMIT (4u * 1024u * 1024u)
 
+#define SD_XQ_READ_BACKOFF_INITIAL_NS UINT64_C(100000000)
+#define SD_XQ_READ_BACKOFF_MAX_NS UINT64_C(2000000000)
+
 typedef struct sd_xq_udp_path {
     int fd;
     sd_xq_path_state state;
+    uint64_t read_backoff_ns;
+    uint64_t read_retry_at_ns;
+    int read_closed;
 } sd_xq_udp_path;
 
 typedef struct sd_xq_runtime_request {
@@ -108,6 +114,64 @@ static uint64_t sd_xq_now_ns(void) {
         return 0u;
     return (uint64_t)ts.tv_sec * UINT64_C(1000000000) +
            (uint64_t)ts.tv_nsec;
+}
+
+static void sd_xq_sleep_ns(uint64_t duration_ns) {
+    struct timespec pause_time;
+    pause_time.tv_sec = (time_t)(duration_ns / UINT64_C(1000000000));
+    pause_time.tv_nsec = (long)(duration_ns % UINT64_C(1000000000));
+    while (nanosleep(&pause_time, &pause_time) != 0 && errno == EINTR) {
+    }
+}
+
+static int sd_xq_path_read_ready(const sd_xq_udp_path *path,
+                                 uint64_t now_ns) {
+    return path != NULL && path->fd >= 0 && !path->read_closed &&
+           (path->read_retry_at_ns == 0u ||
+            now_ns >= path->read_retry_at_ns);
+}
+
+static void sd_xq_path_note_read_success(sd_xq_udp_path *path,
+                                         uint64_t now_ns) {
+    if (path == NULL || path->read_closed)
+        return;
+    path->state.last_response_at_ns = now_ns;
+    path->read_backoff_ns = SD_XQ_READ_BACKOFF_INITIAL_NS;
+    path->read_retry_at_ns = 0u;
+}
+
+/*
+ * Native multiUDPConn.readLoop compares errors with net.ErrClosed. Closed
+ * descriptors terminate that path's reader. Other read errors clear the
+ * last-response timestamp and retry after exponential backoff, starting at
+ * 100 ms and capped at 2 s. A successful datagram resets the delay.
+ */
+static void sd_xq_path_note_read_error(sd_xq_udp_path *path,
+                                       int error_number,
+                                       uint64_t now_ns) {
+    uint64_t delay_ns;
+    if (path == NULL)
+        return;
+    if (error_number == EINTR || error_number == EAGAIN ||
+        error_number == EWOULDBLOCK)
+        return;
+
+    path->state.last_response_at_ns = 0u;
+    if (error_number == EBADF || error_number == ENOTSOCK) {
+        path->read_closed = 1;
+        path->read_retry_at_ns = UINT64_MAX;
+        return;
+    }
+
+    delay_ns = path->read_backoff_ns;
+    if (delay_ns < SD_XQ_READ_BACKOFF_INITIAL_NS)
+        delay_ns = SD_XQ_READ_BACKOFF_INITIAL_NS;
+    path->read_retry_at_ns =
+        now_ns > UINT64_MAX - delay_ns ? UINT64_MAX : now_ns + delay_ns;
+    if (delay_ns >= SD_XQ_READ_BACKOFF_MAX_NS / 2u)
+        path->read_backoff_ns = SD_XQ_READ_BACKOFF_MAX_NS;
+    else
+        path->read_backoff_ns = delay_ns * 2u;
 }
 
 static void sd_xq_set_error(sd_xq_tunnel *t, const char *message) {
@@ -228,6 +292,9 @@ static int sd_xq_open_one_path(const char *resolver, sd_xq_udp_path *path) {
         if (connect(fd, it->ai_addr, it->ai_addrlen) == 0) {
             path->fd = fd;
             path->state.last_response_at_ns = 0u;
+            path->read_backoff_ns = SD_XQ_READ_BACKOFF_INITIAL_NS;
+            path->read_retry_at_ns = 0u;
+            path->read_closed = 0;
             rc = 0;
             break;
         }
@@ -437,9 +504,10 @@ static int sd_xq_select_auto_qtype(sd_xq_tunnel *t) {
             }
 
             FD_ZERO(&read_fds);
+            now_ns = sd_xq_now_ns();
             for (i = 0u; i < t->path_count; ++i) {
                 int fd = t->paths[i].fd;
-                if (fd < 0)
+                if (!sd_xq_path_read_ready(&t->paths[i], now_ns))
                     continue;
                 if (fd >= FD_SETSIZE) {
                     sd_xq_set_error(t, "resolver socket exceeds select() descriptor limit");
@@ -449,8 +517,10 @@ static int sd_xq_select_auto_qtype(sd_xq_tunnel *t) {
                 if (fd > max_fd)
                     max_fd = fd;
             }
-            if (max_fd < 0)
-                break;
+            if (max_fd < 0) {
+                sd_xq_sleep_ns(UINT64_C(25000000));
+                continue;
+            }
 
             now_ns = sd_xq_now_ns();
             if (now_ns >= deadline_ns)
@@ -492,12 +562,15 @@ static int sd_xq_select_auto_qtype(sd_xq_tunnel *t) {
                     continue;
                 received = recv(t->paths[i].fd, dns_response,
                                 sizeof(dns_response), 0);
-                if (received < 0)
-                continue;
-
-                /* Path health tracks datagrams from every persistent path. */
-                (void)sd_xq_path_note_response(&t->paths[i].state,
+                if (received < 0) {
+                    sd_xq_path_note_read_error(&t->paths[i], errno,
                                                sd_xq_now_ns());
+                    continue;
+                }
+
+                /* Any successful datagram refreshes native path health. */
+                sd_xq_path_note_read_success(&t->paths[i],
+                                             sd_xq_now_ns());
                 if (sent_mask[i] == 0u || received < 12)
                     continue;
                 response_id = (uint16_t)(((uint16_t)dns_response[0] << 8) |
@@ -795,8 +868,9 @@ static int sd_xq_exchange(sd_xq_tunnel *t, const uint8_t *xq_wire,
         }
 
         FD_ZERO(&read_fds);
+        now_ns = sd_xq_now_ns();
         for (i = 0u; i < t->path_count; ++i) {
-            if (t->paths[i].fd >= 0) {
+            if (sd_xq_path_read_ready(&t->paths[i], now_ns)) {
                 if (t->paths[i].fd >= FD_SETSIZE) {
                     sd_xq_set_error(t, "resolver socket exceeds select() descriptor limit");
                     return -1;
@@ -806,8 +880,17 @@ static int sd_xq_exchange(sd_xq_tunnel *t, const uint8_t *xq_wire,
                     max_fd = t->paths[i].fd;
             }
         }
-        if (max_fd < 0)
-            break;
+        if (max_fd < 0) {
+            uint64_t wait_ns = deadline_ns > now_ns
+                               ? deadline_ns - now_ns : 0u;
+            if (next_send < send_count && next_fallback_ns > now_ns &&
+                next_fallback_ns - now_ns < wait_ns)
+                wait_ns = next_fallback_ns - now_ns;
+            if (wait_ns > UINT64_C(25000000))
+                wait_ns = UINT64_C(25000000);
+            sd_xq_sleep_ns(wait_ns);
+            continue;
+        }
 
         now_ns = sd_xq_now_ns();
         if (next_send < send_count && next_fallback_ns < deadline_ns) {
@@ -847,10 +930,13 @@ static int sd_xq_exchange(sd_xq_tunnel *t, const uint8_t *xq_wire,
                 continue;
             received = recv(t->paths[i].fd, dns_response,
                             sizeof(dns_response), 0);
-            if (received < 0)
-                    continue;
-            (void)sd_xq_path_note_response(&t->paths[i].state,
+            if (received < 0) {
+                sd_xq_path_note_read_error(&t->paths[i], errno,
                                            sd_xq_now_ns());
+                continue;
+            }
+            sd_xq_path_note_read_success(&t->paths[i],
+                                         sd_xq_now_ns());
             if (sent_mask[i] == 0u || received < 12)
                 continue;
             response_len = (size_t)received;
@@ -1237,21 +1323,26 @@ static int sd_xq_pipeline_poll(
     int processed_count = 0;
 
     FD_ZERO(&read_fds);
-    for (i = 0u; i < t->path_count; ++i) {
-        int fd = t->paths[i].fd;
-        if (fd < 0)
-            continue;
+    {
+        uint64_t now_ns = sd_xq_now_ns();
+        for (i = 0u; i < t->path_count; ++i) {
+            int fd = t->paths[i].fd;
+            if (!sd_xq_path_read_ready(&t->paths[i], now_ns))
+                continue;
         if (fd >= FD_SETSIZE) {
             sd_xq_set_error(t, "resolver socket exceeds select() descriptor limit");
             return -1;
         }
         FD_SET(fd, &read_fds);
-        if (fd > max_fd)
-            max_fd = fd;
+            if (fd > max_fd)
+                max_fd = fd;
+        }
     }
     if (max_fd < 0) {
-        sd_xq_set_error(t, "no resolver socket remains in XQ pump");
-        return -1;
+        if (wait_ns > UINT64_C(25000000))
+            wait_ns = UINT64_C(25000000);
+        sd_xq_sleep_ns(wait_ns);
+        return 0;
     }
 
     wait_time.tv_sec = (time_t)(wait_ns / UINT64_C(1000000000));
@@ -1280,10 +1371,12 @@ static int sd_xq_pipeline_poll(
             continue;
         received = recv(t->paths[i].fd, dns_response,
                         sizeof(dns_response), 0);
-        if (received < 0)
-            continue;
-        (void)sd_xq_path_note_response(&t->paths[i].state,
+        if (received < 0) {
+            sd_xq_path_note_read_error(&t->paths[i], errno,
                                        sd_xq_now_ns());
+            continue;
+        }
+        sd_xq_path_note_read_success(&t->paths[i], sd_xq_now_ns());
         if (received < 12)
             continue;
         response_id = (uint16_t)(((uint16_t)dns_response[0] << 8) |
