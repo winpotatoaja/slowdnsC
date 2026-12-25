@@ -280,3 +280,10 @@ The current `ns-hyper.sunekvpn.cc.cd` target is blocked by authoritative NXDOMAI
 It traces the candidate suffix, discovers its delegated NS target and IPv4 addresses, queries suffix NS/A/SOA directly against resolved server candidates, and compares fresh Engine B AUTO-style TXT/NULL names (17 random bytes, padded lowercase Base32) against both direct targets and public recursive resolvers. This is only a candidate check; no assumption is made that the historical suffix, server, account, or key is still active. The discovery workflow has been restored to `workflow_dispatch` only after triggering the run.
 
 **Next action:** inspect Run #51802408343. Only use the historical candidate for a native C live session if its DNS service returns a valid Engine B carrier answer for the AUTO-style TXT or NULL query. Otherwise keep M2 blocked and request a valid server-side endpoint/profile; do not run another C handshake against a DNS-negative suffix.
+
+
+## Historical suffix probe correction — 2026-12-25
+
+[Run #51802408343](https://github.com/winpotatoaja/slowdnsC/actions/runs/51802408343) completed its job, but its IPv4-target filter was malformed and prevented all direct server apex/TXT/NULL requests from running. The log did establish that `sgt.vipreem.my.id` resolved to `129.226.95.101`, while the historical carrier suffix `ns-sgt.vipreem.my.id` itself returned NXDOMAIN through both public recursive resolvers. Because the direct query stage was skipped, that run did **not** prove whether the peer host still provides an Engine B DNS handler.
+
+The candidate workflow was rewritten with a simple IPv4 filter and explicit direct queries against the historical peer host and any suffix A record. The corrected run is [#51805193884](https://github.com/winpotatoaja/slowdnsC/actions/runs/51805193884). The workflow is restored to `workflow_dispatch` only. Treat its direct authoritative/candidate DNS results as the deciding evidence; do not start the native C live session unless a valid carrier TXT/NULL answer is observed.
