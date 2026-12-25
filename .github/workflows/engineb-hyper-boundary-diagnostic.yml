@@ -1,0 +1,47 @@
+name: Engine B Hyper Noise NK/IK boundary diagnostic
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hyper-boundary:
+    name: Direct-authority XQ and Noise NK/IK discriminator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install diagnostic dependencies
+        run: python -m pip install --disable-pip-version-check dnspython cryptography
+
+      - name: Run direct delegated-authority NK/IK boundary probe
+        env:
+          SERVER_PUBKEY: ${{ secrets.SERVER_PUBKEY }}
+          PYTHONUNBUFFERED: "1"
+        run: |
+          python .github/scripts/engineb_hyper_boundary_ik_probe.py \
+            --domain ns-hyper.sunekvpn.cc.cd \
+            --expected-ns hyper.sunekvpn.cc.cd \
+            --timeout 3.0
+
+      - name: Preserve DNS captures and diagnostic report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: engineb-hyper-boundary-diagnostic
+          path: |
+            engineb-hyper-boundary-ik-report.json
+            engineb-hyper-boundary-ik-captures/
+          if-no-files-found: ignore
+          retention-days: 14
