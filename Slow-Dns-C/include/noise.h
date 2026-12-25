@@ -20,6 +20,11 @@ typedef struct sd_noise {
     int mutex_ready;
 } sd_noise;
 int sd_noise_client_handshake(sd_noise *noise,const sd_io *io,const uint8_t server_pubkey[32]);
+/* Optional Noise_KK app-lock mode. client_static_privkey is a caller-owned 32-byte
+ * Curve25519 private key; its public key is derived internally and is never logged. */
+int sd_noise_client_handshake_kk(sd_noise *noise,const sd_io *io,
+                                 const uint8_t server_pubkey[32],
+                                 const uint8_t client_static_privkey[32]);
 int sd_noise_read(sd_noise *noise,void *buf,size_t cap,size_t *read_len);
 int sd_noise_write(sd_noise *noise,const void *buf,size_t len);
 void sd_noise_clear(sd_noise *noise);
