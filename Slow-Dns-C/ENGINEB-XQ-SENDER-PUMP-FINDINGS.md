@@ -45,23 +45,38 @@ The recovered client divides the transmit work into four stages:
 1. `Write`/`queueLocked` enqueue application bytes into the sender's outgoing byte queue. The caller does not own a one-write-at-a-time DNS/ACK loop.
 2. `tick` is the scheduling owner: after lifecycle and reply-watchdog checks, it waits through a select/notification path whose timer interval is `3*SRTT` clamped to 500 ms–3 s (1 s before RTT initialization), then drains sender work through the endpoint/pump path.
 3. `pumpLocked` reads the first word of the map at tunnel offset `0xf0`. `handleAnswer` uses that same map with the DNS transaction ID as its key, so the first word is the number of pending DNS request correlations, not an application-read byteQueue length. The first pass calls `sendLocked(true)` while `len(pendingDNS) < SC_XQ_MAXOUT + adaptiveWindow`.
-4. The pump reads a separate pending-work counter at tunnel offset `0x100`. Each successful `sendLocked(true)` consumes one unit and the first pass repeats while work remains and the pending-DNS map count stays below `SC_XQ_MAXOUT + adaptiveWindow`.
-5. If pending work remains and `len(pendingDNS) < SC_XQ_MAXOUT`, `pumpLocked` runs a second pass through `sendLocked(false)`; each successful send there also consumes one unit. When neither pass can produce another eligible send, the pump clears the pending-work counter and signals its waiters.
+4. The pump reads a separate pending-work counter at tunnel offset `0x100`. When `len(pendingDNS) < SC_XQ_MAXOUT + adaptiveWindow`, it first attempts one baseline `sendLocked(true)` even when the work counter is zero. After each successful first-pass send, it consumes one pending-work credit only when a credit remains; therefore `N` credits permit up to `N + 1` successful first-pass sends.
+5. If credits remain and `len(pendingDNS) < SC_XQ_MAXOUT`, `pumpLocked` runs a second pass through `sendLocked(false)`. This pass has no free baseline send: every successful send consumes one remaining credit. `Endpoint.Build(false)` may append SACK while still carrying DATA. If no more eligible send can be made, the pump clears the counter and signals its waiters.
 6. `Endpoint.Build(true)` skips `Receiver.AppendSack`; the false branch may append a SACK page. Thus the two DNS-map thresholds bound unanswered DNS transactions, while the separate pending-work counter limits how many successful sends the current pump invocation is asked to perform.
 7. `sendLocked` serializes each selected XQ DATA/control packet, builds the native masked carrier, Base32 QNAME, and DNS request, then dispatches it over the configured resolver paths.
 
 The adaptive allowance is updated in 256-reply batches and clamped to 0–1536; `SC_XQ_MAXOUT` defaults to 512. Together they form the maximum concurrent pending-DNS map count for the first pass. They are not a cap on `sender.in_flight_bytes` and are distinct from the sequence-slot window `SC_XQ_WINDOW`, which defaults to 2048.
 
-### Pending-work counter: directly observed, triggers partly open
+### Pending-work counter: producer set and consumption resolved
 
-The same verified ARM64 binary identifies the pending-work field at tunnel offset `0x100` and shows its consumption in `pumpLocked`:
+The exact 1FTunnel v0.7.26 ARM64 `tick` and `pumpLocked` paths now identify every observed producer and both send passes. The 64-bit field at tunnel offset `0x100` is a count of **send-work credits**, not bytes or pending DNS transactions.
 
-- Each successful `sendLocked(true)` consumes one pending-work unit; the first pass repeats while the counter remains positive and the pending-DNS map count stays below `MAXOUT + adaptiveWindow`.
-- The second `sendLocked(false)` pass is entered only when pending work remains and the map count is below `MAXOUT`. A successful send consumes one unit there as well.
-- When neither pass can produce another eligible send, the counter is reset and the pump notifies its waiters.
-- In `tick`, the DNS-request expiry path removes the expired DNS-ID entry, increments the separate timeout statistic at tunnel offset `0x1a0`, and increments pending work at `0x100`. Additional increments occur in two earlier conditional scheduler branches (`0x718140` and `0x718164`); their exact event predicates still need to be named from the surrounding control flow.
+The complete producer set in `tick` is:
 
-This establishes that pending work is neither a byte count nor the size of the pending-DNS map. It is a separate send-work counter produced by the native tick/maintenance path and consumed one successful send at a time. The C pump currently uses a boolean `run_sender` wakeup and fills as much of the current window as its DNS concurrency gates allow; that is not yet equivalent to native per-send work-credit accounting. Do not substitute outbound queue bytes or active DNS-request count for this field.
+- One credit when a successfully handled XQ packet carries DATA (`flags & 0x01`). This is one credit regardless of payload length. A separate `len(DATA) >= 40` branch updates auxiliary tunnel fields at `0x108`/`0x118`; it does not change the credit count.
+- One credit independently when the successfully handled XQ packet carries STATE (`flags & 0x08`). A DATA+STATE response therefore produces two credits.
+- One credit for each expired DNS transaction correlation removed from the pending-DNS map. The same path increments the timeout statistic at tunnel offset `0x1a0`.
+
+No producer is present in the inspected `Write`/`queueLocked` path: stream writes enqueue bytes and call `pumpLocked` directly; they do not increment `0x100`.
+
+Consumption in `pumpLocked` is:
+
+- First pass: one baseline `sendLocked(true)` attempt is made when the pending-DNS count is below `MAXOUT + adaptiveWindow`, even with zero work credits. Each subsequent successful send in that pass consumes one credit. Thus `N` credits allow at most `N + 1` successful first-pass sends.
+- Second pass: if credits remain and pending-DNS count is below `MAXOUT`, call `sendLocked(false)`. There is no free send in this pass; every successful send consumes one remaining credit.
+- If no eligible send can be made, the counter is reset to zero and waiters are signaled.
+
+The producer set is complete for the inspected client code. This counter must not be substituted with outbound queued bytes, sender in-flight bytes, or the pending-DNS map count.
+
+### C runtime parity
+
+`src/xq_tunnel.c` now tracks this counter separately. It adds one credit for each accepted DATA/STATE flag and each expired DNS request, snapshots credits at pump entry, caps the first pass at one baseline send plus its available credits, and limits the SACK-capable second pass to the remaining credits while checking `MAXOUT` for every send. A control query also has to fit within the remaining send allowance.
+
+Because C currently has one serialized DNS socket reader rather than the native independent receive loops, credits produced by replies polled inside a send pass are carried to the next C pump iteration instead of mutating the current iteration's snapshot. This preserves event accounting without allowing a reply processed midway through a pass to silently expand that pass's budget. Exact worker/channel concurrency and the local four-correlations-per-DATA-slot bound remain parity gaps; no live Engine B exchange is claimed.
 
 The important architectural point is that the native path can keep several sender slots outstanding and can choose FIFO SACK-loss candidates independently from new queued DATA. It is not a simple loop that sends one segment and synchronously waits for its ACK before taking the next stream chunk.
 
