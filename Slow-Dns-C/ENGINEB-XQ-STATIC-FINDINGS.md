@@ -35,6 +35,16 @@ The endpoint control-flag behavior is recovered in [ENGINEB-XQ-ENDPOINT-COUNTER-
 
 The C runtime already emits the native 16-bit outbound counter and ignores incoming counter values after parsing. It now mirrors the last valid peer STATE bit and exposes it via `sd_xq_tunnel_peer_state()`. Its REJECT path remains terminal and returns before ACK/DATA/STATE handling. The C changes are source-reviewed but not rebuilt or validated in CI in this phase.
 
+## Conditional Noise NK / KK client authentication
+
+The 1FTunnel native client has a conditional app-lock path in addition to its ordinary Noise NK client handshake. The exact function-level evidence and C API mapping are documented in [ENGINEB-XQ-NOISE-APPLOCK-FINDINGS.md](ENGINEB-XQ-NOISE-APPLOCK-FINDINGS.md).
+
+- `noise.NewClient` calls `scClientStaticKeypair()`. When the helper returns an available 32-byte application static keypair, the client changes the pattern from NK to **Noise_KK** and sets that static keypair in the initiator config. When it returns false, the default NK pattern remains.
+- The alternative is **KK, not IK**. Both static keys are pre-messages, so an empty-payload KK message 1 is still 48 bytes. The static-static DH changes the key schedule and authenticator; it does not append the static public keys to the first frame.
+- The app private key is baked into the native library in obfuscated form and is distinct from the profile's `slowdnskey`, which remains the server's Noise public key. No application private key material is copied into the C repository.
+- The app-lock toggle is a separate boolean passed into `xqDial` and used to gate `scClientStaticKeypair()`. The complete top-level activation value has not been proven for every Android path, so the static finding does not assert that all sessions always use KK.
+- The C runtime now has explicit NK and KK handshake/session APIs. NK remains the default; KK is opt-in with a caller-supplied external 32-byte app private key. This source implementation has not been rebuilt, run against the Go oracle, or live-server validated.
+
 ## Confirmed inbound DNS response decoding
 
 The client-side `dns.DecodeTunnelResponse` routine parses the complete DNS message and applies the following validations before extracting a payload:
