@@ -270,6 +270,10 @@ size_t sd_xq_sender_send_limit(const sd_xq_sender *sender,
     return limit;
 }
 
+/*
+ * This is the native nextWithLimit fallback after no FIFO loss candidate is
+ * eligible. The native sender has no separate feature/configuration switch.
+ */
 int sd_xq_sender_tail_probe_candidate(const sd_xq_sender *sender,
                                       uint64_t now_ns,
                                       size_t max_payload_bytes,
