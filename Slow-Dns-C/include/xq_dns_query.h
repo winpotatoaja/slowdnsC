@@ -34,9 +34,10 @@ int sd_xq_dns_query_build(uint16_t transaction_id, uint16_t qtype,
  * Build the Android/native AUTO chooser query.
  *
  * random_bytes is exactly 17 CSPRNG bytes. Its first two bytes are the DNS
- * transaction ID; all 17 bytes are encoded with padded, lowercase RFC 4648
- * Base32 as one 32-octet leftmost QNAME label. Unlike normal XQ data queries,
- * AUTO does not prepend the "0" carrier label. The empty OPT advertises 1232.
+ * transaction ID; all 17 bytes are encoded with lowercase RFC 4648 Base32
+ * without '=' padding as one 28-octet leftmost QNAME label. Unlike normal XQ
+ * data queries, AUTO does not prepend the "0" carrier label. The empty OPT
+ * advertises 1232.
  *
  * expected_qname_wire receives the complete probe QNAME so the chooser can
  * validate an exact echoed question and answer owner.
