@@ -408,3 +408,15 @@ The harness has been corrected without changing the C smux protocol:
 - The integrated validation workflow was temporarily triggered and then restored to `workflow_dispatch` only.
 
 Corrected integrated validation: [Run #51813193448](https://github.com/winpotatoaja/slowdnsC/actions/runs/51813193448). It was detected as in progress; no result is claimed here. This remains a host-side reference test, not a live Engine B server interoperability result.
+
+### smux reference harness follow-up — 2026-12-25
+
+The first harness repair attempt [Run #51813193448](https://github.com/winpotatoaja/slowdnsC/actions/runs/51813193448) confirmed the legacy-directory dependency was removed and the isolated module dependency downloaded successfully. It then failed before the C client connected because the reference server's fixed TCP port 39282 was already in use.
+
+The harness now obtains an ephemeral loopback TCP port from the operating system:
+- Go reference server binds to `127.0.0.1:0` and prints the allocated port.
+- The shell runner reads that port from the READY line.
+- The C test reads `SMUX_TEST_PORT` instead of relying on a globally fixed port.
+- The existing Noise oracle Go module remains unchanged and isolated.
+
+The next integrated validation is [Run #51813486798](https://github.com/winpotatoaja/slowdnsC/actions/runs/51813486798). It was detected as in progress; no result is claimed. The workflow trigger has again been restored to `workflow_dispatch` only.
