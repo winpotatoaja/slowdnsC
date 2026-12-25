@@ -14,6 +14,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <netdb.h>
 #include <openssl/rand.h>
 #include <openssl/sha.h>
@@ -1797,6 +1798,11 @@ static void *sd_xq_tunnel_pump_main(void *context) {
     return NULL;
 }
 
+/*
+ * The Noise/smux writer transfers ownership by copying into the tunnel's
+ * outbound FIFO. The persistent sender pump, not this callback, owns DATA
+ * segmentation, DNS transactions, retransmissions, and resolver I/O.
+ */
 static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
                                         const uint8_t *input, size_t length) {
     sd_xq_runtime_chunk *chunk;
@@ -1805,7 +1811,8 @@ static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
         return -1;
     if (length == 0u)
         return 0;
-    if (length > SIZE_MAX - sizeof(*chunk))
+    if (length > (size_t)SSIZE_MAX ||
+        length > SIZE_MAX - sizeof(*chunk))
         return -1;
 
     chunk = (sd_xq_runtime_chunk *)malloc(sizeof(*chunk) + length);
