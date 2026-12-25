@@ -233,7 +233,7 @@ Still not implemented: per-slot sent-at tracking, retransmission attempt state, 
 
 ## Phase 6: timestamped retransmission and tail-probe model
 
-Additional ARM64 inspection of `xq.(*Sender).tailProbe` and `xq.(*Sender).nextWithLimit` shows that eligibility depends on each outstanding slot's send timestamp as well as its SACK/loss flags. Tail-probe eligibility also checks the feature flag, initialized RTT state, remaining outstanding data, sender idle time against the RTO threshold, and the newest slot's SACK/timestamp state.
+Additional ARM64 inspection of `xq.(*Sender).tailProbe` and `xq.(*Sender).nextWithLimit` shows that eligibility depends on each outstanding slot's send timestamp as well as its SACK/loss flags. Tail-probe eligibility checks initialized RTT state, no pending probe, remaining outstanding data, sender idle time against the tail threshold, and the newest slot's SACK/timestamp state. The direct call path from `nextWithLimit` proves there is no separate feature/configuration flag.
 
 The host-only C sender now tracks:
 - first and most recent send timestamps and transmission count per slot;
@@ -254,7 +254,7 @@ A second pass over `xq.(*Sender).nextWithLimit` clarified two state transitions 
 
 - Timeout alone is not enough to select an arbitrary outstanding segment. The native scheduler consults both per-slot flags: SACKed slots are skipped, and the loss-candidate flag must be set before the normal loss retransmit path considers the slot. It then applies the RTO age check.
 - After a loss candidate is emitted, the native path increments the slot transmission count, updates its send timestamp, and clears the loss-candidate flag. Another SACK report is required to mark it missing again.
-- Tail probe is a distinct branch. It is gated by the feature flag, RTT initialization, outstanding sequence data, a sender-level idle timer, slot age/SACK state, and the caller's maximum packet size. The native path sets a pending-probe flag when it emits one. The delivery helper clears that pending flag when acknowledged data is delivered.
+- Tail probe is a distinct branch reached internally from `nextWithLimit` after no eligible FIFO loss retransmission is selected. It is gated by RTT initialization, no already-pending probe, outstanding sequence data, a sender-level idle timer, newest-slot age/SACK state, and the caller's maximum packet size. The native path sets a pending-probe flag when it emits one. The delivery helper clears that pending flag when a slot is newly delivered.
 
 The host C model now requires the loss-candidate flag before timeout retransmission, clears that flag after retransmission, and tracks the pending tail-probe gate until cumulative or selective delivery. Regression tests cover these transitions.
 
@@ -275,7 +275,7 @@ Tests were added for queue ordering across separate SACK pages, skipping a not-y
 A more detailed comparison of the ARM64 `nextWithLimit` and `tailProbe` assembly shows that normal SACK-loss retransmission and tail probing use different timeout calculations:
 
 - `nextWithLimit`: `SRTT + 4*RTTVAR`, clamped to sender-configured minimum/maximum timeout values; if RTT has not initialized, use a separate configured default timeout.
-- `tailProbe`: `SRTT + max(SRTT/4, 2*RTTVAR)`. It requires initialized RTT, its feature flag, no pending probe, outstanding data, sender idle time and newest-slot age beyond the threshold, an unsacked final slot, and payload length within the caller's maximum.
+- `tailProbe`: `SRTT + max(SRTT/4, 2*RTTVAR)`. `nextWithLimit` invokes it internally when the FIFO loss scheduler has no eligible retransmission; no separate enable flag exists. It requires initialized RTT, no pending probe, outstanding data, sender idle time and newest-slot age beyond the threshold, an unsacked final slot, and payload length within the caller's maximum.
 - The native min/max/default timeout values have not yet been recovered from sender construction/configuration. The C module uses a provisional 1 s default and unconstrained bounds for host tests until those values are decoded; it exposes an override API. Do not treat this provisional value as native.
 
 The C sender now exposes separate ordinary retransmission and tail-probe timeout functions, uses the configured ordinary default before RTT is available, and applies the caller's payload-size cap to tail probes. Unit tests exercise the formulas, config clamps/default, and tail-probe size gate.
@@ -340,7 +340,7 @@ The work has moved beyond standalone unit fixtures. The experimental runtime pat
 - `src/engineb_xq_probe.c`: opens an Engine B profile transport, opens a smux stream, sends an SSH identification string, and waits for the remote SSH identification banner.
 - `make -C Slow-Dns-C engineb-xq-runtime`: builds the diagnostic runtime separately. It is deliberately not part of `all`, `test`, `build/slowdns`, or the OpenWrt package.
 
-The write side now runs a windowed multi-slot event pump: it fills multiple DATA slots, tracks each DNS request by transaction ID, sends resolver fallbacks on schedule, processes ACK/SACK and peer DATA, and uses the FIFO sender loss scheduler. It retains a single serialized state owner rather than introducing background workers, so it does not yet reproduce the native goroutine topology. The read callback still uses short serialized control polls when no writer owns the pump. Tail-probe emission and resolver error cooldown are not yet integrated. The AUTO query builder was compiled in the Run #4 runtime target, but neither AUTO nor the current multi-slot pump has been verified against a live Engine B server.
+The write side now runs a windowed multi-slot event pump: it fills multiple DATA slots, retains up to four simultaneous DNS transaction correlations per DATA sequence, sends resolver fallbacks on schedule, processes ACK/SACK and peer DATA, uses the FIFO sender loss scheduler, and invokes the native tail-probe path after the loss scheduler has no eligible retransmission. It retains a single serialized state owner rather than introducing background workers, so it does not yet reproduce the native goroutine topology. The read callback still uses short serialized control polls when no writer owns the pump. Resolver error backoff is modeled per path. The AUTO query builder was compiled in the Run #4 runtime target, but neither AUTO nor the current multi-slot/tail-probe pump has been verified against a live Engine B server.
 
 ### Live-probe correction
 
