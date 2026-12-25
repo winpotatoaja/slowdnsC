@@ -1260,8 +1260,9 @@ static size_t sd_xq_pipeline_refresh(
 static int sd_xq_pipeline_send_data(
     sd_xq_tunnel *t, sd_xq_runtime_tx *item,
     sd_xq_runtime_tx *all_items, size_t item_count,
-    int retransmission, int tail_probe) {
+    int retransmission, int tail_probe, int include_sack) {
     sd_xq_packet packet;
+    uint8_t sack[SD_XQ_RUNTIME_SACK_BYTES];
     uint8_t xq_wire[SD_XQ_RUNTIME_PACKET_MAX];
     uint8_t query[SD_XQ_RUNTIME_QUERY_MAX];
     char carrier[SD_XQ_RUNTIME_CARRIER_MAX];
@@ -1295,7 +1296,12 @@ static int sd_xq_pipeline_send_data(
     packet.data_sequence = item->sequence;
     packet.data = item->payload;
     packet.data_len = item->payload_len;
-    /* Native sendLocked(true) DATA pass does not append a SACK page. */
+    /*
+     * Native Endpoint.Build(true) emits DATA without a SACK page.
+     * Endpoint.Build(false) may emit the same DATA together with SACK.
+     */
+    if (include_sack)
+        sd_xq_pipeline_fill_sack(t, &packet, sack);
 
     if (sd_xq_packet_build(&packet, xq_wire, sizeof(xq_wire),
                            &xq_wire_len) != 0 ||
@@ -1633,7 +1639,8 @@ static int sd_xq_pipeline_poll(
     return processed_count;
 }
 
-static int sd_xq_pipeline_fill_outbound(sd_xq_tunnel *t) {
+static int sd_xq_pipeline_fill_outbound(sd_xq_tunnel *t,
+                                         int include_sack) {
     while (t->outbound_head != NULL &&
            t->sender.outstanding_count < t->sender.window_size &&
            sd_xq_pipeline_can_transmit(t)) {
@@ -1672,7 +1679,8 @@ static int sd_xq_pipeline_fill_outbound(sd_xq_tunnel *t) {
         item->payload_len = chunk_len;
 
         send_result = sd_xq_pipeline_send_data(
-            t, item, t->tx_items, t->tx_item_capacity, 0, 0);
+            t, item, t->tx_items, t->tx_item_capacity, 0, 0,
+            include_sack);
         if (send_result != 0) {
             free(item->payload);
             memset(item, 0, sizeof(*item));
@@ -1774,7 +1782,7 @@ static void *sd_xq_tunnel_pump_main(void *context) {
                 break;
             }
             result = sd_xq_pipeline_send_data(
-                t, item, t->tx_items, t->tx_item_capacity, 1, 0);
+                t, item, t->tx_items, t->tx_item_capacity, 1, 0, 0);
             if (result < 0) {
                 failed = 1;
                 break;
@@ -1800,7 +1808,7 @@ static void *sd_xq_tunnel_pump_main(void *context) {
                     failed = 1;
                 } else {
                     result = sd_xq_pipeline_send_data(
-                        t, item, t->tx_items, t->tx_item_capacity, 1, 1);
+                        t, item, t->tx_items, t->tx_item_capacity, 1, 1, 0);
                     if (result < 0)
                         failed = 1;
                     else if (result > 0)
@@ -1810,9 +1818,22 @@ static void *sd_xq_tunnel_pump_main(void *context) {
         }
 
         if (!failed && !request_capacity_blocked &&
-            sd_xq_pipeline_fill_outbound(t) != 0)
+            sd_xq_pipeline_fill_outbound(t, 0) != 0)
             failed = 1;
         }
+
+        /*
+         * Native's second sendLocked(false) pass can still carry DATA; its
+         * difference is that Endpoint.Build may append a pending SACK page.
+         * Only reach this lower-watermark pass if there is genuinely queued
+         * sender DATA left and a sequence slot is available.
+         */
+        if (!failed && run_sender && !request_capacity_blocked &&
+            t->outbound_head != NULL &&
+            t->sender.outstanding_count < t->sender.window_size &&
+            sd_xq_pipeline_request_count(t) < t->maxout_bytes &&
+            sd_xq_pipeline_fill_outbound(t, 1) != 0)
+            failed = 1;
 
         if (failed) {
             if (t->last_error[0] == '\0')
