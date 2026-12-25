@@ -271,7 +271,7 @@ size_t sd_xq_sender_send_limit(const sd_xq_sender *sender,
 }
 
 int sd_xq_sender_tail_probe_candidate(const sd_xq_sender *sender,
-                                      uint64_t now_ns, int enabled,
+                                      uint64_t now_ns,
                                       size_t max_payload_bytes,
                                       uint16_t *sequence) {
     uint64_t rto;
@@ -282,8 +282,8 @@ int sd_xq_sender_tail_probe_candidate(const sd_xq_sender *sender,
 
     if (sender == NULL || sequence == NULL || sender->slots == NULL)
         return -1;
-    if (!enabled || sender->tail_probe_pending ||
-        !sender->rtt_initialized || sender->outstanding_count == 0u)
+    if (sender->tail_probe_pending || !sender->rtt_initialized ||
+        sender->outstanding_count == 0u)
         return 0;
 
     rto = sd_xq_sender_tail_probe_rto_ns(sender);
