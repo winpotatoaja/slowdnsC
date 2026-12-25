@@ -80,12 +80,12 @@ jobs:
       - name: Build native Engine B C runtime
         run: make -C Slow-Dns-C engineb-xq-runtime
 
-      - name: Inspect supplied Engine B DNS suffix and AUTO carrier
+      - name: Inspect supplied Engine B DNS suffix and gate live session
         env:
           SLOWDNS_SUFFIX: ${{ inputs.slowdns_suffix }}
           RESOLVERS: ${{ inputs.resolvers }}
         run: |
-          set -uo pipefail
+          set -euo pipefail
           if ! command -v dig >/dev/null 2>&1; then
             sudo apt-get update -qq
             sudo apt-get install -y -qq dnsutils
@@ -97,6 +97,7 @@ jobs:
           echo "===== Delegation trace ====="
           dig +trace "${suffix}" NS +time=3 +tries=1 || true
 
+          carrier_found=0
           for resolver in "${resolver_list[@]}"; do
             resolver="$(printf '%s' "${resolver}" | xargs)"
             [ -n "${resolver}" ] || continue
@@ -113,10 +114,32 @@ jobs:
               label="$(python3 -c 'import base64,secrets; print(base64.b32encode(secrets.token_bytes(17)).decode("ascii").lower())')"
               qname="${label}.${suffix}"
               echo "===== AUTO-style ${record_type}: ${qname} via ${resolver} ====="
-              dig @"${resolver}" "${qname}" "${record_type}" \
-                +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
+              response="$(dig @"${resolver}" "${qname}" "${record_type}" \
+                +time=3 +tries=1 +bufsize=1232 +noall +comments +answer 2>&1 || true)"
+              printf '%s\n' "${response}"
+
+              status="$(printf '%s\n' "${response}" | sed -n 's/.*status: \([A-Z]*\),.*/\1/p' | head -n 1)"
+              flags="$(printf '%s\n' "${response}" | sed -n 's/.*flags: \([^;]*\);.*/\1/p' | head -n 1)"
+              answer_count="$(printf '%s\n' "${response}" | sed -n 's/.*QUERY: [0-9][0-9]*, ANSWER: \([0-9][0-9]*\),.*/\1/p' | head -n 1)"
+              matching_answers="$(printf '%s\n' "${response}" | awk -v owner="${qname}." -v rr="${record_type}" 'BEGIN { IGNORECASE=1 } $3 == "IN" && toupper($4) == toupper(rr) && tolower($1) == tolower(owner) { count++ } END { print count+0 }')"
+
+              if [ "${status}" = "NOERROR" ] &&
+                 [ "${answer_count}" = "1" ] &&
+                 [ "${matching_answers}" = "1" ] &&
+                 " ${flags} " != *" tc "*; then
+                echo "Valid-looking AUTO carrier DNS answer found for ${record_type} via ${resolver}."
+                carrier_found=1
+                break 2
+              fi
+              echo "Not an AUTO carrier answer: status=${status:-NO_RESPONSE} answers=${answer_count:-0} matching=${matching_answers} flags=${flags:-none}"
             done
           done
+
+          if [ "${carrier_found}" -ne 1 ]; then
+            echo "::error::No exact one-answer NOERROR carrier response was found for AUTO TXT or NULL. The native Noise/smux probe is intentionally skipped."
+            exit 20
+          fi
+          echo "DNS preflight found a candidate carrier response; starting the native C session is permitted."
 
       - name: Run one live Engine B C session
         env:
