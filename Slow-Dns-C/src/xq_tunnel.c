@@ -108,6 +108,8 @@ struct sd_xq_tunnel {
     uint64_t last_answer_at_ns;
     uint64_t dns_srtt_ns;
     int dns_rtt_initialized;
+    uint64_t next_sender_pump_ns;
+    int sender_pump_wakeup;
     int gate_open;
     unsigned int nxdomain_count;
     unsigned int timeout_ms;
@@ -130,6 +132,18 @@ struct sd_xq_tunnel {
 static void *sd_xq_tunnel_timer_main(void *context);
 static void *sd_xq_tunnel_pump_main(void *context);
 static void sd_xq_tunnel_shutdown_locked(sd_xq_tunnel *tunnel);
+
+static uint64_t sd_xq_tunnel_sender_interval_ns(const sd_xq_tunnel *t) {
+    uint64_t srtt = (t != NULL && t->dns_rtt_initialized)
+                        ? t->dns_srtt_ns : UINT64_C(1000000000);
+    uint64_t interval = srtt > UINT64_MAX / 3u
+                           ? UINT64_MAX : srtt * 3u;
+    if (interval < UINT64_C(500000000))
+        interval = UINT64_C(500000000);
+    if (interval > UINT64_C(3000000000))
+        interval = UINT64_C(3000000000);
+    return interval;
+}
 
 static uint64_t sd_xq_now_ns(void) {
     struct timespec ts;
@@ -772,6 +786,7 @@ static int sd_xq_process_answer(sd_xq_tunnel *t,
 
     t->gate_open = 1;
     t->last_answer_at_ns = now_ns;
+    t->sender_pump_wakeup = 1;
     if (t->dns_srtt_ns != 0u)
         (void)sd_xq_upload_window_reply(&t->upload_window, now_ns,
                                         t->dns_srtt_ns);
@@ -1626,6 +1641,7 @@ static void *sd_xq_tunnel_pump_main(void *context) {
         int result;
         int failed = 0;
         int request_capacity_blocked = 0;
+        int run_sender = 0;
 
         pthread_mutex_lock(&t->io_lock);
         if (atomic_load(&t->stopped)) {
@@ -1645,6 +1661,22 @@ static void *sd_xq_tunnel_pump_main(void *context) {
         sd_xq_pipeline_send_fallbacks(
             t, t->tx_items, t->tx_item_capacity, now_ns);
 
+        /*
+         * Native tick uses 3*DNS-SRTT (500 ms..3 s, 1 s before samples),
+         * independently from the 25 ms lifecycle timer and fast DNS polling.
+         * A fresh write or an accepted answer wakes this scheduler early.
+         */
+        run_sender = t->sender_pump_wakeup ||
+                     t->next_sender_pump_ns == 0u ||
+                     now_ns >= t->next_sender_pump_ns;
+        if (run_sender) {
+            uint64_t interval = sd_xq_tunnel_sender_interval_ns(t);
+            t->sender_pump_wakeup = 0;
+            t->next_sender_pump_ns =
+                now_ns > UINT64_MAX - interval ? UINT64_MAX : now_ns + interval;
+        }
+
+        if (run_sender) {
         /* Native nextWithLimit services FIFO SACK-loss candidates first. */
         for (i = 0u; i < t->tx_item_capacity; ++i) {
             sd_xq_runtime_tx *item;
@@ -1704,6 +1736,7 @@ static void *sd_xq_tunnel_pump_main(void *context) {
         if (!failed && !request_capacity_blocked &&
             sd_xq_pipeline_fill_outbound(t) != 0)
             failed = 1;
+        }
 
         if (failed) {
             if (t->last_error[0] == '\0')
@@ -1717,7 +1750,7 @@ static void *sd_xq_tunnel_pump_main(void *context) {
             t, t->tx_items, t->tx_item_capacity, sd_xq_now_ns(),
             &active_requests);
 
-        if (active_requests == 0u &&
+        if (run_sender && active_requests == 0u &&
             (active_items != 0u ||
              (t->outbound_head != NULL &&
               t->sender.outstanding_count != 0u))) {
@@ -1796,6 +1829,7 @@ static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
         t->outbound_head = chunk;
     t->outbound_tail = chunk;
     t->outbound_queued_bytes += length;
+    t->sender_pump_wakeup = 1;
     if (t->work_cond_ready)
         pthread_cond_signal(&t->work_cond);
     pthread_mutex_unlock(&t->io_lock);
