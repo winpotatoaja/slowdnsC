@@ -696,6 +696,34 @@ static void sd_xq_fill_sack(sd_xq_tunnel *t, sd_xq_packet *packet,
     }
 }
 
+/*
+ * Native pumpLocked uses the pending application-read queue as its backpressure
+ * signal: ordinary sendLocked(true) work is allowed below MAXOUT + adaptive,
+ * while the SACK-capable sendLocked(false) pass is only allowed below MAXOUT.
+ * Keep this independent from sender.in_flight_bytes and the sequence window.
+ */
+static size_t sd_xq_pipeline_output_high_water(const sd_xq_tunnel *t) {
+    if (t == NULL)
+        return 0u;
+    if (t->upload_window.window > SIZE_MAX - t->maxout_bytes)
+        return SIZE_MAX;
+    return t->maxout_bytes + t->upload_window.window;
+}
+
+static int sd_xq_pipeline_can_transmit(const sd_xq_tunnel *t) {
+    return t != NULL &&
+           t->receiver.stream_length <
+               sd_xq_pipeline_output_high_water(t);
+}
+
+/* Native's lower MAXOUT threshold gates the pass that appends SACK pages. */
+static void sd_xq_pipeline_fill_sack(
+    sd_xq_tunnel *t, sd_xq_packet *packet,
+    uint8_t bitmap[SD_XQ_RUNTIME_SACK_BYTES]) {
+    if (t != NULL && t->receiver.stream_length < t->maxout_bytes)
+        sd_xq_fill_sack(t, packet, bitmap);
+}
+
 static int sd_xq_process_answer(sd_xq_tunnel *t,
                                 const uint8_t *wire, size_t wire_len,
                                 uint64_t sent_at_ns, int has_data,
@@ -1043,7 +1071,7 @@ static int sd_xq_build_control_packet(sd_xq_tunnel *t,
     packet.counter = (uint16_t)(t->packet_counter + 1u);
     t->packet_counter = packet.counter;
     packet.cumulative_ack = t->receiver.next_expected;
-    sd_xq_fill_sack(t, &packet, sack);
+    sd_xq_pipeline_fill_sack(t, &packet, sack);
     return sd_xq_packet_build(&packet, wire, capacity, wire_len);
 }
 
@@ -1244,7 +1272,7 @@ static int sd_xq_pipeline_send_data(
     packet.data_sequence = item->sequence;
     packet.data = item->payload;
     packet.data_len = item->payload_len;
-    sd_xq_fill_sack(t, &packet, sack);
+    sd_xq_pipeline_fill_sack(t, &packet, sack);
 
     if (sd_xq_packet_build(&packet, xq_wire, sizeof(xq_wire),
                            &xq_wire_len) != 0 ||
@@ -1584,13 +1612,16 @@ static int sd_xq_pipeline_poll(
 
 static int sd_xq_pipeline_fill_outbound(sd_xq_tunnel *t) {
     while (t->outbound_head != NULL &&
-           t->sender.outstanding_count < t->sender.window_size) {
+           t->sender.outstanding_count < t->sender.window_size &&
+           sd_xq_pipeline_can_transmit(t)) {
         sd_xq_runtime_chunk *chunk = t->outbound_head;
         size_t remaining = chunk->length - chunk->offset;
-        size_t window_limit = t->maxout_bytes + t->upload_window.window;
+        /*
+         * MAXOUT is receiver-output backpressure, not a sender byte window.
+         * The actual sender bound is the native sequence-slot window above.
+         */
         size_t allowed = sd_xq_sender_send_limit(
-            &t->sender, t->outbound_queued_bytes, t->max_payload,
-            window_limit);
+            &t->sender, t->outbound_queued_bytes, t->max_payload, SIZE_MAX);
         size_t chunk_len;
         sd_xq_runtime_tx *item;
         int send_result;
@@ -1634,6 +1665,18 @@ static int sd_xq_pipeline_fill_outbound(sd_xq_tunnel *t) {
             if (t->outbound_head == NULL)
                 t->outbound_tail = NULL;
             free(chunk);
+        }
+
+        /*
+         * C uses one serialized socket reader. Drain replies already ready
+         * after each send so the output-queue high-water mark can stop this
+         * burst before the full sender slot window is populated.
+         */
+        {
+            int poll_result = sd_xq_pipeline_poll(
+                t, t->tx_items, t->tx_item_capacity, 0u);
+            if (poll_result < 0)
+                return -1;
         }
     }
     return 0;
@@ -1686,7 +1729,7 @@ static void *sd_xq_tunnel_pump_main(void *context) {
                 now_ns > UINT64_MAX - interval ? UINT64_MAX : now_ns + interval;
         }
 
-        if (run_sender) {
+        if (run_sender && sd_xq_pipeline_can_transmit(t)) {
         /* Native nextWithLimit services FIFO SACK-loss candidates first. */
         for (i = 0u; i < t->tx_item_capacity; ++i) {
             sd_xq_runtime_tx *item;
@@ -1760,7 +1803,8 @@ static void *sd_xq_tunnel_pump_main(void *context) {
             t, t->tx_items, t->tx_item_capacity, sd_xq_now_ns(),
             &active_requests);
 
-        if (run_sender && active_requests == 0u &&
+        if (run_sender && sd_xq_pipeline_can_transmit(t) &&
+            active_requests == 0u &&
             (active_items != 0u || t->sender.outstanding_count != 0u)) {
             int control_result = sd_xq_exchange_control(t, 150u);
             if (control_result < 0) {
@@ -1869,6 +1913,13 @@ static ssize_t sd_xq_tunnel_read_bytes(sd_xq_tunnel *t,
     for (;;) {
         available = sd_xq_receiver_read(&t->receiver, output, capacity);
         if (available != 0u) {
+            /*
+             * A read may move the native output queue below MAXOUT or its
+             * adaptive high-water mark; wake the sender pump to resume work.
+             */
+            t->sender_pump_wakeup = 1;
+            if (t->work_cond_ready)
+                pthread_cond_signal(&t->work_cond);
             pthread_mutex_unlock(&t->io_lock);
             return (ssize_t)available;
         }
