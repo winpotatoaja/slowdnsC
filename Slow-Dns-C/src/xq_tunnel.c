@@ -160,6 +160,11 @@ struct sd_xq_tunnel {
     int sender_ready;
     int receiver_ready;
     char last_error[192];
+#ifdef SD_XQ_TESTING
+    size_t test_udp_rx_waiters;
+    int test_rx_paused;
+    uint64_t test_expired_dns_requests;
+#endif
 };
 
 static void *sd_xq_tunnel_timer_main(void *context);
@@ -277,8 +282,15 @@ static int sd_xq_udp_rx_enqueue(sd_xq_tunnel *t, size_t path_index,
     pthread_mutex_lock(&t->udp_rx_lock);
     while (!atomic_load(&t->stopped) &&
            t->udp_rx_queued_bytes >
-               SD_XQ_RUNTIME_DNS_QUEUE_LIMIT - allocation_size)
+               SD_XQ_RUNTIME_DNS_QUEUE_LIMIT - allocation_size) {
+#ifdef SD_XQ_TESTING
+        ++t->test_udp_rx_waiters;
+#endif
         pthread_cond_wait(&t->udp_rx_space_cond, &t->udp_rx_lock);
+#ifdef SD_XQ_TESTING
+        --t->test_udp_rx_waiters;
+#endif
+    }
     if (atomic_load(&t->stopped)) {
         pthread_mutex_unlock(&t->udp_rx_lock);
         return 0;
@@ -540,6 +552,20 @@ static int sd_xq_open_one_path(const char *resolver, sd_xq_udp_path *path) {
     struct addrinfo hints;
     struct addrinfo *results = NULL;
     struct addrinfo *it;
+    const char *service = "53";
+#ifdef SD_XQ_TESTING
+    char test_service[6];
+    const char *test_port = getenv("SD_XQ_TEST_DNS_PORT");
+    if (test_port != NULL && *test_port != '\0') {
+        char *end = NULL;
+        unsigned long parsed = strtoul(test_port, &end, 10);
+        if (end != test_port && *end == '\0' &&
+            parsed >= 1u && parsed <= 65535u) {
+            (void)snprintf(test_service, sizeof(test_service), "%lu", parsed);
+            service = test_service;
+        }
+    }
+#endif
     int rc = -1;
 
     memset(&hints, 0, sizeof(hints));
@@ -547,7 +573,7 @@ static int sd_xq_open_one_path(const char *resolver, sd_xq_udp_path *path) {
     hints.ai_socktype = SOCK_DGRAM;
     hints.ai_protocol = IPPROTO_UDP;
 
-    if (getaddrinfo(resolver, "53", &hints, &results) != 0)
+    if (getaddrinfo(resolver, service, &hints, &results) != 0)
         return -1;
 
     for (it = results; it != NULL; it = it->ai_next) {
@@ -1198,6 +1224,9 @@ static size_t sd_xq_pipeline_refresh(
     for (i = 0u; i < t->request_capacity; ++i) {
         sd_xq_runtime_request *request = &t->requests[i];
         if (request->active && now_ns >= request->deadline_ns) {
+#ifdef SD_XQ_TESTING
+            ++t->test_expired_dns_requests;
+#endif
             sd_xq_tunnel_add_pending_send_work(t, 1u);
             sd_xq_pipeline_request_release(request);
         }
@@ -1695,6 +1724,10 @@ static void *sd_xq_tunnel_recv_main(void *context) {
         sd_xq_udp_rx_event *event;
 
         pthread_mutex_lock(&t->udp_rx_lock);
+#ifdef SD_XQ_TESTING
+        while (t->test_rx_paused && !atomic_load(&t->stopped))
+            pthread_cond_wait(&t->udp_rx_cond, &t->udp_rx_lock);
+#endif
         while (t->udp_rx_head == NULL && !atomic_load(&t->stopped))
             pthread_cond_wait(&t->udp_rx_cond, &t->udp_rx_lock);
         events = t->udp_rx_head;
@@ -2522,3 +2555,82 @@ const char *sd_xq_tunnel_last_error(const sd_xq_tunnel *tunnel) {
 int sd_xq_tunnel_peer_state(const sd_xq_tunnel *tunnel) {
     return tunnel != NULL ? atomic_load(&tunnel->peer_state) : -1;
 }
+
+
+#ifdef SD_XQ_TESTING
+void sd_xq_test_pause_receiver(sd_xq_tunnel *tunnel, int paused) {
+    if (tunnel == NULL || !tunnel->udp_rx_lock_ready ||
+        !tunnel->udp_rx_cond_ready)
+        return;
+    pthread_mutex_lock(&tunnel->udp_rx_lock);
+    tunnel->test_rx_paused = paused != 0;
+    pthread_cond_broadcast(&tunnel->udp_rx_cond);
+    pthread_mutex_unlock(&tunnel->udp_rx_lock);
+}
+
+int sd_xq_test_enqueue_rx(sd_xq_tunnel *tunnel, size_t path_index,
+                          const uint8_t *data, size_t length) {
+    if (tunnel == NULL)
+        return -1;
+    return sd_xq_udp_rx_enqueue(tunnel, path_index, data, length, 0,
+                                sd_xq_now_ns());
+}
+
+size_t sd_xq_test_rx_queue_bytes(sd_xq_tunnel *tunnel) {
+    size_t value = 0u;
+    if (tunnel == NULL || !tunnel->udp_rx_lock_ready)
+        return 0u;
+    pthread_mutex_lock(&tunnel->udp_rx_lock);
+    value = tunnel->udp_rx_queued_bytes;
+    pthread_mutex_unlock(&tunnel->udp_rx_lock);
+    return value;
+}
+
+size_t sd_xq_test_rx_waiters(sd_xq_tunnel *tunnel) {
+    size_t value = 0u;
+    if (tunnel == NULL || !tunnel->udp_rx_lock_ready)
+        return 0u;
+    pthread_mutex_lock(&tunnel->udp_rx_lock);
+    value = tunnel->test_udp_rx_waiters;
+    pthread_mutex_unlock(&tunnel->udp_rx_lock);
+    return value;
+}
+
+size_t sd_xq_test_paths_seen(sd_xq_tunnel *tunnel) {
+    size_t i;
+    size_t value = 0u;
+    if (tunnel == NULL || !tunnel->io_lock_ready)
+        return 0u;
+    pthread_mutex_lock(&tunnel->io_lock);
+    for (i = 0u; i < tunnel->path_count; ++i) {
+        if (tunnel->paths[i].state.last_response_at_ns != 0u)
+            ++value;
+    }
+    pthread_mutex_unlock(&tunnel->io_lock);
+    return value;
+}
+
+size_t sd_xq_test_active_requests(sd_xq_tunnel *tunnel) {
+    size_t i;
+    size_t value = 0u;
+    if (tunnel == NULL || !tunnel->io_lock_ready)
+        return 0u;
+    pthread_mutex_lock(&tunnel->io_lock);
+    for (i = 0u; i < tunnel->request_capacity; ++i) {
+        if (tunnel->requests[i].active)
+            ++value;
+    }
+    pthread_mutex_unlock(&tunnel->io_lock);
+    return value;
+}
+
+uint64_t sd_xq_test_expired_requests(sd_xq_tunnel *tunnel) {
+    uint64_t value = 0u;
+    if (tunnel == NULL || !tunnel->io_lock_ready)
+        return 0u;
+    pthread_mutex_lock(&tunnel->io_lock);
+    value = tunnel->test_expired_dns_requests;
+    pthread_mutex_unlock(&tunnel->io_lock);
+    return value;
+}
+#endif
