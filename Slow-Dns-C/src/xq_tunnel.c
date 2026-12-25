@@ -110,6 +110,7 @@ struct sd_xq_tunnel {
     uint64_t dns_srtt_ns;
     int dns_rtt_initialized;
     uint64_t next_sender_pump_ns;
+    uint64_t pending_send_work;
     int sender_pump_wakeup;
     int gate_open;
     unsigned int nxdomain_count;
@@ -216,6 +217,31 @@ static void sd_xq_set_error(sd_xq_tunnel *t, const char *message) {
     if (t == NULL)
         return;
     snprintf(t->last_error, sizeof(t->last_error), "%s", message ? message : "unknown XQ error");
+}
+
+/* Native tick adds one work credit for each DATA bit, STATE bit, and expired
+ * DNS transaction. Keep this separate from queued bytes and DNS map size. */
+static void sd_xq_tunnel_add_pending_send_work(sd_xq_tunnel *t,
+                                                uint64_t amount) {
+    if (t == NULL || amount == 0u)
+        return;
+    if (UINT64_MAX - t->pending_send_work < amount)
+        t->pending_send_work = UINT64_MAX;
+    else
+        t->pending_send_work += amount;
+    t->sender_pump_wakeup = 1;
+}
+
+/* The first successful send in native pumpLocked is the baseline send;
+ * each later successful send consumes one pending-work credit. */
+static void sd_xq_tunnel_note_pump_send(uint64_t *work_credits,
+                                        int *baseline_send_available) {
+    if (baseline_send_available != NULL && *baseline_send_available) {
+        *baseline_send_available = 0;
+        return;
+    }
+    if (work_credits != NULL && *work_credits != 0u)
+        --*work_credits;
 }
 
 static unsigned int sd_xq_env_unsigned(const char *name,
@@ -836,6 +862,7 @@ static int sd_xq_process_answer(sd_xq_tunnel *t,
         }
         if (t->rx_cond_ready)
             pthread_cond_broadcast(&t->rx_cond);
+        sd_xq_tunnel_add_pending_send_work(t, 1u);
     }
 
     /*
@@ -846,6 +873,8 @@ static int sd_xq_process_answer(sd_xq_tunnel *t,
      */
     atomic_store(&t->peer_state,
                  (response.flags & SD_XQ_FLAG_STATE) != 0u ? 1 : 0);
+    if ((response.flags & SD_XQ_FLAG_STATE) != 0u)
+        sd_xq_tunnel_add_pending_send_work(t, 1u);
 
     t->gate_open = 1;
     t->last_answer_at_ns = now_ns;
@@ -1224,11 +1253,9 @@ static size_t sd_xq_pipeline_refresh(
         for (j = 0u; j < SD_XQ_RUNTIME_REQUESTS_PER_TX; ++j) {
             sd_xq_runtime_request *request = &item->requests[j];
             if (request->active && now_ns >= request->deadline_ns) {
-                /*
-                 * Expire only the DNS transaction correlation. The XQ
-                 * sequence remains outstanding and is retransmitted only
-                 * through native ACK/SACK scheduling or a native tail probe.
-                 */
+                /* Native tick creates one pending-work credit per expired
+                 * DNS transaction ID; it does not retransmit the XQ slot. */
+                sd_xq_tunnel_add_pending_send_work(t, 1u);
                 sd_xq_pipeline_request_release(request);
             }
         }
@@ -1640,9 +1667,18 @@ static int sd_xq_pipeline_poll(
 }
 
 static int sd_xq_pipeline_fill_outbound(sd_xq_tunnel *t,
-                                         int include_sack) {
-    while (t->outbound_head != NULL &&
+                                         int include_sack,
+                                         uint64_t *send_budget,
+                                         uint64_t *work_credits,
+                                         int *baseline_send_available) {
+    if (t == NULL || send_budget == NULL || work_credits == NULL ||
+        baseline_send_available == NULL)
+        return -1;
+
+    while (*send_budget != 0u && t->outbound_head != NULL &&
            t->sender.outstanding_count < t->sender.window_size &&
+           (!include_sack ||
+            sd_xq_pipeline_request_count(t) < t->maxout_bytes) &&
            sd_xq_pipeline_can_transmit(t)) {
         sd_xq_runtime_chunk *chunk = t->outbound_head;
         size_t remaining = chunk->length - chunk->offset;
@@ -1689,6 +1725,9 @@ static int sd_xq_pipeline_fill_outbound(sd_xq_tunnel *t,
             return -1;
         }
 
+        --*send_budget;
+        sd_xq_tunnel_note_pump_send(work_credits,
+                                    baseline_send_available);
         chunk->offset += chunk_len;
         t->outbound_queued_bytes -= chunk_len;
         if (chunk->offset == chunk->length) {
@@ -1726,6 +1765,9 @@ static void *sd_xq_tunnel_pump_main(void *context) {
         int failed = 0;
         int request_capacity_blocked = 0;
         int run_sender = 0;
+        uint64_t work_credits = 0u;
+        uint64_t first_pass_budget = 0u;
+        int baseline_send_available = 1;
 
         pthread_mutex_lock(&t->io_lock);
         if (atomic_load(&t->stopped)) {
@@ -1758,11 +1800,20 @@ static void *sd_xq_tunnel_pump_main(void *context) {
             t->sender_pump_wakeup = 0;
             t->next_sender_pump_ns =
                 now_ns > UINT64_MAX - interval ? UINT64_MAX : now_ns + interval;
+            /* Snapshot before packet polling: credits produced by replies
+             * received during this pump belong to the next pump invocation. */
+            work_credits = t->pending_send_work;
+            t->pending_send_work = 0u;
+            first_pass_budget = work_credits == UINT64_MAX
+                                   ? UINT64_MAX : work_credits + 1u;
+            baseline_send_available = 1;
         }
 
-        if (run_sender && sd_xq_pipeline_can_transmit(t)) {
+        if (run_sender && first_pass_budget != 0u &&
+            sd_xq_pipeline_can_transmit(t)) {
         /* Native nextWithLimit services FIFO SACK-loss candidates first. */
-        for (i = 0u; i < t->tx_item_capacity; ++i) {
+        for (i = 0u; i < t->tx_item_capacity &&
+                    first_pass_budget != 0u; ++i) {
             sd_xq_runtime_tx *item;
             result = sd_xq_sender_next_retransmission(
                 &t->sender, now_ns, t->max_payload, &sequence);
@@ -1791,10 +1842,13 @@ static void *sd_xq_tunnel_pump_main(void *context) {
                 request_capacity_blocked = 1;
                 break;
             }
+            --first_pass_budget;
+            sd_xq_tunnel_note_pump_send(&work_credits,
+                                        &baseline_send_available);
         }
 
         if (!failed && !request_capacity_blocked &&
-            t->outbound_head == NULL) {
+            first_pass_budget != 0u && t->outbound_head == NULL) {
             int probe_result = sd_xq_sender_tail_probe_candidate(
                 &t->sender, now_ns, t->max_payload, &sequence);
             if (probe_result < 0) {
@@ -1813,12 +1867,20 @@ static void *sd_xq_tunnel_pump_main(void *context) {
                         failed = 1;
                     else if (result > 0)
                         request_capacity_blocked = 1;
+                    else {
+                        --first_pass_budget;
+                        sd_xq_tunnel_note_pump_send(
+                            &work_credits, &baseline_send_available);
+                    }
                 }
             }
         }
 
         if (!failed && !request_capacity_blocked &&
-            sd_xq_pipeline_fill_outbound(t, 0) != 0)
+            first_pass_budget != 0u &&
+            sd_xq_pipeline_fill_outbound(
+                t, 0, &first_pass_budget, &work_credits,
+                &baseline_send_available) != 0)
             failed = 1;
         }
 
@@ -1829,11 +1891,23 @@ static void *sd_xq_tunnel_pump_main(void *context) {
          * sender DATA left and a sequence slot is available.
          */
         if (!failed && run_sender && !request_capacity_blocked &&
-            t->outbound_head != NULL &&
+            work_credits != 0u && t->outbound_head != NULL &&
             t->sender.outstanding_count < t->sender.window_size &&
-            sd_xq_pipeline_request_count(t) < t->maxout_bytes &&
-            sd_xq_pipeline_fill_outbound(t, 1) != 0)
-            failed = 1;
+            sd_xq_pipeline_request_count(t) < t->maxout_bytes) {
+            uint64_t second_pass_budget = work_credits;
+            /* Native sendLocked(false) has no uncredited baseline send. */
+            baseline_send_available = 0;
+            if (sd_xq_pipeline_fill_outbound(
+                    t, 1, &second_pass_budget, &work_credits,
+                    &baseline_send_available) != 0)
+                failed = 1;
+        }
+
+        /* Recompute the remaining allowance after the optional lower-watermark
+         * pass. The baseline is available only if no packet was sent yet. */
+        first_pass_budget = work_credits;
+        if (baseline_send_available && first_pass_budget != UINT64_MAX)
+            ++first_pass_budget;
 
         if (failed) {
             if (t->last_error[0] == '\0')
@@ -1847,8 +1921,8 @@ static void *sd_xq_tunnel_pump_main(void *context) {
             t, t->tx_items, t->tx_item_capacity, sd_xq_now_ns(),
             &active_requests);
 
-        if (run_sender && sd_xq_pipeline_can_transmit(t) &&
-            active_requests == 0u &&
+        if (run_sender && first_pass_budget != 0u &&
+            sd_xq_pipeline_can_transmit(t) && active_requests == 0u &&
             (active_items != 0u || t->sender.outstanding_count != 0u)) {
             int control_result = sd_xq_exchange_control(t, 150u);
             if (control_result < 0) {
@@ -1856,6 +1930,13 @@ static void *sd_xq_tunnel_pump_main(void *context) {
                 pthread_mutex_unlock(&t->io_lock);
                 break;
             }
+            /* The control query has been sent even when its 150 ms response
+             * wait expires. Charge it like the other successful pump sends. */
+            --first_pass_budget;
+            sd_xq_tunnel_note_pump_send(&work_credits,
+                                        &baseline_send_available);
+            if (work_credits != 0u)
+                sd_xq_tunnel_add_pending_send_work(t, work_credits);
             pthread_mutex_unlock(&t->io_lock);
             continue;
         }
