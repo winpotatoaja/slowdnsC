@@ -29,7 +29,6 @@
 #include <unistd.h>
 
 #define SD_XQ_RUNTIME_MAX_PATHS 16u
-#define SD_XQ_RUNTIME_REQUESTS_PER_TX 4u
 #define SD_XQ_RUNTIME_DNS_MAX 65535u
 #define SD_XQ_RUNTIME_QUERY_MAX 512u
 #define SD_XQ_RUNTIME_PACKET_MAX 4096u
@@ -52,6 +51,7 @@ typedef struct sd_xq_udp_path {
 typedef struct sd_xq_runtime_request {
     int active;
     uint16_t dns_id;
+    uint16_t sequence;
     uint64_t sent_at_ns;
     uint64_t deadline_ns;
     uint64_t next_fallback_ns;
@@ -70,7 +70,6 @@ typedef struct sd_xq_runtime_tx {
     size_t payload_len;
     uint8_t *payload;
     uint64_t last_sent_at_ns;
-    sd_xq_runtime_request requests[SD_XQ_RUNTIME_REQUESTS_PER_TX];
 } sd_xq_runtime_tx;
 
 typedef struct sd_xq_runtime_chunk {
@@ -123,6 +122,8 @@ struct sd_xq_tunnel {
     sd_xq_upload_window upload_window;
     sd_xq_runtime_tx *tx_items;
     size_t tx_item_capacity;
+    sd_xq_runtime_request *requests;
+    size_t request_capacity;
     sd_xq_runtime_chunk *outbound_head;
     sd_xq_runtime_chunk *outbound_tail;
     size_t outbound_queued_bytes;
@@ -723,27 +724,19 @@ static void sd_xq_fill_sack(sd_xq_tunnel *t, sd_xq_packet *packet,
 }
 
 /*
- * Native pumpLocked compares len(t.pendingDNS) against MAXOUT and
- * MAXOUT+adaptiveWindow. The map is keyed by DNS transaction ID and handleAnswer
- * removes entries as replies arrive. Mirror that count using active per-DATA
- * request correlations; it is intentionally separate from XQ in-flight bytes
- * and the sender sequence-slot window.
+ * Native pendingDNS is a tunnel-wide map keyed by DNS transaction ID.
+ * Request correlation lifetime is independent of DATA payload/slot lifetime:
+ * a SACK-delivered item may be retired while unanswered DNS IDs remain live
+ * until their own answer or expiry.
  */
 static size_t sd_xq_pipeline_request_count(const sd_xq_tunnel *t) {
     size_t count = 0u;
     size_t i;
-    size_t j;
-
-    if (t == NULL || t->tx_items == NULL)
+    if (t == NULL || t->requests == NULL)
         return 0u;
-    for (i = 0u; i < t->tx_item_capacity; ++i) {
-        const sd_xq_runtime_tx *item = &t->tx_items[i];
-        if (!item->active)
-            continue;
-        for (j = 0u; j < SD_XQ_RUNTIME_REQUESTS_PER_TX; ++j) {
-            if (item->requests[j].active)
-                ++count;
-        }
+    for (i = 0u; i < t->request_capacity; ++i) {
+        if (t->requests[i].active)
+            ++count;
     }
     return count;
 }
@@ -1149,29 +1142,26 @@ static int sd_xq_exchange_control(sd_xq_tunnel *t,
  */
 
 static int sd_xq_pipeline_dns_id_in_use(
-    const sd_xq_runtime_tx *items, size_t item_count, uint16_t dns_id) {
+    const sd_xq_tunnel *t, uint16_t dns_id) {
     size_t i;
-    size_t j;
-    for (i = 0u; i < item_count; ++i) {
-        if (!items[i].active)
-            continue;
-        for (j = 0u; j < SD_XQ_RUNTIME_REQUESTS_PER_TX; ++j) {
-            const sd_xq_runtime_request *request = &items[i].requests[j];
-            if (request->active && request->dns_id == dns_id)
-                return 1;
-        }
+    if (t == NULL || t->requests == NULL)
+        return 0;
+    for (i = 0u; i < t->request_capacity; ++i) {
+        const sd_xq_runtime_request *request = &t->requests[i];
+        if (request->active && request->dns_id == dns_id)
+            return 1;
     }
     return 0;
 }
 
 static sd_xq_runtime_request *sd_xq_pipeline_find_free_request(
-    sd_xq_runtime_tx *item) {
+    sd_xq_tunnel *t) {
     size_t i;
-    if (item == NULL || !item->active)
+    if (t == NULL || t->requests == NULL)
         return NULL;
-    for (i = 0u; i < SD_XQ_RUNTIME_REQUESTS_PER_TX; ++i) {
-        if (!item->requests[i].active)
-            return &item->requests[i];
+    for (i = 0u; i < t->request_capacity; ++i) {
+        if (!t->requests[i].active)
+            return &t->requests[i];
     }
     return NULL;
 }
@@ -1185,15 +1175,14 @@ static void sd_xq_pipeline_request_release(
 }
 
 static int sd_xq_pipeline_allocate_dns_id(
-    sd_xq_tunnel *t, const sd_xq_runtime_tx *items,
-    size_t item_count, uint16_t *dns_id) {
+    sd_xq_tunnel *t, uint16_t *dns_id) {
     unsigned int attempt;
     if (t == NULL || dns_id == NULL)
         return -1;
     for (attempt = 0u; attempt <= UINT16_MAX; ++attempt) {
         uint16_t candidate = (uint16_t)(t->dns_id + 1u);
         t->dns_id = candidate;
-        if (!sd_xq_pipeline_dns_id_in_use(items, item_count, candidate)) {
+        if (!sd_xq_pipeline_dns_id_in_use(t, candidate)) {
             *dns_id = candidate;
             return 0;
         }
@@ -1238,55 +1227,45 @@ static int sd_xq_pipeline_is_delivered(
 }
 
 static size_t sd_xq_pipeline_refresh(
-    sd_xq_tunnel *t, sd_xq_runtime_tx *items, size_t item_count,
-    uint64_t now_ns, size_t *active_requests) {
+    sd_xq_tunnel *t, uint64_t now_ns, size_t *active_requests) {
     size_t i;
     size_t active_items = 0u;
-    size_t requests = 0u;
+    if (t == NULL)
+        return 0u;
 
-    for (i = 0u; i < item_count; ++i) {
-        sd_xq_runtime_tx *item = &items[i];
-        size_t j;
+    /* Expire DNS correlations independently of DATA slot retirement. */
+    for (i = 0u; i < t->request_capacity; ++i) {
+        sd_xq_runtime_request *request = &t->requests[i];
+        if (request->active && now_ns >= request->deadline_ns) {
+            sd_xq_tunnel_add_pending_send_work(t, 1u);
+            sd_xq_pipeline_request_release(request);
+        }
+    }
+
+    for (i = 0u; i < t->tx_item_capacity; ++i) {
+        sd_xq_runtime_tx *item = &t->tx_items[i];
         if (!item->active)
             continue;
-
-        for (j = 0u; j < SD_XQ_RUNTIME_REQUESTS_PER_TX; ++j) {
-            sd_xq_runtime_request *request = &item->requests[j];
-            if (request->active && now_ns >= request->deadline_ns) {
-                /* Native tick creates one pending-work credit per expired
-                 * DNS transaction ID; it does not retransmit the XQ slot. */
-                sd_xq_tunnel_add_pending_send_work(t, 1u);
-                sd_xq_pipeline_request_release(request);
-            }
-        }
-
         if (sd_xq_pipeline_is_delivered(t, item)) {
             item->active = 0;
             free(item->payload);
             item->payload = NULL;
             item->payload_len = 0u;
-            for (j = 0u; j < SD_XQ_RUNTIME_REQUESTS_PER_TX; ++j)
-                sd_xq_pipeline_request_release(&item->requests[j]);
+            /* Keep unanswered DNS-ID correlations in their independent map. */
             if (t->work_cond_ready)
                 pthread_cond_broadcast(&t->work_cond);
             continue;
         }
-
         ++active_items;
-        for (j = 0u; j < SD_XQ_RUNTIME_REQUESTS_PER_TX; ++j) {
-            if (item->requests[j].active)
-                ++requests;
-        }
     }
 
     if (active_requests != NULL)
-        *active_requests = requests;
+        *active_requests = sd_xq_pipeline_request_count(t);
     return active_items;
 }
 
 static int sd_xq_pipeline_send_data(
     sd_xq_tunnel *t, sd_xq_runtime_tx *item,
-    sd_xq_runtime_tx *all_items, size_t item_count,
     int retransmission, int tail_probe, int include_sack) {
     sd_xq_packet packet;
     uint8_t sack[SD_XQ_RUNTIME_SACK_BYTES];
@@ -1311,7 +1290,7 @@ static int sd_xq_pipeline_send_data(
     if (t == NULL || item == NULL || !item->active ||
         item->payload == NULL || item->payload_len == 0u)
         return -1;
-    request_slot = sd_xq_pipeline_find_free_request(item);
+    request_slot = sd_xq_pipeline_find_free_request(t);
     if (request_slot == NULL)
         return 1;
 
@@ -1332,8 +1311,7 @@ static int sd_xq_pipeline_send_data(
 
     if (sd_xq_packet_build(&packet, xq_wire, sizeof(xq_wire),
                            &xq_wire_len) != 0 ||
-        sd_xq_pipeline_allocate_dns_id(t, all_items, item_count,
-                                       &dns_id) != 0 ||
+        sd_xq_pipeline_allocate_dns_id(t, &dns_id) != 0 ||
         sd_xq_carrier_encode(t->client_id, dns_id, xq_wire, xq_wire_len,
                              carrier, sizeof(carrier), &carrier_len) != 0 ||
         sd_xq_dns_query_build(dns_id, t->qtype, carrier, carrier_len,
@@ -1435,6 +1413,7 @@ static int sd_xq_pipeline_send_data(
     }
 
     request.dns_id = dns_id;
+    request.sequence = item->sequence;
     request.sent_at_ns = now_ns;
     request.deadline_ns = now_ns +
         (uint64_t)t->timeout_ms * UINT64_C(1000000);
@@ -1459,28 +1438,24 @@ static int sd_xq_pipeline_send_data(
     return 0;
 }
 
-static void sd_xq_pipeline_send_fallbacks(
-    sd_xq_tunnel *t, sd_xq_runtime_tx *items, size_t item_count,
-    uint64_t now_ns) {
+static void sd_xq_pipeline_send_fallbacks(sd_xq_tunnel *t,
+                                          uint64_t now_ns) {
     size_t i;
-    for (i = 0u; i < item_count; ++i) {
-        size_t j;
-        if (!items[i].active)
+    if (t == NULL || t->requests == NULL)
+        return;
+    for (i = 0u; i < t->request_capacity; ++i) {
+        sd_xq_runtime_request *request = &t->requests[i];
+        if (!request->active || now_ns >= request->deadline_ns)
             continue;
-        for (j = 0u; j < SD_XQ_RUNTIME_REQUESTS_PER_TX; ++j) {
-            sd_xq_runtime_request *request = &items[i].requests[j];
-            if (!request->active || now_ns >= request->deadline_ns)
-                continue;
-            while (request->next_send < request->send_count &&
-                   now_ns >= request->next_fallback_ns) {
-                size_t path_index = request->send_order[request->next_send++];
-                ssize_t sent = send(t->paths[path_index].fd,
-                                    request->query, request->query_len, 0);
-                if (sent == (ssize_t)request->query_len)
-                    request->sent_mask[path_index] = 1u;
-                request->next_fallback_ns +=
-                    (uint64_t)request->fallback_step_ms * UINT64_C(1000000);
-            }
+        while (request->next_send < request->send_count &&
+               now_ns >= request->next_fallback_ns) {
+            size_t path_index = request->send_order[request->next_send++];
+            ssize_t sent = send(t->paths[path_index].fd,
+                                request->query, request->query_len, 0);
+            if (sent == (ssize_t)request->query_len)
+                request->sent_mask[path_index] = 1u;
+            request->next_fallback_ns +=
+                (uint64_t)request->fallback_step_ms * UINT64_C(1000000);
         }
     }
 }
@@ -1538,34 +1513,27 @@ static void *sd_xq_tunnel_timer_main(void *context) {
     return NULL;
 }
 
-static uint64_t sd_xq_pipeline_wait_ns(
-    const sd_xq_runtime_tx *items, size_t item_count, uint64_t now_ns) {
+static uint64_t sd_xq_pipeline_wait_ns(const sd_xq_tunnel *t,
+                                       uint64_t now_ns) {
     const uint64_t poll_cap_ns = UINT64_C(25000000);
     uint64_t next_ns = now_ns + poll_cap_ns;
     size_t i;
-
-    for (i = 0u; i < item_count; ++i) {
-        const sd_xq_runtime_tx *item = &items[i];
-        size_t j;
-        if (!item->active)
+    if (t == NULL || t->requests == NULL)
+        return poll_cap_ns;
+    for (i = 0u; i < t->request_capacity; ++i) {
+        const sd_xq_runtime_request *request = &t->requests[i];
+        if (!request->active)
             continue;
-        for (j = 0u; j < SD_XQ_RUNTIME_REQUESTS_PER_TX; ++j) {
-            const sd_xq_runtime_request *request = &item->requests[j];
-            if (!request->active)
-                continue;
-            if (request->deadline_ns < next_ns)
-                next_ns = request->deadline_ns;
-            if (request->next_send < request->send_count &&
-                request->next_fallback_ns < next_ns)
-                next_ns = request->next_fallback_ns;
-        }
+        if (request->deadline_ns < next_ns)
+            next_ns = request->deadline_ns;
+        if (request->next_send < request->send_count &&
+            request->next_fallback_ns < next_ns)
+            next_ns = request->next_fallback_ns;
     }
     return next_ns > now_ns ? next_ns - now_ns : 0u;
 }
 
-static int sd_xq_pipeline_poll(
-    sd_xq_tunnel *t, sd_xq_runtime_tx *items, size_t item_count,
-    uint64_t wait_ns) {
+static int sd_xq_pipeline_poll(sd_xq_tunnel *t, uint64_t wait_ns) {
     fd_set read_fds;
     struct timeval wait_time;
     int max_fd = -1;
@@ -1634,32 +1602,25 @@ static int sd_xq_pipeline_poll(
                                  (uint16_t)dns_response[1]);
 
         {
-            int matched = 0;
-            for (j = 0u; j < item_count && !matched; ++j) {
-                sd_xq_runtime_tx *item = &items[j];
-                size_t k;
-                if (!item->active)
+            size_t k;
+            for (k = 0u; k < t->request_capacity; ++k) {
+                sd_xq_runtime_request *request = &t->requests[k];
+                int result;
+                if (!request->active || request->dns_id != response_id ||
+                    request->sent_mask[i] == 0u)
                     continue;
-                for (k = 0u; k < SD_XQ_RUNTIME_REQUESTS_PER_TX; ++k) {
-                    sd_xq_runtime_request *request = &item->requests[k];
-                    int result;
-                    if (!request->active || request->dns_id != response_id ||
-                        request->sent_mask[i] == 0u)
-                        continue;
-                    result = sd_xq_process_answer(
-                        t, dns_response, (size_t)received,
-                        request->sent_at_ns, 1, item->sequence);
-                    if (result < 0)
-                        return result;
-                    if (result == 1) {
-                        sd_xq_pipeline_request_release(request);
-                        if (t->rx_cond_ready)
-                            pthread_cond_broadcast(&t->rx_cond);
-                        ++processed_count;
-                    }
-                    matched = 1;
-                    break;
+                result = sd_xq_process_answer(
+                    t, dns_response, (size_t)received,
+                    request->sent_at_ns, 1, request->sequence);
+                if (result < 0)
+                    return result;
+                if (result == 1) {
+                    sd_xq_pipeline_request_release(request);
+                    if (t->rx_cond_ready)
+                        pthread_cond_broadcast(&t->rx_cond);
+                    ++processed_count;
                 }
+                break;
             }
         }
     }
@@ -1715,7 +1676,7 @@ static int sd_xq_pipeline_fill_outbound(sd_xq_tunnel *t,
         item->payload_len = chunk_len;
 
         send_result = sd_xq_pipeline_send_data(
-            t, item, t->tx_items, t->tx_item_capacity, 0, 0,
+                t, item, 0, 0,
             include_sack);
         if (send_result != 0) {
             free(item->payload);
@@ -1743,8 +1704,7 @@ static int sd_xq_pipeline_fill_outbound(sd_xq_tunnel *t,
          * before the next request is admitted under MAXOUT+adaptiveWindow.
          */
         {
-            int poll_result = sd_xq_pipeline_poll(
-                t, t->tx_items, t->tx_item_capacity, 0u);
+            int poll_result = sd_xq_pipeline_poll(t, 0u);
             if (poll_result < 0)
                 return -1;
         }
@@ -1782,10 +1742,8 @@ static void *sd_xq_tunnel_pump_main(void *context) {
             break;
         }
 
-        active_items = sd_xq_pipeline_refresh(
-            t, t->tx_items, t->tx_item_capacity, now_ns, &active_requests);
-        sd_xq_pipeline_send_fallbacks(
-            t, t->tx_items, t->tx_item_capacity, now_ns);
+        active_items = sd_xq_pipeline_refresh(t, now_ns, &active_requests);
+        sd_xq_pipeline_send_fallbacks(t, now_ns);
 
         /*
          * Native tick uses 3*DNS-SRTT (500 ms..3 s, 1 s before samples),
@@ -1833,7 +1791,7 @@ static void *sd_xq_tunnel_pump_main(void *context) {
                 break;
             }
             result = sd_xq_pipeline_send_data(
-                t, item, t->tx_items, t->tx_item_capacity, 1, 0, 0);
+                t, item, 1, 0, 0);
             if (result < 0) {
                 failed = 1;
                 break;
@@ -1862,7 +1820,7 @@ static void *sd_xq_tunnel_pump_main(void *context) {
                     failed = 1;
                 } else {
                     result = sd_xq_pipeline_send_data(
-                        t, item, t->tx_items, t->tx_item_capacity, 1, 1, 0);
+                t, item, 1, 1, 0);
                     if (result < 0)
                         failed = 1;
                     else if (result > 0)
@@ -1917,9 +1875,8 @@ static void *sd_xq_tunnel_pump_main(void *context) {
             break;
         }
 
-        active_items = sd_xq_pipeline_refresh(
-            t, t->tx_items, t->tx_item_capacity, sd_xq_now_ns(),
-            &active_requests);
+        active_items = sd_xq_pipeline_refresh(t, sd_xq_now_ns(),
+                                               &active_requests);
 
         if (run_sender && first_pass_budget != 0u &&
             sd_xq_pipeline_can_transmit(t) && active_requests == 0u &&
@@ -1958,10 +1915,8 @@ static void *sd_xq_tunnel_pump_main(void *context) {
 
         now_ns = sd_xq_now_ns();
         {
-            uint64_t wait_ns = sd_xq_pipeline_wait_ns(
-                t->tx_items, t->tx_item_capacity, now_ns);
-            int poll_result = sd_xq_pipeline_poll(
-                t, t->tx_items, t->tx_item_capacity, wait_ns);
+            uint64_t wait_ns = sd_xq_pipeline_wait_ns(t, now_ns);
+            int poll_result = sd_xq_pipeline_poll(t, wait_ns);
             if (poll_result < 0) {
                 sd_xq_tunnel_shutdown_locked(t);
                 pthread_mutex_unlock(&t->io_lock);
@@ -2183,6 +2138,17 @@ sd_xq_tunnel *sd_xq_tunnel_open(const char *resolvers_csv,
         sd_xq_set_error(t, "could not allocate tunnel-lifetime Engine B sender slots");
         goto fail;
     }
+    if (t->maxout_bytes > SIZE_MAX - SD_XQ_UPLOAD_WINDOW_MAX) {
+        sd_xq_set_error(t, "Engine B pending-DNS map capacity overflow");
+        goto fail;
+    }
+    t->request_capacity = t->maxout_bytes + SD_XQ_UPLOAD_WINDOW_MAX;
+    t->requests = (sd_xq_runtime_request *)calloc(
+        t->request_capacity, sizeof(*t->requests));
+    if (t->requests == NULL) {
+        sd_xq_set_error(t, "could not allocate Engine B pending-DNS correlation map");
+        goto fail;
+    }
 
     if (pthread_create(&t->pump_thread, NULL,
                        sd_xq_tunnel_pump_main, t) != 0) {
@@ -2258,14 +2224,17 @@ void sd_xq_tunnel_close(sd_xq_tunnel *tunnel) {
         tunnel->timer_thread_started = 0;
     }
     if (tunnel->tx_items != NULL) {
-        for (i = 0u; i < tunnel->tx_item_capacity; ++i) {
-            size_t j;
+        for (i = 0u; i < tunnel->tx_item_capacity; ++i)
             free(tunnel->tx_items[i].payload);
-            for (j = 0u; j < SD_XQ_RUNTIME_REQUESTS_PER_TX; ++j)
-                sd_xq_pipeline_request_release(&tunnel->tx_items[i].requests[j]);
-        }
         free(tunnel->tx_items);
         tunnel->tx_items = NULL;
+    }
+    if (tunnel->requests != NULL) {
+        for (i = 0u; i < tunnel->request_capacity; ++i)
+            sd_xq_pipeline_request_release(&tunnel->requests[i]);
+        free(tunnel->requests);
+        tunnel->requests = NULL;
+        tunnel->request_capacity = 0u;
     }
     while (tunnel->outbound_head != NULL) {
         sd_xq_runtime_chunk *chunk = tunnel->outbound_head;
