@@ -72,7 +72,7 @@ The following findings are already recorded in the Engine B research documents. 
 | Python Noise reference oracle | Python NK and IK reference checks passed in [Run #23](https://github.com/winpotatoaja/slowdnsC/actions/runs/51795923630). | The IK check is not relevant to the inspected Engine B app-lock path (KK); neither Python result is a live Engine B handshake. |
 | smux v2 | Keepalive test passed in [Run #23](https://github.com/winpotatoaja/slowdnsC/actions/runs/51795923630). | Does not prove smux works over the real Engine B Noise/XQ stream. |
 | XQ queues and lifecycle | Backpressure, resolver paths, fallback and shutdown stress passed in [Run #21](https://github.com/winpotatoaja/slowdnsC/actions/runs/51792820552). | Local stress is not server interoperability. |
-| Live Engine B boundary probe | The Hyper diagnostic received early fragment acknowledgements, then timed out and was rejected; no authenticated Noise response was obtained. See [Run #1](https://github.com/winpotatoaja/slowdnsC/actions/runs/51794512658). | The probe was a Python boundary diagnostic, not the complete native C runtime. It does not isolate the final root cause. |
+| Live Engine B C boundary probe | [Run #51821465397](https://github.com/winpotatoaja/slowdnsC/actions/runs/51821465397) passed AUTO, ACKed XQ seq=0 (Noise length prefix), then returned XQ REJECT correlated to the retry of seq=1 (48-byte Noise message 1). | No authenticated Noise response was obtained. The trace does not prove whether the cause is Noise pattern/identity or XQ handling of the seq=1 body/retransmission. |
 | Integrated live C → Engine B → SSH | **Not achieved.** | This is the final project objective. |
 
 Do not claim the root cause is known until the real server returns a Noise response that can be authenticated, or a source-level mismatch is demonstrated directly.
@@ -115,7 +115,7 @@ Record each item in a single parity table with one of: **MATCH**, **MISMATCH**, 
 
 ### M2 — Close critical Noise and stream-contract gaps in C
 
-**Status: BLOCKED at live DNS AUTO discovery — C runtime builds and integrated regression passes, but the supplied profile's suffix still returns authoritative NXDOMAIN for both official AUTO candidates. No Noise response is reached.**
+**Status: BLOCKED at the XQ/Noise handshake after AUTO — Run #51821465397 passed the current suffix's AUTO TXT discovery and received ACK=1 for the two-byte Noise length prefix (XQ seq=0), but the 48-byte Noise message body (seq=1) had no correlated response on its first request and its retry received XQ REJECT. No authenticated Noise response has been received. Earlier authoritative NXDOMAIN findings apply to earlier suffix/service states and must not be generalized to a later profile without a fresh preflight.**
 
 - Preserve the confirmed NK and KK implementations and their existing C/reference coverage.
 - Make the runnable Engine B client choose NK or KK explicitly; do not silently assume NK reproduces the inspected app-lock client. **Implemented:** probe supports `--noise-mode nk|kk`.
