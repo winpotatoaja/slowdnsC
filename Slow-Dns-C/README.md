@@ -4,8 +4,6 @@
 
 **Execution plan:** [Engine B XQ Roadmap](ENGINEB-XQ-ROADMAP.md). This is the source of truth for milestones, acceptance gates, scope boundaries and the next implementation action. The [QTYPE implementation roadmap](QTYPE-IMPLEMENTATION-ROADMAP.md) is a separate research/implementation track and does not replace the Engine B XQ roadmap.
 
-The Go client under `../Slow-Dns` is not the implementation target for this work. It may be used only as a narrow reference/oracle where that adds evidence.
-
 
 The feature, CLI and build notes below describe the **existing legacy DNSTT/KCP path**. They are not the Engine B XQ implementation and must not be used as its completion criteria. The Go client under `../Slow-Dns` is not a development target; consult it only as a narrow reference/oracle when a specific protocol question requires it.
 
