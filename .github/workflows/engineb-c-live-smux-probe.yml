@@ -18,7 +18,7 @@ jobs:
       - name: Build native Engine B C runtime
         run: make -C Slow-Dns-C engineb-xq-runtime
 
-      - name: Inspect Engine B DNS suffix delegation
+      - name: Inspect Engine B DNS suffix and authoritative carrier responses
         run: |
           set -euo pipefail
           if ! command -v dig >/dev/null 2>&1; then
@@ -27,22 +27,48 @@ jobs:
           fi
           suffix="ns-hyper.sunekvpn.cc.cd"
           zone="sunekvpn.cc.cd"
+          ns_host="hyper.sunekvpn.cc.cd"
+          authoritative="31.58.103.226"
+
           for resolver in 1.1.1.1 8.8.8.8; do
             echo "===== Resolver ${resolver}: suffix NS/A/SOA ====="
             for record_type in NS A SOA; do
               echo "--- ${record_type} ${suffix} ---"
               dig @"${resolver}" "${suffix}" "${record_type}" \
-                +time=3 +tries=1 +dnssec +noall +comments +answer +authority || true
+                +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
             done
             echo "===== Resolver ${resolver}: parent zone NS/SOA ====="
             for record_type in NS SOA; do
               echo "--- ${record_type} ${zone} ---"
               dig @"${resolver}" "${zone}" "${record_type}" \
-                +time=3 +tries=1 +dnssec +noall +comments +answer +authority || true
+                +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
             done
+            echo "===== Resolver ${resolver}: delegated nameserver host A ====="
+            dig @"${resolver}" "${ns_host}" A \
+              +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
           done
+
           echo "===== Delegation trace for ${suffix} ====="
           dig +trace "${suffix}" NS +time=3 +tries=1 || true
+
+          echo "===== Direct child-zone apex checks at authoritative target ${authoritative} ====="
+          for record_type in NS A SOA; do
+            echo "--- ${record_type} ${suffix} @${authoritative} ---"
+            dig @"${authoritative}" "${suffix}" "${record_type}" \
+              +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
+          done
+
+          for record_type in TXT NULL; do
+            # Match AUTO's one-label, 17-random-byte, padded lowercase Base32 QNAME.
+            label="$(python3 -c 'import base64,secrets; print(base64.b32encode(secrets.token_bytes(17)).decode("ascii").lower())')"
+            qname="${label}.${suffix}"
+            echo "===== Engine B AUTO-style ${record_type} query: ${qname} ====="
+            for server in "${authoritative}" 1.1.1.1 8.8.8.8; do
+              echo "--- ${record_type} ${qname} @${server} ---"
+              dig @"${server}" "${qname}" "${record_type}" \
+                +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
+            done
+          done
 
       - name: Run one live Engine B C session
         env:
