@@ -357,3 +357,20 @@ This is consistent with the earlier direct authoritative 14-QTYPE sweep for the 
 **Decision:** M2 remains blocked by the DNS service for the supplied suffix. Do not change the C QNAME, official AUTO TXT → NULL order, response decoder, Noise, XQ, or smux code to accept NXDOMAIN. Do not rerun this unchanged suffix. The DNS/service operator must restore the Engine B wildcard/carrier handler or provide a different currently active `slowdns` suffix together with its matching `slowdnskey`.
 
 The run's one-time trigger workflow was deleted immediately after dispatch. The persistent parameterized live workflow remains manual-only. The roadmap was updated after this result; no C source was changed.
+
+
+## Live workflow DNS eligibility guard — 2026-12-25
+
+The persistent live workflow `.github/workflows/engineb-c-live-smux-probe.yml` was hardened in commits `bdff60738e45253e705de1ac9ae5c2614ba82963` and `0d70d758e034e3aaec71fd01b2382d734d4fc631`.
+
+Before running the native C Noise/smux probe, its DNS preflight now requires at least one of TXT or NULL to return all of the following through a configured resolver:
+
+- DNS RCODE `NOERROR`;
+- exactly one answer;
+- the answer owner exactly matches the generated AUTO QNAME (case-insensitive DNS comparison);
+- the answer RR type matches the QTYPE queried;
+- the response is not truncated.
+
+If neither candidate meets that conservative eligibility check, the workflow exits before running the live C session. NXDOMAIN, SERVFAIL, timeout, empty answers, mismatched owner/type, and truncated replies therefore no longer cause a redundant Noise-stage attempt. This is a CI workflow guard only; it does not change C AUTO selection, DNS wire bytes, or response decoder behavior.
+
+The workflow was fetched back from `main` and checked to retain `workflow_dispatch` only, with no `push` trigger. This change has not been run against a new profile because the only supplied suffix remains the one already proven DNS-negative. Do not trigger a fresh run for that unchanged suffix.
