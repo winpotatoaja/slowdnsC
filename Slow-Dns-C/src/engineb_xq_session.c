@@ -170,11 +170,11 @@ static int sd_engineb_run_handshake(
         sd_xq_tunnel_shutdown(transport->tunnel);
 
     join_result = pthread_join(worker, NULL);
-    worker_started = 0;
     if (join_result != 0) {
         result = -1;
         goto done;
     }
+    worker_started = 0;
 
     if (timed_out) {
         fprintf(stderr,
