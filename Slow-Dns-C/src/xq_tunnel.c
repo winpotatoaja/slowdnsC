@@ -2205,7 +2205,7 @@ static void *sd_xq_tunnel_pump_main(void *context) {
         if (run_sender && first_pass_budget != 0u &&
             sd_xq_pipeline_can_transmit(t) && active_requests == 0u &&
             (active_items != 0u || t->sender.outstanding_count != 0u)) {
-            int control_result = sd_xq_pipeline_send_control(t, 150u);
+            int control_result = sd_xq_pipeline_send_control(t, t->timeout_ms);
             if (control_result != 0) {
                 sd_xq_tunnel_shutdown_locked(t);
                 pthread_mutex_unlock(&t->io_lock);
