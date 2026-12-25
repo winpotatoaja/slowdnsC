@@ -75,6 +75,9 @@ typedef struct sd_xq_runtime_tx {
 struct sd_xq_tunnel {
     pthread_mutex_t io_lock;
     int io_lock_ready;
+    pthread_t timer_thread;
+    int timer_thread_started;
+    atomic_int timer_stop;
     atomic_int stopped;
     atomic_int peer_state;
     sd_xq_udp_path paths[SD_XQ_RUNTIME_MAX_PATHS];
@@ -104,6 +107,8 @@ struct sd_xq_tunnel {
     int receiver_ready;
     char last_error[192];
 };
+
+static void *sd_xq_tunnel_timer_main(void *context);
 
 static uint64_t sd_xq_now_ns(void) {
     struct timespec ts;
@@ -1347,6 +1352,40 @@ static int sd_xq_pipeline_has_oldest_timeout(
     return 0;
 }
 
+/* Caller holds io_lock. These are native tunnel-lifecycle guards, not XQ RTOs. */
+static int sd_xq_tunnel_tick_locked(sd_xq_tunnel *t, uint64_t now_ns) {
+    if (t == NULL || atomic_load(&t->stopped))
+        return 1;
+    if (!t->gate_open && t->opened_at_ns != 0u &&
+        now_ns >= t->opened_at_ns &&
+        now_ns - t->opened_at_ns >= UINT64_C(125000000000)) {
+        sd_xq_set_error(t, "Engine B XQ gate did not open within 125 seconds");
+        atomic_store(&t->stopped, 1);
+        return 1;
+    }
+    return sd_xq_pipeline_has_oldest_timeout(t, now_ns);
+}
+
+/*
+ * Native timerLoop ticks every 25 ms. It does not read resolver sockets;
+ * socket receive remains owned by the serialized XQ I/O path in this C build.
+ * trylock avoids delaying a writer already servicing its own deadline guards.
+ */
+static void *sd_xq_tunnel_timer_main(void *context) {
+    sd_xq_tunnel *t = (sd_xq_tunnel *)context;
+    while (t != NULL && !atomic_load(&t->timer_stop) &&
+           !atomic_load(&t->stopped)) {
+        sd_xq_sleep_ns(UINT64_C(25000000));
+        if (atomic_load(&t->timer_stop) || atomic_load(&t->stopped))
+            break;
+        if (pthread_mutex_trylock(&t->io_lock) == 0) {
+            (void)sd_xq_tunnel_tick_locked(t, sd_xq_now_ns());
+            pthread_mutex_unlock(&t->io_lock);
+        }
+    }
+    return NULL;
+}
+
 static uint64_t sd_xq_pipeline_wait_ns(
     const sd_xq_runtime_tx *items, size_t item_count, uint64_t now_ns) {
     const uint64_t poll_cap_ns = UINT64_C(25000000);
@@ -1505,7 +1544,7 @@ static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
         active_items = sd_xq_pipeline_refresh(
             t, items, item_capacity, now_ns, &active_requests);
         sd_xq_pipeline_send_fallbacks(t, items, item_capacity, now_ns);
-        if (sd_xq_pipeline_has_oldest_timeout(t, now_ns)) {
+        if (sd_xq_tunnel_tick_locked(t, now_ns)) {
             failed = 1;
             break;
         }
@@ -1644,7 +1683,7 @@ static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
         }
 
         now_ns = sd_xq_now_ns();
-        if (sd_xq_pipeline_has_oldest_timeout(t, now_ns)) {
+        if (sd_xq_tunnel_tick_locked(t, now_ns)) {
             failed = 1;
             break;
         }
@@ -1714,29 +1753,9 @@ static ssize_t sd_xq_tunnel_read_bytes(sd_xq_tunnel *t,
         }
 
         now_ns = sd_xq_now_ns();
-        if (!t->gate_open &&
-            now_ns >= t->opened_at_ns &&
-            now_ns - t->opened_at_ns >= UINT64_C(125000000000)) {
-            sd_xq_set_error(t, "Engine B XQ gate did not open within 125 seconds");
-            atomic_store(&t->stopped, 1);
+        if (sd_xq_tunnel_tick_locked(t, now_ns)) {
             pthread_mutex_unlock(&t->io_lock);
             return -1;
-        }
-        if (t->sender.outstanding_count != 0u &&
-            t->sender.base != t->sender.next_sequence) {
-            size_t oldest_index =
-                (size_t)t->sender.base & t->sender.window_mask;
-            const sd_xq_tx_slot *oldest =
-                &t->sender.slots[oldest_index];
-            if (oldest->occupied &&
-                now_ns >= oldest->last_sent_at_ns &&
-                now_ns - oldest->last_sent_at_ns >
-                    UINT64_C(60000000000)) {
-                sd_xq_set_error(t, "oldest outstanding XQ DATA exceeded 60 seconds");
-                atomic_store(&t->stopped, 1);
-                pthread_mutex_unlock(&t->io_lock);
-                return -1;
-            }
         }
         pthread_mutex_unlock(&t->io_lock);
 
@@ -1784,6 +1803,7 @@ sd_xq_tunnel *sd_xq_tunnel_open(const char *resolvers_csv,
     if (t == NULL)
         return NULL;
     atomic_init(&t->stopped, 0);
+    atomic_init(&t->timer_stop, 0);
     atomic_init(&t->peer_state, 0);
     for (i = 0u; i < SD_XQ_RUNTIME_MAX_PATHS; ++i)
         t->paths[i].fd = -1;
@@ -1862,6 +1882,12 @@ sd_xq_tunnel *sd_xq_tunnel_open(const char *resolvers_csv,
     t->last_answer_at_ns = 0u;
     t->packet_counter = 0u;
     t->dns_id = 0u;
+    if (pthread_create(&t->timer_thread, NULL,
+                       sd_xq_tunnel_timer_main, t) != 0) {
+        sd_xq_set_error(t, "could not start Engine B native-parity timer loop");
+        goto fail;
+    }
+    t->timer_thread_started = 1;
     return t;
 
 fail:
@@ -1883,6 +1909,7 @@ void sd_xq_tunnel_shutdown(sd_xq_tunnel *tunnel) {
     size_t i;
     if (tunnel == NULL)
         return;
+    atomic_store(&tunnel->timer_stop, 1);
     atomic_store(&tunnel->stopped, 1);
     for (i = 0u; i < tunnel->path_count; ++i) {
         if (tunnel->paths[i].fd >= 0) {
@@ -1897,6 +1924,10 @@ void sd_xq_tunnel_close(sd_xq_tunnel *tunnel) {
     if (tunnel == NULL)
         return;
     sd_xq_tunnel_shutdown(tunnel);
+    if (tunnel->timer_thread_started) {
+        (void)pthread_join(tunnel->timer_thread, NULL);
+        tunnel->timer_thread_started = 0;
+    }
     for (i = 0u; i < tunnel->path_count; ++i) {
         if (tunnel->paths[i].fd >= 0) {
             close(tunnel->paths[i].fd);
