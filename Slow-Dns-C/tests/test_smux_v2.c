@@ -1,7 +1,9 @@
 #include "smux_v2.h"
 #include <arpa/inet.h>
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -14,10 +16,19 @@ int main(void) {
     uint8_t response[64];
     size_t used = 0;
     int eof = 0;
+    unsigned long port = 39282u;
+    const char *port_env = getenv("SMUX_TEST_PORT");
+    if (port_env != NULL && *port_env != '\\0') {
+        char *end = NULL;
+        errno = 0;
+        port = strtoul(port_env, &end, 10);
+        assert(errno == 0 && end != port_env && *end == '\\0' &&
+               port > 0u && port <= 65535u);
+    }
     assert((fd = socket(AF_INET, SOCK_STREAM, 0)) >= 0);
     memset(&sa, 0, sizeof(sa));
     sa.sin_family = AF_INET;
-    sa.sin_port = htons(39282);
+    sa.sin_port = htons((uint16_t)port);
     assert(inet_pton(AF_INET, "127.0.0.1", &sa.sin_addr) == 1);
     assert(connect(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0);
     sd_smux_window_init(&win, SD_SMUX_DEFAULT_STREAM_WINDOW);
