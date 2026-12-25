@@ -44,10 +44,11 @@ The recovered client divides the transmit work into four stages:
 
 1. `Write`/`queueLocked` enqueue application bytes into the sender's outgoing byte queue. The caller does not own a one-write-at-a-time DNS/ACK loop.
 2. `tick` is the scheduling owner: after lifecycle and reply-watchdog checks, it waits through a select/notification path whose timer interval is `3*SRTT` clamped to 500 ms–3 s (1 s before RTT initialization), then drains sender work through the endpoint/pump path.
-3. `pumpLocked` computes the send allowance using `SC_XQ_MAXOUT` plus the adaptive upload-window allowance. It asks the XQ sender for work under that limit and passes the resulting DATA segments into the send path.
+3. `pumpLocked` uses the pending application-read/output `xq.byteQueue` length as its backpressure signal. It calls `sendLocked(true)` while that queue is below `SC_XQ_MAXOUT + adaptiveWindow`. The boolean is passed to `Endpoint.Build`: the true branch returns before `Receiver.AppendSack`, so this pass does not add SACK pages.
+4. After the first pass, if the native pending-work counter remains positive and the same queue is below `SC_XQ_MAXOUT`, `pumpLocked` calls `sendLocked(false)`. The false branch can call `Receiver.AppendSack` and sets the SACK flag when a page is available.
 4. `sendLocked` serializes each selected XQ DATA/control packet, builds the native masked carrier, Base32 QNAME, and DNS request, then dispatches it over the configured resolver paths.
 
-The adaptive allowance is updated in 256-reply batches and clamped to 0–1536; `SC_XQ_MAXOUT` defaults to 512. The two values are distinct from the sequence-window size `SC_XQ_WINDOW`, which defaults to 2048.
+The adaptive allowance is updated in 256-reply batches and clamped to 0–1536; `SC_XQ_MAXOUT` defaults to 512. These are queue-backlog watermarks, not a cap on `sender.in_flight_bytes`. They are distinct from the sequence-slot window `SC_XQ_WINDOW`, which defaults to 2048.
 
 The important architectural point is that the native path can keep several sender slots outstanding and can choose FIFO SACK-loss candidates independently from new queued DATA. It is not a simple loop that sends one segment and synchronously waits for its ACK before taking the next stream chunk.
 
@@ -57,7 +58,8 @@ The experimental C runtime now uses a tunnel-lifetime outbound queue and sender 
 
 - `sd_xq_tunnel_write_bytes()` copies the caller's input into a linked FIFO owned by the tunnel, signals the pump, and returns after enqueue. The worker never retains the caller's input pointer.
 - A transmit-item table is allocated once for the sender sequence window. Each active DATA sequence owns a payload copy that remains available for ordinary retransmissions and tail probes after the originating write callback has returned.
-- The queue and transmit table persist across stream writes. The pump fills sender slots under `SC_XQ_MAXOUT + adaptive upload-window allowance`, bounded by the negotiated payload size and sequence window.
+- The queue and transmit table persist across stream writes. The sender sequence-slot window and negotiated max payload bound new DATA. Separately, new sends, scheduled loss retransmissions, and tail probes are gated by the receive/output queue being below `MAXOUT + adaptiveWindow`; `MAXOUT` is not reused as an in-flight byte cap.
+- SACK pages are appended only while the receive/output queue is below `MAXOUT`, matching the lower-watermark native `sendLocked(false)` path. The C pump polls already-ready UDP replies with a zero-time select between sends and wakes the sender when the application drains the receive queue.
 - Each DATA sequence retains up to four concurrent DNS transaction correlations. Every active request owns its DNS ID, query bytes, sent-path mask, and fallback/deadline state. A delayed answer for an original send is not overwritten by a retransmission or tail-probe request.
 - One tunnel-lifetime pump owns sender/receiver state and is the only reader of the persistent UDP resolver sockets. It services resolver fallback, decodes replies, applies ACK/SACK/DATA, schedules FIFO loss retransmissions, and runs tail-probe eligibility.
 - The smux receive callback waits on the tunnel receive condition variable. It does not start a second DNS reader or compete with the pump for packets from the same UDP socket.
@@ -67,7 +69,7 @@ The experimental C runtime now uses a tunnel-lifetime outbound queue and sender 
 - A separate 25 ms lifecycle thread enforces the initial 125-second unsupported gate and strict 60-second oldest-outstanding-slot guard. Before the gate opens, DNS RCODE=NXDOMAIN is counted before XQ decoding; the third such answer stops the tunnel.
 - Shutdown serializes socket closure under the I/O lock, broadcasts both worker conditions, joins the pump and lifecycle threads, then releases persistent transmit/request buffers and queued bytes.
 
-The C runtime now has persistent queue ownership and one safe owner for resolver socket reads. It is still not an exact copy of the Go goroutine topology: Go has independent receive loops and a select/notification-driven timer/pump path, while C combines resolver reads and sender-state mutation in one pump worker. The bounded four-request-per-sequence correlation table is also a C-side implementation limit. Native `SC_XQ_MAXOUT` and adaptive-window batching/flush arbitration still require exact confirmation; no arbitrary outbound-queue memory cap or speculative batching rule has been added. These gaps remain explicit; no live Engine B exchange is claimed.
+The C runtime now has persistent queue ownership and one safe owner for resolver socket reads. It is still not an exact copy of the Go goroutine topology: Go has independent receive loops and a select/notification-driven timer/pump path, while C combines resolver reads and sender-state mutation in one pump worker. The native `MAXOUT + adaptiveWindow` and lower `MAXOUT` queue thresholds, plus the true/false SACK behavior, are now mapped from `pumpLocked` and `Endpoint.Build`. Remaining pump-parity work is the exact interaction between the native pending-work counter and the two send passes, as well as separate receive-worker scheduling. The bounded four-request-per-sequence correlation table is also a C-side implementation limit. No arbitrary outbound-write queue memory cap has been added, and no live Engine B exchange is claimed.
 
 ## Resolver receive failure and retry behavior
 
@@ -98,8 +100,8 @@ There is no additional fixed per-resolver cooldown interval in the inspected cli
 - Previous integrated `engineb-xq-runtime` compile: [Run #4 PASS](https://github.com/winpotatoaja/slowdnsC/actions/runs/51712473295).
 - Windowed multi-slot pump compile: [Run #5 PASS](https://github.com/winpotatoaja/slowdnsC/actions/runs/51714114965). This compiled the runtime after the stop-and-wait writer was replaced by the multi-slot pump.
 - DNS transaction/sender timer-separation compile: [Run #6 PASS](https://github.com/winpotatoaja/slowdnsC/actions/runs/51716269623). This compiled the previous revision after removing request-timeout retries from sender-RTO behavior.
-- Neither run is a live Engine B server test. No successful DNS carrier → XQ → authenticated KK → smux → SSH banner exchange has been established.
-- The subsequent resolver read-backoff implementation and its final removal of per-query DATA retry have now been submitted to the integrated build workflow. The workflow was immediately restored to `workflow_dispatch` only; this newest build result is not yet verified.
+- Integrated build Run #10: [Noise NK/KK, smux v2, and Engine B XQ build](https://github.com/winpotatoaja/slowdnsC/actions/runs/51724925989) — **PASS**. The NK/KK oracle round trips, smux keepalive regression, and diagnostic Engine B XQ runtime compilation all passed. This is compile/oracle evidence only, not a live server test.
+- The receiver-output backpressure correction in the current source is newer than Run #10 and still needs its own integrated build. The test workflow has been restored to `workflow_dispatch` only.
 
 ## 6. Next engineering boundary
 
