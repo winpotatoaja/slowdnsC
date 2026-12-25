@@ -157,7 +157,7 @@ A second-source review was supplied and then checked against the current C sourc
 ### DNS/AUTO interpretation
 
 - The supplied-profile C run [#51810099393](https://github.com/winpotatoaja/slowdnsC/actions/runs/51810099393) received matching DNS IDs but RCODE=NXDOMAIN and ANCOUNT=0 for both AUTO candidates. The native runtime therefore stopped before opening XQ/Noise. This run does not provide evidence about Noise authentication, smux, or SSH.
-- The AUTO query builder and decoder remain source-level matches to the recovered contract: TXT then NULL, 17 random bytes, padded lowercase Base32, DNS ID from the first two bytes, no ordinary carrier label `0`, and EDNS UDP size 1232. This is not a byte-for-byte comparison against a live Android capture; do not upgrade source parity to live-wire proof.
+- The AUTO chooser order remains TXT then NULL with 17 random bytes, DNS ID from the first two bytes, no ordinary carrier label `0`, and EDNS UDP size 1232. The prior padded-Base32 claim was an unverified static inference and is superseded by the reported active-server A/B result: 28-character lowercase Base32 without padding receives a valid DNS answer, while the padded form receives NXDOMAIN. C now emits the unpadded 28-character label. Android byte-for-byte parity remains pending an application PCAP.
 - `research-artifacts/apk-inspection/engine-b/delegation-finding-20261223.md` confirms that a captured parent-zone referral previously delegated `ns-sgt.vipreem.my.id` to `sgt.vipreem.my.id`, with glue `129.226.95.101`. The historical target was therefore not merely inferred from the SSH hostname A record. The current delegation must nevertheless be re-read from the parent authoritative servers; an old referral is not proof of the current target.
 - The related `live-noise-all-qtypes-poll-results.md` records 168 earlier polls, with **zero XQ ACKs, zero XQ response DATA packets, and zero authenticated Noise replies**. Its `EMPTY_XQ_PAYLOAD` and `SERVER_SENTINEL_DNSTT_INVALID` classes are not valid XQ replies. Thus prior NOERROR responses do not establish that the historical endpoint was successfully carrying Engine B traffic before the later NXDOMAIN observations.
 - Current root cause remains unresolved between live delegation/service state, Android-versus-Actions resolver/network path, source-IP policy, or an as-yet-unobserved packet difference. The user's observation that the Android Engine B client works is important, but the exact resolver and packet path have not yet been captured.
@@ -181,3 +181,17 @@ The inspected 1FTunnel v0.7.26 XQ path selects KK when its baked app identity is
 ### Next evidence gate
 
 Do not repeat the 14-QTYPE sweep or rerun the unchanged profile through the same GitHub Actions resolver set. The decisive experiment is a time-correlated packet capture from the Android process `com.oneftunnel.app` while the known-good profile connects, with the exact C probe run through the same network and actual resolver endpoint. Capture the initial AUTO query/response, any DNS bootstrap or DoH/DoT traffic, and the first XQ query/response. Compare QNAME bytes, QTYPE, destination, flags, EDNS, response sections, and the first XQ packet. Do not share the profile password or private keys with the capture.
+
+## AUTO Base32 padding correction — 2026-12-25
+
+The prior source audit repeated the static-findings document's padded-AUTO conclusion. That conclusion came from an interpretation of the encoding path, not a captured Android DNS request, and has now been superseded by the reported live-server A/B differential:
+
+- 28-character lowercase Base32 label without `=`: NOERROR, one TXT answer with RDATA `00`; NULL gives one zero-length answer.
+- The same Base32 data with four trailing `=`: NXDOMAIN.
+- The differential was reportedly performed against the delegated Engine B target and public recursive resolvers.
+
+The C AUTO builder now emits 28 characters, sets the DNS label-length octet to 28, and appends no padding. The live and DNS-discovery preflights also generate unpadded AUTO names. The exact APK query bytes are still not proven without an Android PCAP, so record this as confirmed server-compatibility behavior and a corrected C implementation—not yet as byte-for-byte APK proof.
+
+The exact C decoder accepts TXT RDATA `00` as a valid zero-length TXT character-string and returns a successful zero-byte decoded result. The AUTO selector checks only successful DNS decoding and therefore correctly treats this as discovery success; the RDATA is not parsed as an XQ packet.
+
+A regression test now verifies the exact 28-character label, QNAME length, first-two-byte transaction ID, TXT and NULL QTYPEs, IN class, and EDNS 1232 envelope. Integrated validation includes this test before the XQ stress and smux interoperability steps.
