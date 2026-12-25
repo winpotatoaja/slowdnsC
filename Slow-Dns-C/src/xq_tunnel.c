@@ -59,6 +59,7 @@ typedef struct sd_xq_runtime_request {
     int active;
     uint16_t dns_id;
     uint16_t sequence;
+    int has_data;
     uint64_t sent_at_ns;
     uint64_t deadline_ns;
     uint64_t next_fallback_ns;
@@ -161,6 +162,8 @@ static void *sd_xq_tunnel_timer_main(void *context);
 static void *sd_xq_tunnel_pump_main(void *context);
 static void *sd_xq_tunnel_recv_main(void *context);
 static void *sd_xq_udp_path_reader_main(void *context);
+static int sd_xq_pipeline_send_control(sd_xq_tunnel *t,
+                                       unsigned int timeout_ms);
 static void sd_xq_tunnel_shutdown_locked(sd_xq_tunnel *tunnel);
 
 static uint64_t sd_xq_tunnel_sender_interval_ns(const sd_xq_tunnel *t) {
@@ -1042,235 +1045,6 @@ static int sd_xq_process_answer(sd_xq_tunnel *t,
     return 1;
 }
 
-static int sd_xq_exchange(sd_xq_tunnel *t, const uint8_t *xq_wire,
-                          size_t xq_wire_len, int has_data,
-                          uint16_t data_sequence, unsigned int timeout_ms) {
-    uint8_t query[SD_XQ_RUNTIME_QUERY_MAX];
-    size_t query_len = 0u;
-    uint16_t dns_id;
-    size_t active_indices[SD_XQ_RUNTIME_MAX_PATHS];
-    size_t active_count = 0u;
-    sd_xq_path_plan plan;
-    size_t send_order[SD_XQ_RUNTIME_MAX_PATHS];
-    size_t send_count = 0u;
-    size_t next_send = 0u;
-    uint8_t sent_mask[SD_XQ_RUNTIME_MAX_PATHS] = {0};
-    uint64_t started_ns = sd_xq_now_ns();
-    uint64_t deadline_ns;
-    uint64_t next_fallback_ns;
-    unsigned int fallback_step_ms;
-    size_t i;
-
-    if (t == NULL || xq_wire == NULL || xq_wire_len == 0u ||
-        atomic_load(&t->stopped))
-        return -1;
-
-    dns_id = (uint16_t)(t->dns_id + 1u);
-    t->dns_id = dns_id;
-
-    {
-        char carrier[SD_XQ_RUNTIME_CARRIER_MAX];
-        size_t carrier_len = 0u;
-        if (sd_xq_carrier_encode(t->client_id, dns_id, xq_wire, xq_wire_len,
-                                 carrier, sizeof(carrier), &carrier_len) != 0 ||
-            sd_xq_dns_query_build(dns_id, t->qtype, carrier, carrier_len,
-                                  t->domain_wire, t->domain_wire_len,
-                                  query, sizeof(query), &query_len) != 0 ||
-            query_len < 27u || query_len - 27u > t->max_qname_wire) {
-            sd_xq_set_error(t, "Engine B DNS query exceeds QNAME limits");
-            return -1;
-        }
-    }
-
-    ++t->write_count;
-    /* Build the path plan over a compact state array (the path structs also
-       carry file descriptors and therefore are not passed as a flat array). */
-    {
-        sd_xq_path_state states[SD_XQ_RUNTIME_MAX_PATHS];
-        for (i = 0u; i < t->path_count; ++i)
-            states[i] = t->paths[i].state;
-        if (sd_xq_paths_plan(states, t->path_count, t->write_count,
-                             started_ns, active_indices,
-                             SD_XQ_RUNTIME_MAX_PATHS, &active_count,
-                             &plan) != 0) {
-            sd_xq_set_error(t, "could not build XQ DNS path plan");
-            return -1;
-        }
-        for (i = 0u; i < t->path_count; ++i)
-            t->paths[i].state = states[i];
-    }
-
-    if (plan.mode == SD_XQ_PATH_SEND_FANOUT) {
-        for (i = 0u; i < t->path_count; ++i)
-            send_order[send_count++] = i;
-    } else {
-        for (i = 0u; i < active_count; ++i) {
-            size_t index = 0u;
-            if (sd_xq_paths_attempt_index(active_indices, active_count,
-                                          plan.start_offset, i, &index) == 0)
-                send_order[send_count++] = index;
-        }
-        if (send_count == 0u) {
-            for (i = 0u; i < t->path_count; ++i)
-                send_order[send_count++] = i;
-        }
-    }
-
-    if (plan.mode == SD_XQ_PATH_SEND_FANOUT) {
-        for (i = 0u; i < send_count; ++i) {
-            size_t path_index = send_order[i];
-            ssize_t sent = send(t->paths[path_index].fd, query, query_len, 0);
-            if (sent == (ssize_t)query_len)
-                sent_mask[path_index] = 1u;
-        }
-        next_send = send_count;
-    } else {
-        /* writeOne tries the active paths in order until one UDP send succeeds. */
-        for (i = 0u; i < send_count; ++i) {
-            size_t path_index = send_order[i];
-            ssize_t sent = send(t->paths[path_index].fd, query, query_len, 0);
-            if (sent == (ssize_t)query_len) {
-                sent_mask[path_index] = 1u;
-                next_send = i + 1u;
-                break;
-            }
-        }
-    }
-    for (i = 0u; i < t->path_count; ++i) {
-        if (sent_mask[i] != 0u)
-            break;
-    }
-    if (i == t->path_count) {
-        sd_xq_set_error(t, "all Engine B DNS UDP sends failed");
-        return -1;
-    }
-
-    deadline_ns = started_ns + (uint64_t)timeout_ms * UINT64_C(1000000);
-    fallback_step_ms = send_count > 1u ? timeout_ms / (unsigned int)send_count : timeout_ms;
-    if (fallback_step_ms < 100u)
-        fallback_step_ms = 100u;
-    next_fallback_ns = started_ns + (uint64_t)fallback_step_ms * UINT64_C(1000000);
-
-    while (!atomic_load(&t->stopped)) {
-        fd_set read_fds;
-        struct timeval wait_time;
-        int max_fd = -1;
-        int ready;
-        uint64_t now_ns = sd_xq_now_ns();
-
-        if (now_ns >= deadline_ns)
-            break;
-
-        if (plan.mode == SD_XQ_PATH_SEND_ONE && next_send < send_count &&
-            now_ns >= next_fallback_ns) {
-            size_t path_index = send_order[next_send++];
-            ssize_t sent = send(t->paths[path_index].fd, query, query_len, 0);
-            if (sent == (ssize_t)query_len)
-                sent_mask[path_index] = 1u;
-            next_fallback_ns += (uint64_t)fallback_step_ms * UINT64_C(1000000);
-        }
-
-        FD_ZERO(&read_fds);
-        now_ns = sd_xq_now_ns();
-        for (i = 0u; i < t->path_count; ++i) {
-            if (sd_xq_path_read_ready(&t->paths[i], now_ns)) {
-                if (t->paths[i].fd >= FD_SETSIZE) {
-                    sd_xq_set_error(t, "resolver socket exceeds select() descriptor limit");
-                    return -1;
-                }
-                FD_SET(t->paths[i].fd, &read_fds);
-                if (t->paths[i].fd > max_fd)
-                    max_fd = t->paths[i].fd;
-            }
-        }
-        if (max_fd < 0) {
-            uint64_t wait_ns = deadline_ns > now_ns
-                               ? deadline_ns - now_ns : 0u;
-            if (next_send < send_count && next_fallback_ns > now_ns &&
-                next_fallback_ns - now_ns < wait_ns)
-                wait_ns = next_fallback_ns - now_ns;
-            if (wait_ns > UINT64_C(25000000))
-                wait_ns = UINT64_C(25000000);
-            sd_xq_sleep_ns(wait_ns);
-            continue;
-        }
-
-        now_ns = sd_xq_now_ns();
-        if (next_send < send_count && next_fallback_ns < deadline_ns) {
-            uint64_t until_fallback = next_fallback_ns > now_ns
-                                      ? next_fallback_ns - now_ns : 0u;
-            uint64_t until_deadline = deadline_ns - now_ns;
-            uint64_t wait_ns = until_fallback < until_deadline
-                               ? until_fallback : until_deadline;
-            wait_time.tv_sec = (time_t)(wait_ns / UINT64_C(1000000000));
-            wait_time.tv_usec = (suseconds_t)((wait_ns % UINT64_C(1000000000)) / 1000u);
-        } else {
-            uint64_t wait_ns = deadline_ns - now_ns;
-            wait_time.tv_sec = (time_t)(wait_ns / UINT64_C(1000000000));
-            wait_time.tv_usec = (suseconds_t)((wait_ns % UINT64_C(1000000000)) / 1000u);
-        }
-
-        ready = select(max_fd + 1, &read_fds, NULL, NULL, &wait_time);
-        if (ready < 0) {
-            if (errno == EINTR)
-                continue;
-            if (atomic_load(&t->stopped))
-                break;
-            sd_xq_set_error(t, "select() failed on Engine B DNS UDP paths");
-            return -1;
-        }
-        if (ready == 0)
-            continue;
-
-        for (i = 0u; i < t->path_count; ++i) {
-            uint8_t dns_response[SD_XQ_RUNTIME_DNS_MAX];
-            ssize_t received;
-            size_t response_len;
-            int processed;
-
-            if (t->paths[i].fd < 0 ||
-                !FD_ISSET(t->paths[i].fd, &read_fds))
-                continue;
-            received = recv(t->paths[i].fd, dns_response,
-                            sizeof(dns_response), 0);
-            if (received < 0) {
-                sd_xq_path_note_read_error(&t->paths[i], errno,
-                                           sd_xq_now_ns());
-                continue;
-            }
-            sd_xq_path_note_read_success(&t->paths[i],
-                                         sd_xq_now_ns());
-            if (sent_mask[i] == 0u || received < 12)
-                continue;
-            response_len = (size_t)received;
-            if ((((uint16_t)dns_response[0] << 8) |
-                 (uint16_t)dns_response[1]) != dns_id)
-                continue;
-
-            processed = sd_xq_process_answer(t, dns_response, response_len,
-                                               started_ns, has_data,
-                                               data_sequence);
-            if (processed == -2)
-                return -2;
-            if (processed == 1) {
-                /* Discard duplicate fanout replies; each query ID is single-use. */
-                size_t j;
-                for (j = 0u; j < t->path_count; ++j) {
-                    if (sent_mask[j] != 0u) {
-                        uint8_t discard[SD_XQ_RUNTIME_DNS_MAX];
-                        while (recv(t->paths[j].fd, discard, sizeof(discard),
-                                    MSG_DONTWAIT) > 0) {
-                        }
-                    }
-                }
-                return 1;
-            }
-        }
-    }
-
-    return atomic_load(&t->stopped) ? -1 : 0;
-}
-
 static int sd_xq_build_control_packet(sd_xq_tunnel *t,
                                       uint8_t *wire, size_t capacity,
                                       size_t *wire_len) {
@@ -1285,16 +1059,6 @@ static int sd_xq_build_control_packet(sd_xq_tunnel *t,
     sd_xq_pipeline_fill_sack(t, &packet, sack);
     return sd_xq_packet_build(&packet, wire, capacity, wire_len);
 }
-
-static int sd_xq_exchange_control(sd_xq_tunnel *t,
-                                  unsigned int timeout_ms) {
-    uint8_t wire[SD_XQ_RUNTIME_PACKET_MAX];
-    size_t wire_len = 0u;
-    if (sd_xq_build_control_packet(t, wire, sizeof(wire), &wire_len) != 0)
-        return -1;
-    return sd_xq_exchange(t, wire, wire_len, 0, 0u, timeout_ms);
-}
-
 
 /*
  * Windowed Engine B DATA pump.
@@ -1579,6 +1343,7 @@ static int sd_xq_pipeline_send_data(
 
     request.dns_id = dns_id;
     request.sequence = item->sequence;
+    request.has_data = 1;
     request.sent_at_ns = now_ns;
     request.deadline_ns = now_ns +
         (uint64_t)t->timeout_ms * UINT64_C(1000000);
@@ -1599,6 +1364,142 @@ static int sd_xq_pipeline_send_data(
     memcpy(request.query, query, query_len);
     request.active = 1;
     item->last_sent_at_ns = now_ns;
+    *request_slot = request;
+    return 0;
+}
+
+/*
+ * Control/SACK-only packets also use the global pending-DNS table. Runtime
+ * sockets are read exclusively by the per-path workers; the recvLoop handles
+ * their replies just like DATA-bearing DNS transactions.
+ */
+static int sd_xq_pipeline_send_control(sd_xq_tunnel *t,
+                                       unsigned int timeout_ms) {
+    uint8_t wire[SD_XQ_RUNTIME_PACKET_MAX];
+    uint8_t query[SD_XQ_RUNTIME_QUERY_MAX];
+    char carrier[SD_XQ_RUNTIME_CARRIER_MAX];
+    size_t wire_len = 0u;
+    size_t query_len = 0u;
+    size_t carrier_len = 0u;
+    uint16_t dns_id;
+    uint64_t now_ns;
+    sd_xq_path_plan plan;
+    size_t active_indices[SD_XQ_RUNTIME_MAX_PATHS];
+    size_t active_count = 0u;
+    size_t send_order[SD_XQ_RUNTIME_MAX_PATHS];
+    size_t send_count = 0u;
+    size_t next_send = 0u;
+    size_t i;
+    sd_xq_runtime_request request;
+    sd_xq_runtime_request *request_slot;
+
+    if (t == NULL || atomic_load(&t->stopped))
+        return -1;
+    request_slot = sd_xq_pipeline_find_free_request(t);
+    if (request_slot == NULL)
+        return 1;
+
+    now_ns = sd_xq_now_ns();
+    if (sd_xq_build_control_packet(t, wire, sizeof(wire), &wire_len) != 0 ||
+        sd_xq_pipeline_allocate_dns_id(t, &dns_id) != 0 ||
+        sd_xq_carrier_encode(t->client_id, dns_id, wire, wire_len,
+                             carrier, sizeof(carrier), &carrier_len) != 0 ||
+        sd_xq_dns_query_build(dns_id, t->qtype, carrier, carrier_len,
+                              t->domain_wire, t->domain_wire_len,
+                              query, sizeof(query), &query_len) != 0 ||
+        query_len < 27u || query_len - 27u > t->max_qname_wire) {
+        sd_xq_set_error(t, "could not construct Engine B control DNS query");
+        return -1;
+    }
+
+    {
+        sd_xq_path_state states[SD_XQ_RUNTIME_MAX_PATHS];
+        for (i = 0u; i < t->path_count; ++i)
+            states[i] = t->paths[i].state;
+        ++t->write_count;
+        if (sd_xq_paths_plan(states, t->path_count, t->write_count,
+                             now_ns, active_indices,
+                             SD_XQ_RUNTIME_MAX_PATHS, &active_count,
+                             &plan) != 0) {
+            sd_xq_set_error(t, "could not build Engine B control resolver plan");
+            return -1;
+        }
+        for (i = 0u; i < t->path_count; ++i)
+            t->paths[i].state = states[i];
+    }
+
+    if (plan.mode == SD_XQ_PATH_SEND_FANOUT) {
+        for (i = 0u; i < t->path_count; ++i)
+            send_order[send_count++] = i;
+    } else {
+        for (i = 0u; i < active_count; ++i) {
+            size_t index = 0u;
+            if (sd_xq_paths_attempt_index(active_indices, active_count,
+                                          plan.start_offset, i, &index) == 0)
+                send_order[send_count++] = index;
+        }
+        if (send_count == 0u) {
+            for (i = 0u; i < t->path_count; ++i)
+                send_order[send_count++] = i;
+        }
+    }
+
+    memset(&request, 0, sizeof(request));
+    for (i = 0u; i < send_count; ++i)
+        request.send_order[i] = (uint8_t)send_order[i];
+    request.send_count = (uint8_t)send_count;
+
+    if (plan.mode == SD_XQ_PATH_SEND_FANOUT) {
+        for (i = 0u; i < send_count; ++i) {
+            size_t path_index = send_order[i];
+            ssize_t sent = send(t->paths[path_index].fd,
+                                query, query_len, 0);
+            if (sent == (ssize_t)query_len)
+                request.sent_mask[path_index] = 1u;
+        }
+        next_send = send_count;
+    } else {
+        for (i = 0u; i < send_count; ++i) {
+            size_t path_index = send_order[i];
+            ssize_t sent = send(t->paths[path_index].fd,
+                                query, query_len, 0);
+            if (sent == (ssize_t)query_len) {
+                request.sent_mask[path_index] = 1u;
+                next_send = i + 1u;
+                break;
+            }
+        }
+    }
+
+    for (i = 0u; i < t->path_count; ++i) {
+        if (request.sent_mask[i] != 0u)
+            break;
+    }
+    if (i == t->path_count) {
+        sd_xq_set_error(t, "all Engine B resolver paths failed to send control DNS query");
+        return -1;
+    }
+
+    request.dns_id = dns_id;
+    request.has_data = 0;
+    request.sent_at_ns = now_ns;
+    request.deadline_ns = now_ns +
+        (uint64_t)timeout_ms * UINT64_C(1000000);
+    request.fallback_step_ms =
+        send_count > 1u ? timeout_ms / (unsigned int)send_count : timeout_ms;
+    if (request.fallback_step_ms < 100u)
+        request.fallback_step_ms = 100u;
+    request.next_fallback_ns = now_ns +
+        (uint64_t)request.fallback_step_ms * UINT64_C(1000000);
+    request.next_send = (uint8_t)next_send;
+    request.query_len = query_len;
+    request.query = (uint8_t *)malloc(query_len);
+    if (request.query == NULL) {
+        sd_xq_set_error(t, "could not allocate pending Engine B control DNS query");
+        return -1;
+    }
+    memcpy(request.query, query, query_len);
+    request.active = 1;
     *request_slot = request;
     return 0;
 }
@@ -1733,7 +1634,7 @@ static int sd_xq_pipeline_handle_rx_locked(
                 continue;
             result = sd_xq_process_answer(
                 t, event->data, event->length,
-                request->sent_at_ns, 1, request->sequence);
+                request->sent_at_ns, request->has_data, request->sequence);
             if (result < 0)
                 return result;
             if (result == 1) {
@@ -2074,14 +1975,14 @@ static void *sd_xq_tunnel_pump_main(void *context) {
         if (run_sender && first_pass_budget != 0u &&
             sd_xq_pipeline_can_transmit(t) && active_requests == 0u &&
             (active_items != 0u || t->sender.outstanding_count != 0u)) {
-            int control_result = sd_xq_exchange_control(t, 150u);
-            if (control_result < 0) {
+            int control_result = sd_xq_pipeline_send_control(t, 150u);
+            if (control_result != 0) {
                 sd_xq_tunnel_shutdown_locked(t);
                 pthread_mutex_unlock(&t->io_lock);
                 break;
             }
-            /* The control query has been sent even when its 150 ms response
-             * wait expires. Charge it like the other successful pump sends. */
+            /* The control DNS transaction is now pending in the global map.
+             * Charge the successful UDP send like every other pump packet. */
             --first_pass_budget;
             sd_xq_tunnel_note_pump_send(&work_credits,
                                         &baseline_send_available);
