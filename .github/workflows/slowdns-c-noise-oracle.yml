@@ -1,6 +1,7 @@
 name: SlowDNS-C Noise NK/KK, smux, and Engine B XQ build
 
 on:
+  push:
   workflow_dispatch:
 
 permissions:
