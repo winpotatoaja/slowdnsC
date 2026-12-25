@@ -115,7 +115,7 @@ Record each item in a single parity table with one of: **MATCH**, **MISMATCH**, 
 
 ### M2 — Close critical Noise and stream-contract gaps in C
 
-**Status: IN PROGRESS — source changes committed; integrated regression passed; first live C probe failed during AUTO DNS discovery before Noise. AUTO-level diagnostics are now added and await integrated validation.**
+**Status: BLOCKED at live DNS AUTO discovery — C runtime builds and integrated regression passes, but the supplied profile's suffix still returns authoritative NXDOMAIN for both official AUTO candidates. No Noise response is reached.**
 
 - Preserve the confirmed NK and KK implementations and their existing C/reference coverage.
 - Make the runnable Engine B client choose NK or KK explicitly; do not silently assume NK reproduces the inspected app-lock client. **Implemented:** probe supports `--noise-mode nk|kk`.
@@ -339,3 +339,21 @@ The workflow was fetched back from `main` after the commit and verified to conta
 The operator supplied an Engine B SSH profile whose `slowdns` suffix is the historical `ns-sgt.vipreem.my.id` and whose `slowdnskey` is a 64-hex-character public key. The SSH password and username are not copied into this repository or workflow. A one-time workflow used only the supplied suffix and public server key to run the native C probe with AUTO and Noise NK: [Run #51810099393](https://github.com/winpotatoaja/slowdnsC/actions/runs/51810099393).
 
 The one-time workflow file was removed from `main` immediately after the run was detected; the persistent parameterized live workflow remains `workflow_dispatch` only. At the time of this note, Run #51810099393 was still in progress, so no result is claimed. This profile uses a suffix already observed to return authoritative NXDOMAIN in the full 14-QTYPE sweep, so the expected first gate remains DNS AUTO discovery; inspect the run result before considering any C source change. The run uses NK only; if the server requires an app-lock KK client identity, that is a separate prerequisite and must be provided as an authorized operator-controlled key, never extracted from the APK.
+
+
+## Supplied profile live C result — 2026-12-25
+
+The supplied profile uses `slowdns=ns-sgt.vipreem.my.id` and a matching 64-hex `slowdnskey`. One native C run was executed with the exact suffix/key, resolver list `1.1.1.1,8.8.8.8`, AUTO and Noise NK: [Run #51810099393](https://github.com/winpotatoaja/slowdnsC/actions/runs/51810099393).
+
+Results:
+
+- Native `engineb-xq-probe` compiled successfully.
+- AUTO TXT: `udp_send=16/16`, `rx=16`, `id_match=16`, `rcode3=16`, `ANCOUNT=0`; no candidate accepted.
+- AUTO NULL: `udp_send=16/16`, `rx=16`, `id_match=16`, `rcode3=16`, `ANCOUNT=0`; no candidate accepted.
+- AUTO stopped with `Engine B AUTO discovery timed out for TXT and NULL`. Noise NK was never started; no XQ session, Noise authentication, smux stream, or SSH banner was achieved.
+
+This is consistent with the earlier direct authoritative 14-QTYPE sweep for the same suffix, where all fourteen query types returned authoritative NXDOMAIN. The run confirms the C client can send and receive correlated DNS responses through both configured resolver paths; it does not demonstrate an XQ/Noise implementation defect.
+
+**Decision:** M2 remains blocked by the DNS service for the supplied suffix. Do not change the C QNAME, official AUTO TXT → NULL order, response decoder, Noise, XQ, or smux code to accept NXDOMAIN. Do not rerun this unchanged suffix. The DNS/service operator must restore the Engine B wildcard/carrier handler or provide a different currently active `slowdns` suffix together with its matching `slowdnskey`.
+
+The run's one-time trigger workflow was deleted immediately after dispatch. The persistent parameterized live workflow remains manual-only. The roadmap was updated after this result; no C source was changed.
