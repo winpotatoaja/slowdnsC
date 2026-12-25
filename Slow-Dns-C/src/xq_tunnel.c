@@ -1081,7 +1081,52 @@ static int sd_xq_pipeline_is_delivered(
            (slot->flags & SD_XQ_TX_FLAG_SACKED) != 0u;
 }
 
-refresh multi request
+static size_t sd_xq_pipeline_refresh(
+    sd_xq_tunnel *t, sd_xq_runtime_tx *items, size_t item_count,
+    uint64_t now_ns, size_t *active_requests) {
+    size_t i;
+    size_t active_items = 0u;
+    size_t requests = 0u;
+
+    for (i = 0u; i < item_count; ++i) {
+        sd_xq_runtime_tx *item = &items[i];
+        size_t j;
+        if (!item->active)
+            continue;
+
+        for (j = 0u; j < SD_XQ_RUNTIME_REQUESTS_PER_TX; ++j) {
+            sd_xq_runtime_request *request = &item->requests[j];
+            if (request->active && now_ns >= request->deadline_ns) {
+                /*
+                 * Expire only the DNS transaction correlation. The XQ
+                 * sequence remains outstanding and is retransmitted only
+                 * through native ACK/SACK scheduling or a native tail probe.
+                 */
+                request->active = 0;
+                request->deadline_ns = 0u;
+            }
+        }
+
+        if (sd_xq_pipeline_is_delivered(t, item)) {
+            item->active = 0;
+            for (j = 0u; j < SD_XQ_RUNTIME_REQUESTS_PER_TX; ++j) {
+                item->requests[j].active = 0;
+                item->requests[j].deadline_ns = 0u;
+            }
+            continue;
+        }
+
+        ++active_items;
+        for (j = 0u; j < SD_XQ_RUNTIME_REQUESTS_PER_TX; ++j) {
+            if (item->requests[j].active)
+                ++requests;
+        }
+    }
+
+    if (active_requests != NULL)
+        *active_requests = requests;
+    return active_items;
+}
 
 static int sd_xq_pipeline_send_data(
     sd_xq_tunnel *t, sd_xq_runtime_tx *item,
