@@ -705,6 +705,9 @@ static int sd_xq_process_answer(sd_xq_tunnel *t,
     sd_xq_packet response;
     uint64_t now_ns = sd_xq_now_ns();
     uint64_t sample_ns;
+    uint64_t cumulatively_acked_before;
+    uint64_t selectively_acked_before;
+    uint64_t loss_candidates_before;
 
     /* Native unsupported detection counts pre-gate DNS NXDOMAIN answers. */
     if (!t->gate_open && wire != NULL && wire_len >= 4u &&
@@ -756,12 +759,19 @@ static int sd_xq_process_answer(sd_xq_tunnel *t,
                                               now_ns);
     }
 
+    cumulatively_acked_before = t->sender.cumulatively_acked;
+    selectively_acked_before = t->sender.selectively_acked;
+    loss_candidates_before = t->sender.loss_candidates;
     if (sd_xq_sender_on_ack(&t->sender, response.cumulative_ack,
                             response.sack_base, response.sack_bitmap,
                             response.sack_len) != 0) {
         sd_xq_set_error(t, "invalid XQ ACK/SACK state from DNS response");
         return -1;
     }
+    if (t->sender.cumulatively_acked != cumulatively_acked_before ||
+        t->sender.selectively_acked != selectively_acked_before ||
+        t->sender.loss_candidates != loss_candidates_before)
+        t->sender_pump_wakeup = 1;
 
     if ((response.flags & SD_XQ_FLAG_DATA) != 0u) {
         sd_xq_rx_result rx_result =
@@ -787,7 +797,6 @@ static int sd_xq_process_answer(sd_xq_tunnel *t,
 
     t->gate_open = 1;
     t->last_answer_at_ns = now_ns;
-    t->sender_pump_wakeup = 1;
     if (t->dns_srtt_ns != 0u)
         (void)sd_xq_upload_window_reply(&t->upload_window, now_ns,
                                         t->dns_srtt_ns);
@@ -1427,7 +1436,8 @@ static int sd_xq_tunnel_tick_locked(sd_xq_tunnel *t, uint64_t now_ns) {
 /*
  * Native timerLoop ticks every 25 ms. Resolver socket receive is owned by
  * the tunnel-lifetime sender pump; this thread owns only lifecycle guards.
- * trylock avoids delaying the pump while it processes DNS and XQ state.
+ * The blocking lock lets lifecycle checks run immediately after an active
+ * pump cycle releases its serialized sender/socket state.
  */
 static void *sd_xq_tunnel_timer_main(void *context) {
     sd_xq_tunnel *t = (sd_xq_tunnel *)context;
@@ -1436,11 +1446,10 @@ static void *sd_xq_tunnel_timer_main(void *context) {
         sd_xq_sleep_ns(UINT64_C(25000000));
         if (atomic_load(&t->timer_stop) || atomic_load(&t->stopped))
             break;
-        if (pthread_mutex_trylock(&t->io_lock) == 0) {
-            if (sd_xq_tunnel_tick_locked(t, sd_xq_now_ns()))
-                sd_xq_tunnel_shutdown_locked(t);
-            pthread_mutex_unlock(&t->io_lock);
-        }
+        pthread_mutex_lock(&t->io_lock);
+        if (sd_xq_tunnel_tick_locked(t, sd_xq_now_ns()))
+            sd_xq_tunnel_shutdown_locked(t);
+        pthread_mutex_unlock(&t->io_lock);
     }
     return NULL;
 }
@@ -1752,9 +1761,7 @@ static void *sd_xq_tunnel_pump_main(void *context) {
             &active_requests);
 
         if (run_sender && active_requests == 0u &&
-            (active_items != 0u ||
-             (t->outbound_head != NULL &&
-              t->sender.outstanding_count != 0u))) {
+            (active_items != 0u || t->sender.outstanding_count != 0u)) {
             int control_result = sd_xq_exchange_control(t, 150u);
             if (control_result < 0) {
                 sd_xq_tunnel_shutdown_locked(t);
@@ -1765,7 +1772,8 @@ static void *sd_xq_tunnel_pump_main(void *context) {
             continue;
         }
 
-        if (active_items == 0u && t->outbound_head == NULL) {
+        if (active_items == 0u && t->outbound_head == NULL &&
+            t->sender.outstanding_count == 0u && active_requests == 0u) {
             while (!atomic_load(&t->stopped) && t->outbound_head == NULL)
                 pthread_cond_wait(&t->work_cond, &t->io_lock);
             pthread_mutex_unlock(&t->io_lock);
