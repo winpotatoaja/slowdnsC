@@ -46,6 +46,7 @@ struct sd_xq_tunnel {
     pthread_mutex_t io_lock;
     int io_lock_ready;
     atomic_int stopped;
+    atomic_int peer_state;
     sd_xq_udp_path paths[SD_XQ_RUNTIME_MAX_PATHS];
     size_t path_count;
     uint8_t client_id[SD_XQ_CARRIER_CLIENT_ID_LEN];
@@ -622,6 +623,15 @@ static int sd_xq_process_answer(sd_xq_tunnel *t,
         }
     }
 
+    /*
+     * newXqTunnel calls xq.NewEndpoint with its state/counter option enabled.
+     * Native Endpoint.HandlePacket updates this stored bit for every accepted
+     * packet, after ACK/DATA handling; it does not use the received COUNTER
+     * value for deduplication or replay rejection.
+     */
+    atomic_store(&t->peer_state,
+                 (response.flags & SD_XQ_FLAG_STATE) != 0u ? 1 : 0);
+
     t->gate_open = 1;
     t->last_answer_at_ns = now_ns;
     if (t->dns_srtt_ns != 0u)
@@ -1078,6 +1088,7 @@ sd_xq_tunnel *sd_xq_tunnel_open(const char *resolvers_csv,
     if (t == NULL)
         return NULL;
     atomic_init(&t->stopped, 0);
+    atomic_init(&t->peer_state, 0);
     for (i = 0u; i < SD_XQ_RUNTIME_MAX_PATHS; ++i)
         t->paths[i].fd = -1;
 
@@ -1220,4 +1231,8 @@ size_t sd_xq_tunnel_max_payload(const sd_xq_tunnel *tunnel) {
 
 const char *sd_xq_tunnel_last_error(const sd_xq_tunnel *tunnel) {
     return tunnel != NULL ? tunnel->last_error : "invalid XQ tunnel";
+}
+
+int sd_xq_tunnel_peer_state(const sd_xq_tunnel *tunnel) {
+    return tunnel != NULL ? atomic_load(&tunnel->peer_state) : -1;
 }
