@@ -1173,7 +1173,7 @@ static int sd_xq_process_answer(sd_xq_tunnel *t,
     if (wire == NULL || wire_len < 12u) {
         if (t != NULL && t->diagnostic_trace) {
             fprintf(stderr,
-                    "XQTRACE RX_SHORT mono_ns=%llu path=%zu dns_len=%zu\\n",
+                    "XQTRACE RX_SHORT mono_ns=%llu path=%zu dns_len=%zu\n",
                     (unsigned long long)now_ns, path_index, wire_len);
         }
         return 0;
@@ -1184,7 +1184,7 @@ static int sd_xq_process_answer(sd_xq_tunnel *t,
         char peer[160];
         sd_xq_peer_text(t->paths[path_index].fd, peer, sizeof(peer));
         fprintf(stderr,
-                "XQTRACE RX_DNS mono_ns=%llu path=%zu peer=%s dns_id=%u dns_len=%zu dns_flags=0x%04x rcode=%u qd=%u an=%u ns=%u ar=%u request_has_data=%d request_seq=%u\\n",
+                "XQTRACE RX_DNS mono_ns=%llu path=%zu peer=%s dns_id=%u dns_len=%zu dns_flags=0x%04x rcode=%u qd=%u an=%u ns=%u ar=%u request_has_data=%d request_seq=%u\n",
                 (unsigned long long)now_ns, path_index, peer,
                 (unsigned int)dns_id, wire_len,
                 (unsigned int)(((unsigned int)wire[2] << 8) | wire[3]),
@@ -1238,7 +1238,7 @@ static int sd_xq_process_answer(sd_xq_tunnel *t,
         char peer[160];
         sd_xq_peer_text(t->paths[path_index].fd, peer, sizeof(peer));
         fprintf(stderr,
-                "XQTRACE RX_XQ mono_ns=%llu path=%zu peer=%s dns_id=%u request_has_data=%d request_seq=%u flags=0x%02x counter=%u ack=%u response_seq=%u response_data_len=%zu\\n",
+                "XQTRACE RX_XQ mono_ns=%llu path=%zu peer=%s dns_id=%u request_has_data=%d request_seq=%u flags=0x%02x counter=%u ack=%u response_seq=%u response_data_len=%zu\n",
                 (unsigned long long)now_ns, path_index, peer,
                 (unsigned int)dns_id, has_data,
                 (unsigned int)data_sequence,
@@ -1254,7 +1254,7 @@ static int sd_xq_process_answer(sd_xq_tunnel *t,
             char peer[160];
             sd_xq_peer_text(t->paths[path_index].fd, peer, sizeof(peer));
             fprintf(stderr,
-                    "Engine B XQ RX REJECT: dns_id=%u path=%zu peer=%s request_has_data=%d request_seq=%u qtype=%u flags=0x%02x counter=%u ack=%u data=%u data_len=%zu\\n",
+                    "Engine B XQ RX REJECT: dns_id=%u path=%zu peer=%s request_has_data=%d request_seq=%u qtype=%u flags=0x%02x counter=%u ack=%u data=%u data_len=%zu\n",
                     (unsigned int)dns_id, path_index, peer, has_data,
                     (unsigned int)data_sequence, (unsigned int)t->qtype,
                     (unsigned int)response.flags,
@@ -1644,7 +1644,7 @@ static int sd_xq_pipeline_send_data(
                 char peer[160];
                 sd_xq_peer_text(t->paths[path_index].fd, peer, sizeof(peer));
                 fprintf(stderr,
-                        "XQTRACE TX_DATA mono_ns=%llu dns_id=%u path=%zu peer=%s qtype=%u flags=0x%02x counter=%u ack=%u seq=%u payload_len=%zu payload_prefix=%s retransmission=%d tail_probe=%d\\n",
+                        "XQTRACE TX_DATA mono_ns=%llu dns_id=%u path=%zu peer=%s qtype=%u flags=0x%02x counter=%u ack=%u seq=%u payload_len=%zu payload_prefix=%s retransmission=%d tail_probe=%d\n",
                         (unsigned long long)now_ns, (unsigned int)dns_id,
                         path_index, peer, (unsigned int)t->qtype,
                         (unsigned int)packet.flags,
@@ -1969,7 +1969,7 @@ static int sd_xq_pipeline_handle_rx_locked(
             char peer[160];
             sd_xq_peer_text(path->fd, peer, sizeof(peer));
             fprintf(stderr,
-                    "XQTRACE RX_UNMATCHED mono_ns=%llu path=%zu peer=%s dns_id=%u dns_len=%zu dns_flags=0x%04x\\n",
+                    "XQTRACE RX_UNMATCHED mono_ns=%llu path=%zu peer=%s dns_id=%u dns_len=%zu dns_flags=0x%04x\n",
                     (unsigned long long)event->received_at_ns,
                     path_index, peer, (unsigned int)response_id,
                     event->length,
@@ -1980,7 +1980,7 @@ static int sd_xq_pipeline_handle_rx_locked(
         char peer[160];
         sd_xq_peer_text(path->fd, peer, sizeof(peer));
         fprintf(stderr,
-                "XQTRACE RX_SHORT mono_ns=%llu path=%zu peer=%s dns_len=%zu\\n",
+                "XQTRACE RX_SHORT mono_ns=%llu path=%zu peer=%s dns_len=%zu\n",
                 (unsigned long long)event->received_at_ns,
                 path_index, peer, event->length);
     }
@@ -2336,6 +2336,8 @@ static void *sd_xq_tunnel_pump_main(void *context) {
 
         if (run_sender && first_pass_budget != 0u &&
             sd_xq_pipeline_can_transmit(t) && active_requests == 0u &&
+            (!t->diagnostic_single_flight ||
+             t->sender.outstanding_count == 0u) &&
             (active_items != 0u || t->sender.outstanding_count != 0u)) {
             int control_result = sd_xq_pipeline_send_control(t, t->timeout_ms);
             if (control_result != 0) {
@@ -2601,7 +2603,7 @@ sd_xq_tunnel *sd_xq_tunnel_open(const char *resolvers_csv,
                            "%02x", (unsigned int)t->client_id[client_index]);
         }
         fprintf(stderr,
-                "XQTRACE SESSION mono_ns=%llu client_id=%s qtype=%u single_flight=%s maxout=%zu\\n",
+                "XQTRACE SESSION mono_ns=%llu client_id=%s qtype=%u single_flight=%s maxout=%zu\n",
                 (unsigned long long)sd_xq_now_ns(), client_id_hex,
                 (unsigned int)t->qtype,
                 t->diagnostic_single_flight ? "yes" : "no",
@@ -2609,7 +2611,7 @@ sd_xq_tunnel *sd_xq_tunnel_open(const char *resolvers_csv,
     }
     if (t->diagnostic_single_flight) {
         fprintf(stderr,
-                "XQ diagnostic single-flight enabled: next DATA waits for cumulative ACK of current DATA.\\n");
+                "XQ diagnostic single-flight enabled: next DATA waits for cumulative ACK of current DATA.\n");
     }
 
     if (sd_xq_sender_init(&t->sender, 0u, window_size) != 0) {
@@ -2773,7 +2775,7 @@ static void sd_xq_log_response_diagnostics(const sd_xq_tunnel *tunnel) {
     for (rcode = 1u; rcode < 16u; ++rcode) {
         if (tunnel->diag_dns_rcode[rcode] != 0u) {
             fprintf(stderr,
-                    "Engine B DNS/XQ RX diagnostic: RCODE=%u correlated_responses=%llu\\n",
+                    "Engine B DNS/XQ RX diagnostic: RCODE=%u correlated_responses=%llu\n",
                     rcode,
                     (unsigned long long)tunnel->diag_dns_rcode[rcode]);
             have_diagnostics = 1;
@@ -2781,39 +2783,39 @@ static void sd_xq_log_response_diagnostics(const sd_xq_tunnel *tunnel) {
     }
     if (tunnel->diag_dns_truncated != 0u) {
         fprintf(stderr,
-                "Engine B DNS/XQ RX diagnostic: truncated=%llu\\n",
+                "Engine B DNS/XQ RX diagnostic: truncated=%llu\n",
                 (unsigned long long)tunnel->diag_dns_truncated);
         have_diagnostics = 1;
     }
     if (tunnel->diag_dns_decode_reject != 0u) {
         fprintf(stderr,
                 "Engine B DNS/XQ RX diagnostic: dns_decode_reject=%llu "
-                "(question/name/owner/type/RDATA or malformed envelope)\\n",
+                "(question/name/owner/type/RDATA or malformed envelope)\n",
                 (unsigned long long)tunnel->diag_dns_decode_reject);
         have_diagnostics = 1;
     }
     if (tunnel->diag_empty_carrier != 0u) {
         fprintf(stderr,
-                "Engine B DNS/XQ RX diagnostic: empty_carrier=%llu\\n",
+                "Engine B DNS/XQ RX diagnostic: empty_carrier=%llu\n",
                 (unsigned long long)tunnel->diag_empty_carrier);
         have_diagnostics = 1;
     }
     if (tunnel->diag_invalid_xq_packet != 0u) {
         fprintf(stderr,
-                "Engine B DNS/XQ RX diagnostic: invalid_xq_packet=%llu\\n",
+                "Engine B DNS/XQ RX diagnostic: invalid_xq_packet=%llu\n",
                 (unsigned long long)tunnel->diag_invalid_xq_packet);
         have_diagnostics = 1;
     }
     if (tunnel->diag_xq_reject != 0u) {
         fprintf(stderr,
-                "Engine B DNS/XQ RX diagnostic: xq_reject=%llu\\n",
+                "Engine B DNS/XQ RX diagnostic: xq_reject=%llu\n",
                 (unsigned long long)tunnel->diag_xq_reject);
         have_diagnostics = 1;
     }
     if (have_diagnostics)
         fprintf(stderr,
                 "Engine B DNS/XQ RX diagnostic: invalid replies were not "
-                "accepted as ACK or DATA; pending requests expired/retried normally.\\n");
+                "accepted as ACK or DATA; pending requests expired/retried normally.\n");
 }
 
 void sd_xq_tunnel_close(sd_xq_tunnel *tunnel) {
