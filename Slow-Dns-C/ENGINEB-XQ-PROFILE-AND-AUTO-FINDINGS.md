@@ -64,7 +64,7 @@ Static disassembly of `main.chooseRecordType`, its helper goroutines, `dns.Messa
 
 1. Candidate QTYPEs are attempted **sequentially**, in this exact order: 16 (TXT), then 10 (NULL). It is not a parallel race and does not probe all fourteen explicit QTYPEs.
 2. Each candidate starts with a fresh 17-byte value from `crypto/rand.Read`. The first two bytes form the big-endian DNS transaction ID.
-3. All 17 bytes are encoded with padded RFC 4648 Base32 and converted to lowercase. A 17-byte input yields one 32-octet QNAME label: 28 Base32 data characters followed by four `=` padding characters.
+3. The original static reconstruction inferred padded Base32 and a 32-octet label from the encoding path, but this was not backed by an Android packet capture. That inference is superseded for the active server behavior by a direct padded/unpadded DNS A/B result reported on 2026-12-25: the 28-character lowercase Base32 label without `=` receives NOERROR with one answer, while appending four `=` produces NXDOMAIN. The operational AUTO QNAME used by the C client must therefore be 28 Base32 data characters with no padding. The exact APK call-site configuration remains pending byte-for-byte Android capture.
 4. The probe QNAME is that randomized label followed directly by the configured nameserver suffix. **There is no normal XQ carrier label `0` in this discovery QNAME.**
 5. The query sets RD, one question, candidate QTYPE, QCLASS=IN, and one empty EDNS OPT RR with advertised UDP payload size 1232.
 6. A five-second timer is used for each candidate. A response is accepted only when native `dns.DecodeTunnelResponse` can decode it: a non-truncated NOERROR response, one matching question/QTYPE/name, and exactly one answer with matching owner, RR type, and IN class. TXT RDATA is decoded as TXT strings; NULL RDATA is consumed raw.
@@ -76,13 +76,25 @@ The literal Engine B labels remain separate from DNS RR names: `1FT5` maps to QT
 
 ## 5. C implementation status
 
-The host-only C runtime now accepts `AUTO` in `sd_xq_tunnel_open()`. It builds the same padded lowercase 17-byte Base32 probe label, derives the DNS ID from the first two random bytes, omits the normal `0` carrier label, emits the empty OPT with UDP size 1232, and probes QTYPE 16 then 10 with a five-second deadline per candidate.
+The host-only C runtime accepts `AUTO` in `sd_xq_tunnel_open()`. Its current implementation builds an unpadded 28-character lowercase Base32 label from 17 random bytes, derives the DNS ID from the first two random bytes, omits the normal `0` carrier label, emits the empty OPT with UDP size 1232, and probes QTYPE 16 then 10 with a five-second deadline per candidate. This wire shape follows the reported active-server A/B result; exact APK byte parity still requires a packet capture.
 
 The selector sends the discovery query over the currently initialized resolver paths and ignores responses with a different transaction ID or a DNS decode failure. A separate exact-question decoder mode validates the complete randomized QNAME; it does not change the suffix-matching mode used by ordinary XQ carrier responses. A successfully decoded AUTO probe is treated as QTYPE discovery only: its RDATA is not parsed as an XQ packet. The selected QTYPE is then used by the existing normal XQ query path.
 
 This is a source-level implementation of the recovered client behavior. It has **not** been rebuilt, run through regression/sanitizer CI, or confirmed against a live Engine B server in this phase. It must not be treated as proof of interoperability. The C implementation applies the recovered 1-based resolver-path planner: the first write fans out while no path is known healthy, then subsequent writes use recently responsive paths with ordered fallback. Any received datagram updates path health even when DNS decoding rejects it. Full native per-path error classification/cooldown behavior remains a separate parity item.
 
 Do not replace this chooser with a fixed TXT choice, a full QTYPE sweep, or a generic fallback policy.
+
+## 6. Operational AUTO encoding correction — 2026-12-25
+
+A live-server differential result reported by Grok compared the same 17-byte Base32 input in two QNAME forms against the delegated Engine B DNS service:
+
+- 28 lowercase Base32 characters without padding: NOERROR with exactly one TXT answer whose RDATA is `00`; the corresponding NULL query returns NOERROR with one zero-length RDATA.
+- The same 28 data characters followed by four `=`: NXDOMAIN.
+- A 32-character Base32 form without `=` also reportedly receives NOERROR.
+
+This directly contradicts the earlier padded-AUTO assumption and explains the C probe's matching-ID NXDOMAIN responses. The C code has now been changed to 28 unpadded characters. The report is a server-side A/B observation, not yet an Android app PCAP; the exact APK implementation path remains an evidence gap.
+
+The C exact-question decoder accepts a valid TXT character-string RDATA of one zero-length string (`00`) and yields a zero-byte decoded payload. AUTO selection treats successful DNS decoding as discovery only and intentionally does not parse that payload as an XQ packet. An empty decoded payload is therefore a valid AUTO discovery result, not a failed XQ response.
 
 ## 6. Evidence boundary
 
