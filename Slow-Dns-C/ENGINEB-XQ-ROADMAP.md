@@ -420,3 +420,19 @@ The harness now obtains an ephemeral loopback TCP port from the operating system
 - The existing Noise oracle Go module remains unchanged and isolated.
 
 The next integrated validation is [Run #51813486798](https://github.com/winpotatoaja/slowdnsC/actions/runs/51813486798). It was detected as in progress; no result is claimed. The workflow trigger has again been restored to `workflow_dispatch` only.
+
+## Engine B AUTO padding mismatch — 2026-12-25
+
+A direct server differential reported by Grok isolates the earlier C AUTO failure to the leftmost QNAME label:
+
+- 17 random bytes encoded as 28 lowercase Base32 characters without padding: server responds NOERROR with one TXT answer (`RDATA 00`); NULL responds NOERROR with an empty RDATA.
+- Appending four `=` characters to the same 28 data characters: server responds NXDOMAIN.
+- A padded label is therefore not a valid probe for this active server, even though the earlier static reconstruction inferred it.
+
+The earlier NXDOMAIN runs (#51807960512 and #51810099393) used padded QNAMEs. They established that those exact padded names were rejected; they did not establish that the zone/handler was dead. This corrects the earlier roadmap conclusion that the suffix was not serving Engine B carrier data.
+
+**C change now applied:** `sd_xq_base32_encode_auto()` emits 28 lowercase Base32 characters with no `=`; the QNAME label-length octet is 28. The 17-byte input, first-two-byte big-endian DNS ID, TXT→NULL order, no-`0` discovery QNAME, RD/QD/QCLASS, and EDNS 1232 are unchanged. The DNS preflight workflows now generate the same unpadded form.
+
+The DNS decoder already accepts the empty TXT string RDATA `00` and the empty NULL RDATA as successful zero-byte discovery results. AUTO selection does not require a nonempty XQ payload at this stage.
+
+A deterministic regression test has been added for the exact 28-character output and the resulting DNS envelope. A source-integrated workflow now runs it alongside the Engine B runtime compile, XQ stress, and smux reference check. The next live C attempt must use the same current profile suffix/key and public resolvers, with NK initially; only after AUTO accepts should later XQ REJECT/Noise behavior be assessed as a separate stage. Do not run another 14-QTYPE sweep or treat an empty AUTO RDATA as failure.
