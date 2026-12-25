@@ -7,9 +7,13 @@
 The Go client under `../Slow-Dns` is not the implementation target for this work. It may be used only as a narrow reference/oracle where that adds evidence.
 
 
-The Go client under `../Slow-Dns` remains the protocol reference and stable fallback. This C implementation keeps the same user-facing executable name: **`slowdns`**.
+The feature, CLI and build notes below describe the **existing legacy DNSTT/KCP path**. They are not the Engine B XQ implementation and must not be used as its completion criteria. The Go client under `../Slow-Dns` is not a development target; consult it only as a narrow reference/oracle when a specific protocol question requires it.
 
-## Implemented
+## Existing legacy DNSTT/KCP path
+
+This path keeps the same user-facing executable name: **`slowdns`**.
+
+### Implemented
 
 - legacy DNSTT carrier framing: ClientID, E3 data / E8 poll markers, random padding, one-byte KCP datagram size, Base32 carriers and the custom compact Base64 carrier for NULL.
 - UDP DNS transport supporting AUTO, NS, CNAME, NULL, MX, TXT and SRV; supported RR metadata and payload codecs are centralized in `src/carrier_registry.c`.
@@ -19,7 +23,7 @@ The Go client under `../Slow-Dns` remains the protocol reference and stable fall
 - KCP with 10 ms update worker, 512/512 windows, stream mode, immediate ACK flush and the native nodelay profile.
 - Noise_NK_25519_ChaChaPoly_BLAKE2s and smux v2 implementation, with the existing C/Go interoperability coverage.
 
-## Build and run
+### Legacy build and run
 
 The standalone build and OpenWrt package both produce the same executable name, `slowdns`:
 
@@ -33,7 +37,7 @@ QTYPE can be `auto`, `ns`, `cname`, `null`, `mx`, `txt` or `srv`. AUTO is the de
 
 The OpenWrt package defined in this directory installs `/usr/bin/slowdns`. No LuCI, init, supervisor or `package/passwall-ssh` files are changed by the C implementation work.
 
-## Operational behavior
+### Legacy operational behavior
 
 - The local TCP listener stays bound while the client retries a failed tunnel session.
 - Failed initial handshakes and disconnected sessions are retried with exponential backoff from 1 to 30 seconds; the backoff resets after a session remains established for at least 30 seconds.
@@ -41,6 +45,6 @@ The OpenWrt package defined in this directory installs `/usr/bin/slowdns`. No Lu
 - KCP dead-link detection marks a session failed when the peer stops acknowledging retransmissions.
 - Each accepted local TCP connection receives its own smux v2 stream; TCP EOF is forwarded as smux FIN.
 
-## Validation status
+### Legacy validation status
 
-The repository tests cover QTYPE parsing, probe order, MTU calculation, the C/Go DNS echo transport, KCP, Noise, smux and the local TCP tunnel. The real DNS account/server still requires a separate end-to-end validation before this C build should replace a known-good Go deployment.
+The repository tests cover QTYPE parsing, probe order, MTU calculation, the C/Go DNS echo transport, KCP, Noise, smux and the local TCP tunnel for the legacy path. These results do not establish Engine B XQ interoperability. Engine B acceptance criteria and current evidence are tracked only in [ENGINEB-XQ-ROADMAP.md](ENGINEB-XQ-ROADMAP.md).
