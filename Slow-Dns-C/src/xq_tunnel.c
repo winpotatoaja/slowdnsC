@@ -1725,11 +1725,13 @@ static void *sd_xq_tunnel_recv_main(void *context) {
 
         pthread_mutex_lock(&t->udp_rx_lock);
 #ifdef SD_XQ_TESTING
-        while (t->test_rx_paused && !atomic_load(&t->stopped))
+        while ((t->test_rx_paused || t->udp_rx_head == NULL) &&
+               !atomic_load(&t->stopped))
             pthread_cond_wait(&t->udp_rx_cond, &t->udp_rx_lock);
-#endif
+#else
         while (t->udp_rx_head == NULL && !atomic_load(&t->stopped))
             pthread_cond_wait(&t->udp_rx_cond, &t->udp_rx_lock);
+#endif
         events = t->udp_rx_head;
         t->udp_rx_head = NULL;
         t->udp_rx_tail = NULL;
