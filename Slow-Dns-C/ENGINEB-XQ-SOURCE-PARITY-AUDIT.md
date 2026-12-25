@@ -149,3 +149,35 @@ The workflow was rewritten to use a straightforward IPv4 filter and explicitly q
 [Run #51805193884](https://github.com/winpotatoaja/slowdnsC/actions/runs/51805193884) ran the repaired candidate workflow against `ns-sgt.vipreem.my.id`. The parent zone `vipreem.my.id` remains healthy under Cloudflare, and the historical peer host resolves to `129.226.95.101`. The suffix apex returns authoritative `NXDOMAIN` (AA flag) directly from that IP for NS/A/SOA, and fresh AUTO-style TXT and NULL carrier QNAMEs also return authoritative `NXDOMAIN`. Cloudflare and Google recursive resolvers return the same negative results.
 
 Thus `129.226.95.101` is reachable as a DNS responder but is not serving the historical Engine B suffix/carrier data. Along with the direct NXDOMAIN evidence for `ns-hyper.sunekvpn.cc.cd` in [Run #51801033979](https://github.com/winpotatoaja/slowdnsC/actions/runs/51801033979), both known test suffixes are now ruled out for the live AUTO path. Stop probing those endpoints. Wait for a verified active Engine B profile (`slowdns` suffix and matching `slowdnskey`) or a server-side DNS restoration before another native C live attempt. No protocol-layer C change is supported by these failures.
+
+## Independent Gemini audit follow-up — 2026-12-25
+
+A second-source review was supplied and then checked against the current C source and repository research artifacts. The following distinctions are now authoritative for the next implementation stage.
+
+### DNS/AUTO interpretation
+
+- The supplied-profile C run [#51810099393](https://github.com/winpotatoaja/slowdnsC/actions/runs/51810099393) received matching DNS IDs but RCODE=NXDOMAIN and ANCOUNT=0 for both AUTO candidates. The native runtime therefore stopped before opening XQ/Noise. This run does not provide evidence about Noise authentication, smux, or SSH.
+- The AUTO query builder and decoder remain source-level matches to the recovered contract: TXT then NULL, 17 random bytes, padded lowercase Base32, DNS ID from the first two bytes, no ordinary carrier label `0`, and EDNS UDP size 1232. This is not a byte-for-byte comparison against a live Android capture; do not upgrade source parity to live-wire proof.
+- `research-artifacts/apk-inspection/engine-b/delegation-finding-20261223.md` confirms that a captured parent-zone referral previously delegated `ns-sgt.vipreem.my.id` to `sgt.vipreem.my.id`, with glue `129.226.95.101`. The historical target was therefore not merely inferred from the SSH hostname A record. The current delegation must nevertheless be re-read from the parent authoritative servers; an old referral is not proof of the current target.
+- The related `live-noise-all-qtypes-poll-results.md` records 168 earlier polls, with **zero XQ ACKs, zero XQ response DATA packets, and zero authenticated Noise replies**. Its `EMPTY_XQ_PAYLOAD` and `SERVER_SENTINEL_DNSTT_INVALID` classes are not valid XQ replies. Thus prior NOERROR responses do not establish that the historical endpoint was successfully carrying Engine B traffic before the later NXDOMAIN observations.
+- Current root cause remains unresolved between live delegation/service state, Android-versus-Actions resolver/network path, source-IP policy, or an as-yet-unobserved packet difference. The user's observation that the Android Engine B client works is important, but the exact resolver and packet path have not yet been captured.
+
+### Source corrections applied after the audit
+
+The following confirmed source defects were fixed on `main`:
+
+| Commit | File | Correction |
+|---|---|---|
+| `7e49679f25f885ee04c8c01a40961f3c9e3552fd` | `src/smux_v2.c` | `put_le32()` now writes all four little-endian bytes. |
+| `2d8b92c7d6798a8b7f51d59de7a80c52dee9cee0` | `src/xq_tunnel.c` | Control/SACK DNS requests now use the configured runtime timeout instead of a hardcoded 150 ms. |
+| `1488997c2c5cc1a51b4fd800fa23d83c9cec9bcc` | `src/engineb_xq_probe.c` | The probe generates a process-local random 3-byte `SC_DEVICE_TAG` when the environment does not already provide one, matching the Android launcher shape. |
+
+These fixes address post-AUTO/runtime risks. None can turn an NXDOMAIN/ANCOUNT=0 AUTO response into a carrier answer. The AUTO query builder, official TXT→NULL selection, decoder acceptance, and Noise write boundary were deliberately left unchanged.
+
+### Noise identity caveat
+
+The inspected 1FTunnel v0.7.26 XQ path selects KK when its baked app identity is available; the C probe still defaults to NK and supports KK only when an operator supplies an authorized client identity. The server's strict-versus-fallback policy is not established by the NXDOMAIN run. Do not extract or reconstruct the APK private key, and do not change the C default to KK without an authorized matching key. Revisit this only after a valid AUTO carrier response reaches the XQ/Noise stage.
+
+### Next evidence gate
+
+Do not repeat the 14-QTYPE sweep or rerun the unchanged profile through the same GitHub Actions resolver set. The decisive experiment is a time-correlated packet capture from the Android process `com.oneftunnel.app` while the known-good profile connects, with the exact C probe run through the same network and actual resolver endpoint. Capture the initial AUTO query/response, any DNS bootstrap or DoH/DoT traffic, and the first XQ query/response. Compare QNAME bytes, QTYPE, destination, flags, EDNS, response sections, and the first XQ packet. Do not share the profile password or private keys with the capture.
