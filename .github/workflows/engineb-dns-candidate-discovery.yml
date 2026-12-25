@@ -48,36 +48,36 @@ jobs:
           for resolver in "${resolvers[@]}"; do
             echo
             echo "===== Recursive resolver ${resolver}: parent NS ====="
-            parent_ns="$(dig @"${resolver}" "${parent}" NS +time=3 +tries=1 +short 2>/dev/null | sed 's/\\.$//' | sort -u || true)"
+            parent_ns="$(dig @"${resolver}" "${parent}" NS +time=3 +tries=1 +short 2>/dev/null | sed 's/\.$//' | sort -u || true)"
             if [ -z "${parent_ns}" ]; then
               echo "No parent NS records returned by ${resolver}."
               continue
             fi
-            printf '%s\\n' "${parent_ns}"
+            printf '%s\n' "${parent_ns}"
 
             while IFS= read -r parent_server; do
               [ -n "${parent_server}" ] || continue
-              parent_ips="$(dig @"${resolver}" "${parent_server}" A +time=3 +tries=1 +short 2>/dev/null | grep -E '^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$' | sort -u || true)"
+              parent_ips="$(dig @"${resolver}" "${parent_server}" A +time=3 +tries=1 +short 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | sort -u || true)"
               while IFS= read -r parent_ip; do
                 [ -n "${parent_ip}" ] || continue
                 echo
                 echo "===== Referral from parent authoritative server ${parent_server} (${parent_ip}) ====="
                 referral="$(dig @"${parent_ip}" "${suffix}" NS +norecurse +time=3 +tries=1 +noall +comments +answer +authority +additional 2>&1 || true)"
-                printf '%s\\n' "${referral}"
+                printf '%s\n' "${referral}"
 
-                delegated_ns="$(printf '%s\\n' "${referral}" | awk 'toupper($4) == "NS" {print $5}' | sed 's/\\.$//' | sort -u)"
+                delegated_ns="$(printf '%s\n' "${referral}" | awk 'toupper($4) == "NS" {print $5}' | sed 's/\.$//' | sort -u)"
                 if [ -z "${delegated_ns}" ]; then
                   echo "No delegated NS target found in this parent referral."
                   continue
                 fi
-                printf '%s\\n' "${delegated_ns}"
+                printf '%s\n' "${delegated_ns}"
 
                 while IFS= read -r ns_host; do
                   [ -n "${ns_host}" ] || continue
-                  glue_ips="$(printf '%s\\n' "${referral}" | awk -v owner="${ns_host}." 'tolower($1) == tolower(owner) && toupper($4) == "A" {print $5}' | grep -E '^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$' | sort -u || true)"
+                  glue_ips="$(printf '%s\n' "${referral}" | awk -v owner="${ns_host}." 'tolower($1) == tolower(owner) && toupper($4) == "A" {print $5}' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | sort -u || true)"
                   ns_ips="${glue_ips}"
                   if [ -z "${ns_ips}" ]; then
-                    ns_ips="$(dig @"${resolver}" "${ns_host}" A +time=3 +tries=1 +short 2>/dev/null | grep -E '^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$' | sort -u || true)"
+                    ns_ips="$(dig @"${resolver}" "${ns_host}" A +time=3 +tries=1 +short 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | sort -u || true)"
                   fi
                   if [ -z "${ns_ips}" ]; then
                     echo "No IPv4 glue or recursive address for delegated NS ${ns_host}."
