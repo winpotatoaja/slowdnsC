@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Wpedantic
 CPPFLAGS += -Ivendor/kcp
 .PHONY: test clean engineb-xq-runtime
-all: build/test_blake2s build/slowdns build/test_httpcustom build/test_autosc_carriers build/test_autosc_dns build/test_autosc_udp_interop build/test_autosc_go_udp_client build/autosc_reference_server build/test_autosc_calibration build/test_xq_packet build/test_xq_receiver build/test_xq_sender build/test_xq_endpoint build/test_xq_paths build/test_xq_upload_window build/test_xq_record_type build/test_xq_carrier build/test_xq_qname build/test_xq_dns_query build/test_xq_dns_response build/test_httpcustom_udp build/test_kcp build/test_kcp_interop build/test_kcp_tunnel build/test_noise_kcp build/test_noise build/test_smux build/test_smux_session build/test_smux_keepalive
+all: build/test_blake2s build/slowdns build/test_httpcustom build/test_autosc_carriers build/test_autosc_dns build/test_autosc_udp_interop build/test_autosc_go_udp_client build/autosc_reference_server build/test_autosc_calibration build/test_xq_packet build/test_xq_receiver build/test_xq_sender build/test_xq_endpoint build/test_xq_paths build/test_xq_upload_window build/test_xq_record_type build/test_xq_carrier build/test_xq_qname build/test_xq_dns_query build/test_xq_dns_response build/test_httpcustom_udp build/test_kcp build/test_kcp_interop build/test_kcp_tunnel build/test_noise_kcp build/test_noise build/test_noise_kk build/test_smux build/test_smux_session build/test_smux_keepalive
 
 test: all
 	./build/test_blake2s
@@ -30,6 +30,7 @@ test: all
 	./tests/run_kcp_tunnel_loopback.sh
 	./tests/run_noise_kcp_interop.sh
 	./tests/run_noise_interop.sh
+	./tests/run_noise_kk_interop.sh
 	./tests/run_smux_interop.sh
 	sh ./tests/run_smux_session_interop.sh
 	./build/test_smux_keepalive
