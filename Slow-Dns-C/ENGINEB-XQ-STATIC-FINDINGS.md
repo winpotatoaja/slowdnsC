@@ -281,7 +281,7 @@ The static inspection completed here does **not** yet establish:
 1. Server-side meaning of the XQ packet counter. The inspected client increments and emits it but does not consume it in `HandlePacket`; DNS request correlation instead uses the separate DNS transaction ID.
 2. The downstream effect of the stored peer-state boolean, and whether server-side COUNTER, STATE, or REJECT semantics differ from this client implementation.
 3. Every transition in the sender slot lifecycle, complete congestion/pacing adaptation, and how concurrent ACK/timer paths interact under load. The native RTO defaults, 60-second outstanding-slot close guard, and initial unsupported-detection thresholds are now recovered.
-4. The full resolver-path failure/cooldown policy and all error-classification branches in the receive loop.
+4. Concurrent resolver receive-worker behavior under multiple simultaneous path failures and the exact outer read-loop/channel shutdown interactions. Per-path `net.ErrClosed` classification, non-closed read retry, 100 ms–2 s exponential backoff, last-response reset, and 15-second path re-eligibility are now recovered.
 5. Verify the Engine B server's matching Noise/smux settings and exercise the full DNS carrier → XQ → Noise NK → smux v2 path against that server. Client-side Noise NK, framing, chunk size, smux version, and smux buffer/keepalive settings are now statically recovered.
 
 These still need recovery before claiming a compatible XQ reliability state machine. The host-side C tests establish regression/sanitizer safety for the modeled subset; they do not establish Engine B wire interoperability.
