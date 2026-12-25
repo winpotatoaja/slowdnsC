@@ -2385,12 +2385,10 @@ static void sd_xq_tunnel_shutdown_locked(sd_xq_tunnel *tunnel) {
         pthread_cond_broadcast(&tunnel->rx_cond);
     if (tunnel->udp_rx_cond_ready)
         pthread_cond_broadcast(&tunnel->udp_rx_cond);
-    for (i = 0u; i < tunnel->path_count; ++i) {
-        if (tunnel->paths[i].fd >= 0) {
-            close(tunnel->paths[i].fd);
-            tunnel->paths[i].fd = -1;
-        }
-    }
+    /*
+     * Reader workers may still be inside poll()/recv(). Keep descriptor
+     * numbers stable until sd_xq_tunnel_close() has joined every worker.
+     */
 }
 
 void sd_xq_tunnel_shutdown(sd_xq_tunnel *tunnel) {
