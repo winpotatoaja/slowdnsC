@@ -1,14 +1,28 @@
-name: SlowDNS-C Noise NK/KK and smux regression
+name: SlowDNS-C Noise NK/KK, smux, and Engine B XQ build
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/slowdns-c-noise-oracle.yml"
+      - "Slow-Dns-C/Makefile"
+      - "Slow-Dns-C/src/noise.c"
+      - "Slow-Dns-C/src/engineb_xq_session.c"
+      - "Slow-Dns-C/src/xq_tunnel.c"
+      - "Slow-Dns-C/include/noise.h"
+      - "Slow-Dns-C/include/engineb_xq_session.h"
+      - "Slow-Dns-C/tests/noise_kk_server.go"
+      - "Slow-Dns-C/tests/test_noise_kk.c"
+      - "Slow-Dns-C/tests/run_noise_kk_interop.sh"
 
 permissions:
   contents: read
 
 jobs:
   noise-oracle:
-    name: C Noise NK/KK and smux v2 keepalive regression
+    name: C Noise NK/KK, smux v2, and Engine B XQ integrated build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -37,3 +51,6 @@ jobs:
 
       - name: Run smux v2 keepalive interval and timeout regression
         run: ./Slow-Dns-C/build/test_smux_keepalive
+
+      - name: Compile integrated Engine B XQ runtime
+        run: make -C Slow-Dns-C engineb-xq-runtime
