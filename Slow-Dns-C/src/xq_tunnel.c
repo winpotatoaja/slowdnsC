@@ -34,7 +34,6 @@
 #define SD_XQ_RUNTIME_CARRIER_MAX 2048u
 #define SD_XQ_RUNTIME_SACK_BYTES 8u
 #define SD_XQ_RUNTIME_DEFAULT_TIMEOUT_MS 2500u
-#define SD_XQ_RUNTIME_DEFAULT_RETRIES 3u
 #define SD_XQ_RUNTIME_RX_LIMIT (4u * 1024u * 1024u)
 
 #define SD_XQ_READ_BACKOFF_INITIAL_NS UINT64_C(100000000)
@@ -59,8 +58,6 @@ typedef struct sd_xq_runtime_request {
     uint8_t send_count;
     uint8_t next_send;
     uint8_t sent_mask[SD_XQ_RUNTIME_MAX_PATHS];
-    uint8_t timed_out;
-    uint8_t dns_retries;
     size_t query_len;
     uint8_t query[SD_XQ_RUNTIME_QUERY_MAX];
 } sd_xq_runtime_request;
@@ -96,7 +93,6 @@ struct sd_xq_tunnel {
     int dns_rtt_initialized;
     int gate_open;
     unsigned int timeout_ms;
-    unsigned int max_retries;
     size_t max_payload;
     size_t max_qname_wire;
     size_t maxout_bytes;
@@ -1078,10 +1074,13 @@ static size_t sd_xq_pipeline_refresh(
         if (!item->active)
             continue;
         if (item->request.active && now_ns >= item->request.deadline_ns) {
+            /*
+             * Expire only the DNS transaction correlation. The XQ sequence
+             * remains outstanding and is retransmitted only through native
+             * ACK/SACK loss scheduling (or its separate tunnel-level guard).
+             */
             item->request.active = 0;
-            item->request.timed_out = 1u;
-            if (item->request.dns_retries < UINT8_MAX)
-                item->request.dns_retries++;
+            item->request.deadline_ns = 0u;
         }
         if (sd_xq_pipeline_is_delivered(t, item)) {
             item->active = 0;
@@ -1246,7 +1245,6 @@ static int sd_xq_pipeline_send_data(
     request.next_send = (uint8_t)next_send;
     request.query_len = query_len;
     memcpy(request.query, query, query_len);
-    request.dns_retries = item->request.dns_retries;
     item->last_sent_at_ns = now_ns;
     item->request = request;
     return 0;
@@ -1329,11 +1327,11 @@ static int sd_xq_pipeline_poll(
             int fd = t->paths[i].fd;
             if (!sd_xq_path_read_ready(&t->paths[i], now_ns))
                 continue;
-        if (fd >= FD_SETSIZE) {
-            sd_xq_set_error(t, "resolver socket exceeds select() descriptor limit");
-            return -1;
-        }
-        FD_SET(fd, &read_fds);
+            if (fd >= FD_SETSIZE) {
+                sd_xq_set_error(t, "resolver socket exceeds select() descriptor limit");
+                return -1;
+            }
+            FD_SET(fd, &read_fds);
             if (fd > max_fd)
                 max_fd = fd;
         }
@@ -1399,8 +1397,6 @@ static int sd_xq_pipeline_poll(
                 return -2;
             if (result == 1) {
                 request->active = 0;
-                request->timed_out = 0u;
-                request->dns_retries = 0u;
                 request->deadline_ns = 0u;
                 ++processed_count;
             }
@@ -1475,46 +1471,7 @@ static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
         if (failed)
             break;
 
-        /*
-         * Retry a DATA query only after its own DNS transaction deadline.
-         * Sender RTO/loss retransmission is handled separately above through
-         * the native FIFO SACK-loss scheduler. A valid DNS answer completes
-         * this transaction even when it carries no new ACK progress.
-         */
-        now_ns = sd_xq_now_ns();
-        for (i = 0u; i < item_capacity; ++i) {
-            sd_xq_runtime_tx *item = &items[i];
-            size_t slot_index;
-            const sd_xq_tx_slot *slot;
-            if (!item->active || !item->request.timed_out)
-                continue;
-            slot_index = (size_t)item->sequence & t->sender.window_mask;
-            slot = &t->sender.slots[slot_index];
-            if (!slot->occupied || slot->sequence != item->sequence ||
-                (slot->flags & SD_XQ_TX_FLAG_SACKED) != 0u) {
-                item->request.timed_out = 0u;
-                continue;
-            }
-            if (item->request.deadline_ns == 0u) {
-                sd_xq_set_error(t, "timed-out XQ DNS transaction lost its deadline metadata");
-                failed = 1;
-                break;
-            }
-            if (item->request.dns_retries >= t->max_retries) {
-                sd_xq_set_error(t, "Engine B DNS DATA transaction exceeded retry limit");
-                failed = 1;
-                break;
-            }
-            if (sd_xq_pipeline_send_data(
-                    t, item, items, item_capacity, input, 1) != 0) {
-                failed = 1;
-                break;
-            }
-            item->request.timed_out = 0u;
-            now_ns = sd_xq_now_ns();
-        }
-        if (failed)
-            break;
+        /* DNS transaction expiry only releases the correlation slot. */
 
         /* Fill every available byte/sequence slot before waiting for replies. */
         while (offset < length &&
@@ -1722,7 +1679,6 @@ sd_xq_tunnel *sd_xq_tunnel_open(const char *resolvers_csv,
                     SD_XQ_RUNTIME_DEFAULT_TIMEOUT_MS;
     if (t->timeout_ms < 250u || t->timeout_ms > 10000u)
         t->timeout_ms = SD_XQ_RUNTIME_DEFAULT_TIMEOUT_MS;
-    t->max_retries = SD_XQ_RUNTIME_DEFAULT_RETRIES;
     t->maxout_bytes = sd_xq_env_unsigned("SC_XQ_MAXOUT", 512u, 1u, 4096u);
     window_size = sd_xq_env_unsigned("SC_XQ_WINDOW", 2048u, 16u, 8192u);
     sockets_per_resolver = paths_per_resolver != 0u
