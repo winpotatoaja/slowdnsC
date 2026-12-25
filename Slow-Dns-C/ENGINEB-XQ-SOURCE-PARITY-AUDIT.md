@@ -10,10 +10,10 @@ The C source already preserves the most important Noise stream boundaries and ha
 
 The audit also identifies concrete blockers outside that boundary:
 
-1. The runnable probe selects the NK session API only. The inspected 1FTunnel v0.7.26 XQ path selects KK when its app-lock static key is available. C has a KK session API, but the probe does not expose/use it and there is no authorized client identity configured for that CLI path.
-2. The synchronous Engine B Noise handshake has no explicit handshake deadline or cancellation parameter. Its read waits on the XQ byte stream until the tunnel stops; after the XQ gate has opened, this can wait without a handshake-specific deadline.
-3. The Engine B stack is a separate experimental host target. It is not built by the default `all` target, is not the `build/slowdns` executable, and is not wired into the OpenWrt service package.
-4. Correlated DNS responses that fail DNS/RDATA/XQ decoding are silently left pending until request expiry. This is an observability gap: it can hide whether the live endpoint sent SERVFAIL, a malformed reply, a wrong owner/type, or non-XQ content.
+1. The runnable probe now supports explicit NK or KK selection. KK accepts only a caller-supplied authorized client static key from a regular owner-only file; the actual server strict/fallback policy and availability of a matching authorized client identity remain unverified.
+2. Engine B Noise handshake now has a bounded timeout (60 seconds by default, maximum 10 minutes). On timeout it shuts down XQ to wake blocked reads/writes and joins the handshake worker before transport cleanup.
+3. The Engine B stack remains a separate experimental host target. It is not built by the default `all` target, is not the `build/slowdns` executable, and is not wired into the OpenWrt service package.
+4. Correlated DNS/XQ failure telemetry is now counted by category (DNS RCODE, truncation, decode rejection, empty carrier, invalid XQ packet and XQ REJECT) and summarized when the tunnel closes. Existing acceptance/retry semantics are preserved.
 
 None of these observations alone proves the root cause of the earlier live timeout/reject. The live server has not yet authenticated the C client.
 
@@ -34,10 +34,10 @@ Status meanings:
 | DNS-ID response correlation | **MATCH** | `src/xq_tunnel.c`: `sd_xq_pipeline_send_data()`, `sd_xq_pipeline_send_control()`, `sd_xq_pipeline_handle_rx_locked()` | Requests are tracked by DNS ID and the path(s) on which the query was sent. A response is dispatched only to the matching outstanding request/path. |
 | XQ ACK/SACK and inbound DATA handling | **MATCH at source-contract level** | `src/xq_tunnel.c`: `sd_xq_process_answer()`; `src/xq_sender.c`; `src/xq_receiver.c` | The runtime applies cumulative ACK/SACK state, reassembles inbound DATA, emits SACK/control work and keeps DNS-correlation lifetime separate from XQ sequence-slot lifetime. Live Engine B acceptance remains unverified. |
 | Counter/replay interpretation | **MATCH** | `src/xq_tunnel.c`: `sd_xq_process_answer()`, `sd_xq_build_control_packet()` | The runtime stores the peer STATE bit and does not use received COUNTER as a packet deduplication/replay gate, matching the recovered native behavior. |
-| Noise pattern selected by runnable probe | **MISMATCH** | `src/engineb_xq_probe.c`; `src/engineb_xq_session.c`: `sd_engineb_xq_session_open()` and `sd_engineb_xq_session_open_kk()`; `src/noise.c` | The probe calls the NK session entry point. The inspected 1FTunnel v0.7.26 XQ path enables app-lock and selects KK when its baked client static identity is available. C implements KK only through a separate API requiring a caller-supplied 32-byte client private key. The probe has no supported secure identity source or KK selection. A server may allow NK fallback, but the deployed server's policy is not established by this source audit. |
+| Noise pattern selected by runnable probe | **PARTIALLY IMPLEMENTED** | `src/engineb_xq_probe.c`; `src/engineb_xq_session.c`; `src/noise.c` | Probe now accepts explicit `--noise-mode nk|kk`; KK requires an authorized private-key file (32 raw bytes or 64 hex, regular file with no group/other permissions). NK remains the default. The deployed server's strict/fallback policy and whether a matching authorized KK identity is available remain unverified. |
 | Noise IK support | **NOT REQUIRED / NOT IMPLEMENTED** | `src/noise.c`, `include/noise.h`, Engine B app-lock findings | The inspected build's conditional pattern is KK, not IK. Do not spend work implementing IK based on the earlier mistaken label. The target pattern to support is NK plus conditional KK. |
-| Noise handshake deadline/cancellation | **NOT IMPLEMENTED** | `src/engineb_xq_session.c`; `src/noise.c`; `src/xq_tunnel.c`: `sd_xq_tunnel_read_bytes()`, lifecycle timer | Session open runs the handshake synchronously without a handshake timeout/cancel input. Reads block until bytes arrive or the XQ tunnel stops. The XQ pre-gate lifecycle timer is not a handshake deadline and does not bound a stalled post-gate handshake. Add an explicit bounded deadline and cancellation path. |
-| DNS response failure classification | **UNKNOWN (diagnostic gap confirmed)** | `src/xq_tunnel.c`: `sd_xq_process_answer()`, `sd_xq_pipeline_handle_rx_locked()` | A matching response that fails DNS response decoding, has empty decoded RDATA, or fails XQ packet parsing returns without a reason/counter and its DNS request stays active until timeout. We know this C behavior; equivalent native handling is not fully established. Add bounded reason counters/logging before changing acceptance policy. |
+| Noise handshake deadline/cancellation | **IMPLEMENTED — CI PENDING** | `src/engineb_xq_session.c`; `src/xq_tunnel.c`: `sd_xq_tunnel_shutdown()`, `sd_xq_tunnel_read_bytes()` | Handshake runs in a worker with a 60-second default deadline (maximum 10 minutes). Timeout shuts down XQ, broadcasts the read/write conditions, joins the worker, then releases transport and key copies. The worker remains owned until `pthread_join` succeeds. Integrated compile/runtime validation is pending. |
+| DNS response failure classification | **IMPLEMENTED — CI PENDING** | `src/xq_tunnel.c`: `sd_xq_process_answer()`, `sd_xq_log_response_diagnostics()` | Correlated responses now increment bounded counters for RCODE, TC, decoder rejection, empty carrier, invalid XQ packet and REJECT, summarized on close. Invalid replies remain unaccepted and pending requests keep existing retry/expiry behavior. Decoder rejection includes name/owner/type/RDATA/envelope issues; QCLASS is intentionally not checked by the native-compatible decoder. CI validation is pending. |
 | smux handoff after Noise authentication | **MATCH at composition level** | `src/engineb_xq_session.c`: `sd_engineb_xq_session_open_internal()`; `src/smux_session.c` | The session creates smux only after the Noise handshake succeeds and transports smux frames through the Noise adapter over XQ. The integrated real-server path has not passed. |
 | Full local TCP forwarder / production CLI | **NOT IMPLEMENTED** | `src/engineb_xq_probe.c`; `Makefile` | Current executable is an SSH-banner probe: it opens one smux stream, sends a client SSH identification string and checks the returned server identification. It is not a persistent local TCP listener/forwarder carrying a complete SSH client session. Implement the actual service runtime after transport gates. |
 | Build/package integration | **NOT IMPLEMENTED** | `Makefile`: `engineb-xq-runtime` / `build/engineb-xq-probe` targets | Engine B sources are only linked by the explicit experimental host target. The target is not in `all`, does not produce the current `build/slowdns` service binary, and is not part of the OpenWrt package. Keep package integration deferred until the real-server gate. |
@@ -59,28 +59,28 @@ The pump completion does not wait for the DNS ACK, but the FIFO chunk boundary r
 
 ### 2. Correct the target Noise identity path without extracting private material
 
-The inspected APK's app-lock mode is **KK**, not IK. The C implementation has the cryptographic KK handshake, but the current probe selects NK and has no configured client identity. Do not extract, reconstruct, or commit the APK's private identity. C may use NK where the server explicitly allows fallback, or a separately authorized client key supplied securely by the operator for a KK server. The server's actual strict/fallback policy must be established from legitimate configuration or an authenticated handshake outcome.
+The inspected APK's app-lock mode is **KK**, not IK. The C implementation and probe now expose both NK and KK. KK requires an authorized 32-byte client static key supplied by the operator through a protected key file; the file is never logged or persisted by the probe. Do not extract, reconstruct, or commit the APK's private identity. NK remains available for servers that permit anonymous/fallback mode. The server's actual strict/fallback policy and the availability of a matching authorized identity must be established before choosing the live mode.
 
 ### 3. Improve error observability before another live attempt
 
-When a matching DNS ID arrives, record a bounded failure class for:
-- non-NOERROR RCODE (including SERVFAIL/REFUSED/NXDOMAIN);
+Implemented correlated-response counters cover:
+- DNS RCODE, including SERVFAIL/REFUSED/NXDOMAIN;
 - truncated DNS response;
-- question/owner/type/class mismatch;
-- malformed or unsupported RDATA;
+- DNS decoder rejection (question/name/owner/type/RDATA or malformed envelope; QCLASS remains intentionally unchecked by the native-compatible decoder);
 - empty carrier decode;
-- invalid XQ packet.
+- invalid XQ packet;
+- XQ REJECT.
 
-Do not log payloads, keys, or high-volume per-packet dumps. A failed decode must remain unacknowledged and must not be treated as a successful XQ response. This change should preserve current acceptance semantics while making timeouts diagnosable.
+Counters are summarized at tunnel close. No payload, key or high-volume packet dump is logged. A failed decode remains unaccepted and does not change ACK/DATA semantics.
 
 ## Required implementation actions mapped to roadmap
 
 | Priority | Action | Roadmap milestone |
 |---|---|---|
-| P0 | Add categorized DNS/XQ response-failure telemetry while preserving current protocol behavior. | M1 → M3 |
-| P0 | Add explicit Noise handshake deadline and cancellation that shuts down the blocked XQ read safely. | M2 |
-| P0 | Decide runtime Noise mode by an explicit supported configuration: NK fallback or KK with an authorized externally supplied key. Do not assume the probe's NK path reproduces the inspected app-lock client. | M2 |
-| P1 | Preserve current prefix/body write path; do not refactor it absent new wire evidence. | M2 |
+| P0 | DNS/XQ response-failure telemetry added; integrated CI compilation still pending. | M2 |
+| P0 | Bounded Noise handshake timeout and cancellation added; integrated CI compilation still pending. | M2 |
+| P0 | Explicit NK/KK probe mode and protected authorized KK key-file input added; actual server mode/key authorization remains to be confirmed before live test. | M2 |
+| P1 | Preserve the already-matching prefix/body write path; do not refactor it absent new wire evidence. | M2 |
 | P1 | Turn the XQ + Noise + smux session API into a persistent local TCP forwarding runtime after the authenticated session gate. | M4 |
 | P1 | Add the validated Engine B runtime to the intended service/build only after the real-server SSH acceptance gate. | M6 |
 
@@ -89,3 +89,15 @@ Do not log payloads, keys, or high-volume per-packet dumps. A failed decode must
 **Source classification: COMPLETE.** The critical runtime boundaries have been classified and each confirmed gap has a specific implementation action.
 
 **M1 is not a live interoperability milestone.** It does not mark Noise authentication, smux, SSH, or the final Engine B tunnel as working. Those remain open in M2–M5.
+
+
+## M2 implementation update — 2026-12-25
+
+Source changes committed after the M1 audit:
+
+- `include/engineb_xq_session.h` now exposes timeout-aware NK and KK session-open APIs. Legacy entry points remain source-compatible and apply the 60-second default.
+- `src/engineb_xq_session.c` runs Noise handshake in a bounded worker. Timeout shuts down XQ, wakes blocked XQ stream operations, joins the worker before freeing the transport, and cleanses copied private-key material. Maximum timeout is 600 seconds.
+- `src/engineb_xq_probe.c` accepts explicit `--noise-mode nk|kk`; KK requires `--client-static-key-file` with a regular file that has no group/other permission bits. Key content may be 32 raw bytes or 64 hex characters. Hex parsing accepts hexadecimal characters only.
+- `src/xq_tunnel.c` records correlated DNS/XQ error classes and prints a summary at close while retaining existing retry/acceptance behavior.
+
+**Validation status:** source changes are committed, but the integrated CI build has not yet been run against this revision. Do not interpret source review as a successful compile or a live Engine B handshake. No live Noise authentication, bidirectional payload, smux or SSH gate is claimed complete.
