@@ -40,4 +40,7 @@ size_t sd_xq_tunnel_path_count(const sd_xq_tunnel *tunnel);
 size_t sd_xq_tunnel_max_payload(const sd_xq_tunnel *tunnel);
 const char *sd_xq_tunnel_last_error(const sd_xq_tunnel *tunnel);
 
+/* Last STATE bit from a valid Engine B XQ packet: 0 or 1; -1 for NULL. */
+int sd_xq_tunnel_peer_state(const sd_xq_tunnel *tunnel);
+
 #endif /* SLOWDNS_XQ_TUNNEL_H */
