@@ -127,7 +127,7 @@ Record each item in a single parity table with one of: **MATCH**, **MISMATCH**, 
 
 **Exit gate:** the real server's Noise response is received and authenticated by the C client; the handshake completes through the production XQ stream adapter. Oracle-only success is insufficient.
 
-**Current validation:** integrated host build and regression Run #24 passed: [51798284064](https://github.com/winpotatoaja/slowdnsC/actions/runs/51798284064). The first native C live run [#51798664032](https://github.com/winpotatoaja/slowdnsC/actions/runs/51798664032) built successfully but failed in AUTO discovery: TXT and NULL each timed out before Noise was started. The run did not reveal whether UDP replies were absent, had unmatched IDs, or failed strict DNS decoding. Commit `99a41941cd5aedfc8663c4176327396ba8f25675` adds per-candidate diagnostics for send/receive counts, DNS IDs, RCODE, TC, section counts and decode rejection; integrated live validation is the next gate. The probe still selects NK once a QTYPE is discovered; a strict-KK server would require an authorized matching client identity.
+**Current validation:** integrated host build and regression Run #24 passed: [51798284064](https://github.com/winpotatoaja/slowdnsC/actions/runs/51798284064). The first native C live run [#51798664032](https://github.com/winpotatoaja/slowdnsC/actions/runs/51798664032) failed during AUTO discovery before Noise. [Run #51799330268](https://github.com/winpotatoaja/slowdnsC/actions/runs/51799330268) confirmed that all 16 UDP paths sent and received datagrams with matching IDs, but TXT produced 8 SERVFAIL + 8 NXDOMAIN and NULL produced 10 SERVFAIL + 6 NXDOMAIN; all responses had ANCOUNT=0. The decoder-reject counter therefore reflects nonzero RCODEs, not a demonstrated C wire-format parsing bug. The active blocker is now the DNS suffix zone/delegation or the server-side wildcard/service configuration. Workflow `.github/workflows/engineb-c-live-smux-probe.yml` now includes NS/A/SOA checks for `ns-hyper.sunekvpn.cc.cd` and `sunekvpn.cc.cd`, plus a delegation trace, before the same native C session probe. No changes have been made to AUTO wire bytes, response acceptance, QTYPE selection, or Noise.
 
 ### M3 — Complete the Engine B XQ transport runtime
 
@@ -216,7 +216,7 @@ Only after M5:
 
 ## 6. Immediate next action
 
-Run the native C live workflow with the new AUTO diagnostics and classify whether the real Hyper endpoint returns UDP datagrams, matching DNS IDs, valid TXT/NULL responses, or decoder-rejected records. Do not repeat the Python boundary experiment, change the already-matching prefix/body write boundary, force a QTYPE, or modify Noise before AUTO reaches a selected record type. Use the resulting evidence to correct only the demonstrated resolver/query/decoder mismatch.
+Run the native C live workflow with its DNS suffix preflight. First determine whether the suffix and parent zone have valid NS/SOA delegation and whether the suffix resolves to an active DNS service. Then correlate that with the already-observed SERVFAIL/NXDOMAIN results from both resolvers. Do not repeat the Python boundary experiment, change the already-matching prefix/body write boundary, force a QTYPE, or modify Noise before AUTO reaches a selected record type. If the zone is healthy but random child labels still return NXDOMAIN/SERVFAIL, require the operator/server owner to restore the Engine B wildcard/handler or supply a currently valid Engine B endpoint/profile; do not attempt to "fix" this by accepting negative DNS answers.
 
 **Do not start another standalone Python handshake probe. Do not ask again for the already-discussed Engine B installation path. Do not reopen confirmed APK facts without contradictory evidence.**
 
@@ -237,3 +237,6 @@ Run the native C live workflow with the new AUTO diagnostics and classify whethe
 
 
 | 2026-12-25 | M2 AUTO diagnostics | Added per-candidate UDP send/receive, path mask, DNS-ID, RCODE, TC, section-count and decoder-rejection telemetry in `src/xq_tunnel.c` (commit `99a41941cd5aedfc8663c4176327396ba8f25675`). It does not change DNS query or response acceptance behavior. Integrated live validation is pending. |
+
+
+| 2026-12-25 | M2 live AUTO diagnosis | [Run #51799330268](https://github.com/winpotatoaja/slowdnsC/actions/runs/51799330268) passed the C build and showed all 16 UDP paths sent/received datagrams with matching DNS IDs. TXT: RCODE 2=8 and 3=8; NULL: RCODE 2=10 and 3=6; all matched responses had ANCOUNT=0. AUTO cannot select either QTYPE. Added DNS suffix NS/A/SOA and delegation-trace preflight to the same live workflow (commit `0fcfb03a6abafe3072b09ef7dd245f32548dfcda`). The blocker is now DNS delegation or Engine B server-side wildcard/handler state; no Noise stage reached. |
