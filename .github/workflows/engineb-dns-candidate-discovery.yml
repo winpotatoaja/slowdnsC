@@ -1,11 +1,6 @@
 name: Engine B DNS delegation and AUTO carrier preflight
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - ".github/workflows/engineb-dns-candidate-discovery.yml"
   workflow_dispatch:
     inputs:
       slowdns_suffix:
