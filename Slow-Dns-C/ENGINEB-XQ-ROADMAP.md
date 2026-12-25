@@ -115,17 +115,19 @@ Record each item in a single parity table with one of: **MATCH**, **MISMATCH**, 
 
 ### M2 — Close critical Noise and stream-contract gaps in C
 
-**Status: NEXT / ACTIVE.**
+**Status: IN PROGRESS — source changes committed; integrated CI validation pending.**
 
 - Preserve the confirmed NK and KK implementations and their existing C/reference coverage.
-- Make the runnable Engine B client choose NK or KK explicitly; do not silently assume NK reproduces the inspected app-lock client.
+- Make the runnable Engine B client choose NK or KK explicitly; do not silently assume NK reproduces the inspected app-lock client. **Implemented:** probe supports `--noise-mode nk|kk`.
 - Provide a secure, operator-controlled source for an authorized KK client static key if the server requires app-lock. Never extract, reconstruct or commit the APK's private identity. Retain NK only for servers that permit anonymous/fallback mode.
-- Add an explicit Noise-handshake deadline and cancellation path that interrupts a blocked XQ read and shuts down the session cleanly.
+- Add an explicit Noise-handshake deadline and cancellation path that interrupts a blocked XQ read and shuts down the session cleanly. **Implemented in source:** 60-second default, 600-second maximum; timeout shuts down XQ, wakes blocked stream operations and joins the worker before cleanup.
 - Keep the confirmed separate prefix/body write boundary intact; the source audit found it already matches the native contract.
-- Make handshake failure distinguishable from DNS, XQ transport, responder authentication and stream-framing failure in runtime diagnostics.
+- Make handshake failure distinguishable from DNS, XQ transport, responder authentication and stream-framing failure in runtime diagnostics. **Partially implemented:** correlated DNS RCODE/TC/decode/carrier/XQ failure counters are summarized on tunnel close; fine-grained responder-authentication versus stream-framing errors remain to be improved.
 - Do not implement IK based on the earlier mistaken identification; the inspected build uses KK.
 
 **Exit gate:** the real server's Noise response is received and authenticated by the C client; the handshake completes through the production XQ stream adapter. Oracle-only success is insufficient.
+
+**Current validation:** source-level changes are committed, but the integrated Engine B runtime compile/CI result is pending. The authorized client identity and the deployed server's NK fallback versus KK strict mode remain prerequisites for selecting the correct live handshake.
 
 ### M3 — Complete the Engine B XQ transport runtime
 
@@ -214,7 +216,7 @@ Only after M5:
 
 ## 6. Immediate next action
 
-Proceed with M2: add bounded DNS/XQ response-failure classification, explicit Noise-handshake timeout/cancellation, and a deliberate NK-versus-KK runtime selection interface backed only by an authorized key source. Keep the XQ prefix/body write path unchanged. Treat these as one coherent runtime-hardening change, then validate the affected integrated C path against the real Engine B endpoint.
+Run the existing integrated Engine B XQ runtime validation for the committed M2 source changes. Do not repeat standalone Python handshake experiments. Once compile validation passes, perform one live C runtime session using the appropriate server mode (NK fallback or KK with an authorized identity) and classify the first failure/success at DNS, XQ and Noise layers. Keep the prefix/body write path unchanged.
 
 **Do not start another standalone Python handshake probe. Do not ask again for the already-discussed Engine B installation path. Do not reopen confirmed APK facts without contradictory evidence.**
 
@@ -225,3 +227,6 @@ Proceed with M2: add bounded DNS/XQ response-failure classification, explicit No
 | 2026-12-25 | M0 | Confirmed Engine B protocol facts and evidence boundaries consolidated in this roadmap. |
 | 2026-12-25 | Pre-M1 baseline | C NK/KK reference interoperability, Python reference checks, smux keepalive, XQ runtime stress and runtime compile passed. Real Engine B authenticated handshake and SSH remain unverified. |
 | 2026-12-25 | M1 | Source parity audit completed. Prefix/body writes and persistent UDP pool match; runnable probe's NK-only selection, missing handshake cancellation, silent DNS/XQ decode failures, and experimental-only build wiring are recorded in [ENGINEB-XQ-SOURCE-PARITY-AUDIT.md](ENGINEB-XQ-SOURCE-PARITY-AUDIT.md). M2 is now active. |
+
+
+| 2026-12-25 | M2 implementation | Added timeout-aware NK/KK session APIs, an explicit probe mode with protected external KK key-file input, and correlated DNS/XQ failure counters. Source review complete; integrated CI compile and live server authentication remain pending. |
