@@ -1,8 +1,6 @@
 name: Engine B Hyper Noise NK/IK boundary diagnostic
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
