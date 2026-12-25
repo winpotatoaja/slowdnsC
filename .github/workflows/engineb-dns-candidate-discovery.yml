@@ -93,11 +93,18 @@ jobs:
                     dig @"${target_ip}" "${suffix}" SOA +norecurse +time=3 +tries=1 +noall +comments +answer +authority +additional || true
 
                     for record_type in TXT NULL; do
-                      label="$(python3 -c 'import base64,secrets; print(base64.b32encode(secrets.token_bytes(17)).decode("ascii").rstrip("=").lower())')"
-                      qname="${label}.${suffix}"
-                      echo
-                      echo "===== AUTO-style ${record_type} query @${target_ip}: ${qname} ====="
-                      dig @"${target_ip}" "${qname}" "${record_type}" +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
+                      label_unpadded="$(python3 -c 'import base64,secrets; print(base64.b32encode(secrets.token_bytes(17)).decode("ascii").rstrip("=").lower())')"
+                      for form in unpadded padded; do
+                        if [ "${form}" = "padded" ]; then
+                          label="${label_unpadded}===="
+                        else
+                          label="${label_unpadded}"
+                        fi
+                        qname="${label}.${suffix}"
+                        echo
+                        echo "===== AUTO A/B ${record_type} (${form}) @${target_ip}: ${qname} ====="
+                        dig @"${target_ip}" "${qname}" "${record_type}" +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
+                      done
                     done
                   done <<< "${ns_ips}"
                 done <<< "${delegated_ns}"
