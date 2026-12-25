@@ -216,7 +216,17 @@ Only after M5:
 
 ## 6. Immediate next action
 
-Run the native C live workflow with its DNS suffix preflight. First determine whether the suffix and parent zone have valid NS/SOA delegation and whether the suffix resolves to an active DNS service. Then correlate that with the already-observed SERVFAIL/NXDOMAIN results from both resolvers. Do not repeat the Python boundary experiment, change the already-matching prefix/body write boundary, force a QTYPE, or modify Noise before AUTO reaches a selected record type. If the zone is healthy but random child labels still return NXDOMAIN/SERVFAIL, require the operator/server owner to restore the Engine B wildcard/handler or supply a currently valid Engine B endpoint/profile; do not attempt to "fix" this by accepting negative DNS answers.
+**Immediate next action — blocked on the DNS/server operator, not a C source change.** Run [#51801033979](https://github.com/winpotatoaja/slowdnsC/actions/runs/51801033979) completed the targeted comparison:
+
+- The parent zone `sunekvpn.cc.cd` still returns healthy Cloudflare NS/SOA records.
+- The delegation trace still publishes `ns-hyper.sunekvpn.cc.cd NS hyper.sunekvpn.cc.cd`, and `hyper.sunekvpn.cc.cd A` resolves to `31.58.103.226`.
+- Direct queries to `31.58.103.226` for apex NS and SOA return `NXDOMAIN` with the authoritative-answer (AA) flag. The direct A query times out.
+- A 17-byte-random, 32-character padded lowercase Base32 carrier QNAME queried as TXT and NULL directly against `31.58.103.226` also returns authoritative `NXDOMAIN`. Both public recursive resolvers return `NXDOMAIN` for those same generated names.
+- The native C runtime builds, but AUTO has no valid TXT or NULL response and the Noise stage is never entered.
+
+This is direct evidence that the delegated DNS target is not currently providing the expected Engine B carrier answers for this suffix. The exact server-side reason (stale delegation, missing child-zone configuration, disabled wildcard/handler, expired endpoint, or another service-side policy) is not yet distinguishable from DNS responses alone.
+
+**Do not change C QNAME construction, AUTO QTYPE order, DNS response acceptance, Noise, or the confirmed stream boundary to mask this result.** Resume the live C gate only after the server operator restores the Engine B DNS zone/handler at the delegated target or supplies a verified currently active Engine B suffix/profile whose nameserver answers the AUTO-style TXT/NULL requests. Then rerun the existing manual workflow. Keep it manual-only.
 
 **Do not start another standalone Python handshake probe. Do not ask again for the already-discussed Engine B installation path. Do not reopen confirmed APK facts without contradictory evidence.**
 
@@ -254,3 +264,10 @@ Run the native C live workflow with its DNS suffix preflight. First determine wh
 The workflow now performs direct NS/A/SOA queries against `31.58.103.226`, resolves the delegated nameserver host through both recursive resolvers, and sends a fresh 17-byte-random / 32-character padded lowercase Base32 AUTO-style QNAME for TXT and NULL directly to the authoritative target and both public resolvers. These diagnostics use EDNS buffer size 1232 and leave the C implementation untouched. The native C AUTO → Noise NK → smux/SSH-banner probe still runs afterward.
 
 **Next decision gate:** compare direct-authoritative and recursive responses for the same generated QNAME. If the authoritative target itself returns NXDOMAIN/SERVFAIL or no usable carrier answer, the server-side DNS zone/Engine B handler or endpoint configuration must be fixed by its operator. If direct authoritative answers are valid but recursive answers differ, investigate delegation/recursor behavior. Do not change QTYPE order, accept negative RCODEs, or modify the DNS decoder/Noise path without evidence from this comparison.
+
+
+## M2 authoritative carrier result — 2026-12-25
+
+[Run #51801033979](https://github.com/winpotatoaja/slowdnsC/actions/runs/51801033979) confirms the DNS-side blocker with a direct authoritative comparison. The C Engine B runtime compiles cleanly. The parent zone and parent NS records remain healthy. The delegation chain resolves `ns-hyper.sunekvpn.cc.cd` to the delegated nameserver host `hyper.sunekvpn.cc.cd`, address `31.58.103.226`. However, that target returns authoritative `NXDOMAIN` for its own child-zone NS/SOA apex checks (the direct A check timed out), and for both randomly generated Engine B AUTO-style TXT and NULL QNAMEs. The same AUTO-style QNAMEs return `NXDOMAIN` through Cloudflare and Google recursive resolvers. The C probe sees only matched-ID negative DNS responses and fails AUTO before Noise.
+
+This establishes that the currently delegated target is not serving the required Engine B carrier DNS answers for this suffix. It does not, by itself, distinguish an obsolete/stale delegation, missing child-zone data, disabled/missing Engine B wildcard handler, endpoint/account expiration, or another server-side policy. No C protocol defect is demonstrated by this run. **M2 live validation is blocked pending a repaired authoritative Engine B DNS service or a verified active replacement suffix/profile.** No additional code-level microtests or repeated live probes against this unchanged suffix should be scheduled while this external prerequisite remains unresolved.
