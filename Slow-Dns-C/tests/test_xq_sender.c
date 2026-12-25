@@ -285,17 +285,17 @@ static void test_tail_probe_idle_gate_and_latest_slot(void) {
 
     assert(sd_xq_sender_init(&tx, 500u, 16u) == 0);
     assert(sd_xq_sender_tail_probe_candidate(
-               &tx, 2000000000u, 1, 64u, &sequence) == 0);
+               &tx, 2000000000u, 64u, &sequence) == 0);
     assert(sd_xq_sender_rtt_sample(&tx, 100000000u) == 0); /* tail RTO = 200 ms */
     assert(sd_xq_sender_mark_sent_at(&tx, 500u, 10u, 1000000000u) == 0);
     assert(sd_xq_sender_mark_sent_at(&tx, 501u, 10u, 1050000000u) == 0);
 
     assert(sd_xq_sender_tail_probe_candidate(
-               &tx, 1249999999u, 1, 64u, &sequence) == 0);
+               &tx, 1249999999u, 64u, &sequence) == 0);
     assert(sd_xq_sender_tail_probe_candidate(
-               &tx, 1250000000u, 1, 9u, &sequence) == 0);
+               &tx, 1250000000u, 9u, &sequence) == 0);
     assert(sd_xq_sender_tail_probe_candidate(
-               &tx, 1250000000u, 1, 10u, &sequence) == 1);
+               &tx, 1250000000u, 10u, &sequence) == 1);
     assert(sequence == 501u);
 
     assert(sd_xq_sender_note_tail_probe_sent(
@@ -306,13 +306,13 @@ static void test_tail_probe_idle_gate_and_latest_slot(void) {
                &tx, 501u, 1300000000u) != 0);
     /* A probe is not repeated until an ACKed slot is delivered. */
     assert(sd_xq_sender_tail_probe_candidate(
-               &tx, 1450000000u, 1, 64u, &sequence) == 0);
+               &tx, 1450000000u, 64u, &sequence) == 0);
 
     /* Cumulative progress delivers seq 500 and clears the pending-probe gate. */
     assert(sd_xq_sender_on_ack(&tx, 501u, 502u, NULL, 0u) == 0);
     assert(tx.tail_probe_pending == 0);
     assert(sd_xq_sender_tail_probe_candidate(
-               &tx, 1450000000u, 1, 64u, &sequence) == 1);
+               &tx, 1450000000u, 64u, &sequence) == 1);
     assert(sequence == 501u);
 
     assert(sd_xq_sender_note_tail_probe_sent(
@@ -322,18 +322,18 @@ static void test_tail_probe_idle_gate_and_latest_slot(void) {
     /* A newer tail is still blocked until an acknowledged slot arrives. */
     assert(sd_xq_sender_mark_sent_at(&tx, 502u, 10u, 1500000000u) == 0);
     assert(sd_xq_sender_tail_probe_candidate(
-               &tx, 1700000000u, 1, 64u, &sequence) == 0);
+               &tx, 1700000000u, 64u, &sequence) == 0);
 
     /* SACK delivery of the newest slot clears the pending gate and suppresses it. */
     assert(sd_xq_sender_on_ack(&tx, 501u, 502u,
                                (const uint8_t[]){0x01}, 1u) == 0);
     assert(tx.tail_probe_pending == 0);
     assert(sd_xq_sender_tail_probe_candidate(
-               &tx, 1700000000u, 1, 64u, &sequence) == 0);
+               &tx, 1700000000u, 64u, &sequence) == 0);
 
-    /* The feature flag remains a hard gate. */
+    /* The native candidate helper has no separate feature-enable switch. */
     assert(sd_xq_sender_tail_probe_candidate(
-               &tx, 2000000000u, 0, 64u, &sequence) == 0);
+               &tx, 2000000000u, 64u, &sequence) == 0);
     sd_xq_sender_destroy(&tx);
 }
 
@@ -507,7 +507,7 @@ static void test_cumulative_ack_of_sacked_slot_keeps_probe_pending(void) {
     assert(sd_xq_sender_on_ack(&tx, 499u, 500u,
                                (const uint8_t[]){0x01}, 1u) == 0);
     assert(sd_xq_sender_tail_probe_candidate(
-               &tx, 1250000000u, 1, 10u, &sequence) == 1);
+               &tx, 1250000000u, 10u, &sequence) == 1);
     assert(sequence == 501u);
     assert(sd_xq_sender_note_tail_probe_sent(
                &tx, 501u, 1250000000u) == 0);
