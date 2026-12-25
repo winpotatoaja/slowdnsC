@@ -60,7 +60,7 @@ typedef struct sd_xq_runtime_request {
     uint8_t next_send;
     uint8_t sent_mask[SD_XQ_RUNTIME_MAX_PATHS];
     size_t query_len;
-    uint8_t query[SD_XQ_RUNTIME_QUERY_MAX];
+    uint8_t *query;
 } sd_xq_runtime_request;
 
 typedef struct sd_xq_runtime_tx {
@@ -1028,6 +1028,14 @@ static sd_xq_runtime_request *sd_xq_pipeline_find_free_request(
     return NULL;
 }
 
+static void sd_xq_pipeline_request_release(
+    sd_xq_runtime_request *request) {
+    if (request == NULL)
+        return;
+    free(request->query);
+    memset(request, 0, sizeof(*request));
+}
+
 static int sd_xq_pipeline_allocate_dns_id(
     sd_xq_tunnel *t, const sd_xq_runtime_tx *items,
     size_t item_count, uint16_t *dns_id) {
@@ -1102,16 +1110,14 @@ static size_t sd_xq_pipeline_refresh(
                  * sequence remains outstanding and is retransmitted only
                  * through native ACK/SACK scheduling or a native tail probe.
                  */
-                request->active = 0;
-                request->deadline_ns = 0u;
+                sd_xq_pipeline_request_release(request);
             }
         }
 
         if (sd_xq_pipeline_is_delivered(t, item)) {
             item->active = 0;
             for (j = 0u; j < SD_XQ_RUNTIME_REQUESTS_PER_TX; ++j) {
-                item->requests[j].active = 0;
-                item->requests[j].deadline_ns = 0u;
+                sd_xq_pipeline_request_release(&item->requests[j]);
             }
             continue;
         }
@@ -1287,7 +1293,13 @@ static int sd_xq_pipeline_send_data(
         (uint64_t)request.fallback_step_ms * UINT64_C(1000000);
     request.next_send = (uint8_t)next_send;
     request.query_len = query_len;
+    request.query = (uint8_t *)malloc(query_len);
+    if (request.query == NULL) {
+        sd_xq_set_error(t, "could not allocate pending Engine B DNS query");
+        return -1;
+    }
     memcpy(request.query, query, query_len);
+    request.active = 1;
     item->last_sent_at_ns = now_ns;
     *request_slot = request;
     return 0;
@@ -1451,8 +1463,7 @@ static int sd_xq_pipeline_poll(
                     if (result == -2)
                         return -2;
                     if (result == 1) {
-                        request->active = 0;
-                        request->deadline_ns = 0u;
+                        sd_xq_pipeline_request_release(request);
                         ++processed_count;
                     }
                     matched = 1;
@@ -1658,6 +1669,14 @@ static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
         sd_xq_set_error(t, "windowed Engine B XQ write pump stopped");
 
     pthread_mutex_unlock(&t->io_lock);
+    {
+        size_t i;
+        for (i = 0u; i < item_capacity; ++i) {
+            size_t j;
+            for (j = 0u; j < SD_XQ_RUNTIME_REQUESTS_PER_TX; ++j)
+                sd_xq_pipeline_request_release(&items[i].requests[j]);
+        }
+    }
     free(items);
     return failed ? -1 : (ssize_t)length;
 }
