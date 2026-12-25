@@ -40,10 +40,12 @@ The C sender model in `src/xq_sender.c` implements these slot, ACK/SACK, FIFO lo
 
 ## 3. Native pump and send path
 
-The recovered client divides the transmit work into two layers:
+The recovered client divides the transmit work into four stages:
 
-1. `pumpLocked` computes its send allowance using the configured `SC_XQ_MAXOUT` threshold plus the adaptive upload-window allowance. It asks the XQ sender for work under that limit and passes the resulting DATA segments into the send path.
-2. `sendLocked` serializes each selected XQ DATA/control packet, builds the native masked carrier, Base32 QNAME, and DNS request, then dispatches it over the configured resolver paths.
+1. `Write`/`queueLocked` enqueue application bytes into the sender's outgoing byte queue. The caller does not own a one-write-at-a-time DNS/ACK loop.
+2. `tick` is the scheduling owner: after lifecycle and reply-watchdog checks, it waits through a select/notification path whose timer interval is `3*SRTT` clamped to 500 ms–3 s (1 s before RTT initialization), then drains sender work through the endpoint/pump path.
+3. `pumpLocked` computes the send allowance using `SC_XQ_MAXOUT` plus the adaptive upload-window allowance. It asks the XQ sender for work under that limit and passes the resulting DATA segments into the send path.
+4. `sendLocked` serializes each selected XQ DATA/control packet, builds the native masked carrier, Base32 QNAME, and DNS request, then dispatches it over the configured resolver paths.
 
 The adaptive allowance is updated in 256-reply batches and clamped to 0–1536; `SC_XQ_MAXOUT` defaults to 512. The two values are distinct from the sequence-window size `SC_XQ_WINDOW`, which defaults to 2048.
 
@@ -63,7 +65,7 @@ The experimental runtime now has a per-write event pump in `sd_xq_tunnel_write_b
 - When all DATA DNS transactions have completed but sender items still await further ACK/SACK progress, the pump emits an ACK/control query to solicit an updated peer state.
 - The whole write-side pump runs while holding the existing XQ state lock. It does not create a new background thread or allow several workers to mutate the sender concurrently. Incoming DATA is placed in the existing receiver queue for the smux read callback.
 
-This is a meaningful architectural change from the previous synchronous one-segment exchange. It is not yet a complete copy of the native goroutine topology. The C runtime now has an independent 25 ms timer thread for the native 125-second initial gate and 60-second oldest-slot age guards; it uses `trylock` so it does not contend with the serialized I/O pump. The separate `3*SRTT` (500 ms–3 s, 1 s before RTT initialization) timer/pump arbitration is not yet reproduced. The smux read callback still uses short serialized control polls when no writer owns the pump; per-path UDP reads and DNS reply handling remain in that poller rather than a dedicated receive worker. Tail-probe emission is connected to the write pump, with a C-side bound of four overlapping DNS correlation records per DATA sequence. Exact native concurrency arbitration remains open.
+This is a meaningful architectural change from the previous synchronous one-segment exchange, but the source comparison now exposes a larger parity gap: native `Write`/`queueLocked` enqueue bytes and the independent `timerLoop`/`tick` drives the pump; C still owns transmit-item state and input-buffer lifetime inside `sd_xq_tunnel_write_bytes()` and blocks that call while servicing DNS/ACK progress. The C 25 ms thread currently performs only lifecycle checks and closes resolver sockets under `io_lock` when those guards fire; it does not run the native `3*SRTT` sender scheduler. The smux read callback still uses short serialized control polls; per-path UDP reads and DNS reply handling remain in that poller rather than a dedicated receive worker. Tail-probe emission is connected to the write pump, with a C-side bound of four overlapping DNS correlation records per DATA sequence. The next architecture change must move queued stream bytes and transmit correlation state to tunnel lifetime, then give one background pump ownership of sender state while resolver receive results are safely demultiplexed. Exact native concurrency arbitration remains open.
 
 ## Resolver receive failure and retry behavior
 
@@ -101,7 +103,9 @@ The next meaningful engineering boundary is native parity and end-to-end validat
 
 - verify the integrated build of the current resolver read-backoff revision;
 - verify the new integrated build of the native tail-probe candidate/emission and overlapping DNS-correlation lifecycle;
-- recover and implement the native `3*SRTT` timer/pump arbitration separately from the 25 ms lifecycle thread, then split DNS receive ownership from the writer without allowing multiple readers on the same UDP socket;
+- verify the combined integrated build after the current tail-probe/lifecycle changes;
+- move from per-write local transmit state to a tunnel-lifetime outbound byte queue and transmit-item table, then connect the distinct `3*SRTT` scheduling path to the background pump; keep the 25 ms lifecycle timer separate;
+- split resolver receive ownership from the writer without allowing multiple readers on the same UDP socket;
 - compare multi-path failure and concurrent delivery behavior against the native runtime;
 - complete one real Engine B exchange: AUTO/fixed-QTYPE DNS carrier → XQ DATA/ACK → authenticated Noise_KK → smux v2 → SSH identification banner.
 
