@@ -66,15 +66,28 @@ typedef struct sd_xq_runtime_request {
 typedef struct sd_xq_runtime_tx {
     int active;
     uint16_t sequence;
-    size_t input_offset;
     size_t payload_len;
+    uint8_t *payload;
     uint64_t last_sent_at_ns;
     sd_xq_runtime_request requests[SD_XQ_RUNTIME_REQUESTS_PER_TX];
 } sd_xq_runtime_tx;
 
+typedef struct sd_xq_runtime_chunk {
+    struct sd_xq_runtime_chunk *next;
+    size_t length;
+    size_t offset;
+    uint8_t data[];
+} sd_xq_runtime_chunk;
+
 struct sd_xq_tunnel {
     pthread_mutex_t io_lock;
     int io_lock_ready;
+    pthread_cond_t work_cond;
+    int work_cond_ready;
+    pthread_cond_t rx_cond;
+    int rx_cond_ready;
+    pthread_t pump_thread;
+    int pump_thread_started;
     pthread_t timer_thread;
     int timer_thread_started;
     atomic_int timer_stop;
@@ -104,12 +117,18 @@ struct sd_xq_tunnel {
     sd_xq_sender sender;
     sd_xq_receiver receiver;
     sd_xq_upload_window upload_window;
+    sd_xq_runtime_tx *tx_items;
+    size_t tx_item_capacity;
+    sd_xq_runtime_chunk *outbound_head;
+    sd_xq_runtime_chunk *outbound_tail;
+    size_t outbound_queued_bytes;
     int sender_ready;
     int receiver_ready;
     char last_error[192];
 };
 
 static void *sd_xq_tunnel_timer_main(void *context);
+static void *sd_xq_tunnel_pump_main(void *context);
 static void sd_xq_tunnel_shutdown_locked(sd_xq_tunnel *tunnel);
 
 static uint64_t sd_xq_now_ns(void) {
@@ -738,6 +757,8 @@ static int sd_xq_process_answer(sd_xq_tunnel *t,
             sd_xq_set_error(t, "Engine B DATA exceeded the XQ receive window");
             return -1;
         }
+        if (t->rx_cond_ready)
+            pthread_cond_broadcast(&t->rx_cond);
     }
 
     /*
@@ -1137,9 +1158,13 @@ static size_t sd_xq_pipeline_refresh(
 
         if (sd_xq_pipeline_is_delivered(t, item)) {
             item->active = 0;
-            for (j = 0u; j < SD_XQ_RUNTIME_REQUESTS_PER_TX; ++j) {
+            free(item->payload);
+            item->payload = NULL;
+            item->payload_len = 0u;
+            for (j = 0u; j < SD_XQ_RUNTIME_REQUESTS_PER_TX; ++j)
                 sd_xq_pipeline_request_release(&item->requests[j]);
-            }
+            if (t->work_cond_ready)
+                pthread_cond_broadcast(&t->work_cond);
             continue;
         }
 
@@ -1158,7 +1183,7 @@ static size_t sd_xq_pipeline_refresh(
 static int sd_xq_pipeline_send_data(
     sd_xq_tunnel *t, sd_xq_runtime_tx *item,
     sd_xq_runtime_tx *all_items, size_t item_count,
-    const uint8_t *input, int retransmission, int tail_probe) {
+    int retransmission, int tail_probe) {
     sd_xq_packet packet;
     uint8_t sack[SD_XQ_RUNTIME_SACK_BYTES];
     uint8_t xq_wire[SD_XQ_RUNTIME_PACKET_MAX];
@@ -1179,8 +1204,8 @@ static int sd_xq_pipeline_send_data(
     sd_xq_runtime_request *request_slot;
     size_t i;
 
-    if (t == NULL || item == NULL || !item->active || input == NULL ||
-        item->payload_len == 0u)
+    if (t == NULL || item == NULL || !item->active ||
+        item->payload == NULL || item->payload_len == 0u)
         return -1;
     request_slot = sd_xq_pipeline_find_free_request(item);
     if (request_slot == NULL)
@@ -1192,7 +1217,7 @@ static int sd_xq_pipeline_send_data(
     packet.counter = (uint16_t)(t->packet_counter + 1u);
     packet.cumulative_ack = t->receiver.next_expected;
     packet.data_sequence = item->sequence;
-    packet.data = input + item->input_offset;
+    packet.data = item->payload;
     packet.data_len = item->payload_len;
     sd_xq_fill_sack(t, &packet, sack);
 
@@ -1518,6 +1543,8 @@ static int sd_xq_pipeline_poll(
                         return -2;
                     if (result == 1) {
                         sd_xq_pipeline_request_release(request);
+                        if (t->rx_cond_ready)
+                            pthread_cond_broadcast(&t->rx_cond);
                         ++processed_count;
                     }
                     matched = 1;
@@ -1529,27 +1556,270 @@ static int sd_xq_pipeline_poll(
     return processed_count;
 }
 
+static int sd_xq_pipeline_fill_outbound(sd_xq_tunnel *t) {
+    while (t->outbound_head != NULL &&
+           t->sender.outstanding_count < t->sender.window_size) {
+        sd_xq_runtime_chunk *chunk = t->outbound_head;
+        size_t remaining = chunk->length - chunk->offset;
+        size_t window_limit = t->maxout_bytes + t->upload_window.window;
+        size_t allowed = sd_xq_sender_send_limit(
+            &t->sender, t->outbound_queued_bytes, t->max_payload,
+            window_limit);
+        size_t chunk_len;
+        sd_xq_runtime_tx *item;
+        int send_result;
+
+        if (allowed == 0u)
+            break;
+        chunk_len = remaining < allowed ? remaining : allowed;
+        if (chunk_len > t->max_payload)
+            chunk_len = t->max_payload;
+        if (chunk_len == 0u)
+            break;
+
+        item = sd_xq_pipeline_find_free(t->tx_items, t->tx_item_capacity);
+        if (item == NULL)
+            break;
+        memset(item, 0, sizeof(*item));
+        item->payload = (uint8_t *)malloc(chunk_len);
+        if (item->payload == NULL) {
+            sd_xq_set_error(t, "could not allocate queued Engine B DATA payload");
+            return -1;
+        }
+        memcpy(item->payload, chunk->data + chunk->offset, chunk_len);
+        item->active = 1;
+        item->sequence = t->sender.next_sequence;
+        item->payload_len = chunk_len;
+
+        send_result = sd_xq_pipeline_send_data(
+            t, item, t->tx_items, t->tx_item_capacity, 0, 0);
+        if (send_result != 0) {
+            free(item->payload);
+            memset(item, 0, sizeof(*item));
+            if (send_result > 0)
+                sd_xq_set_error(t, "fresh XQ DATA slot has no free DNS correlation record");
+            return -1;
+        }
+
+        chunk->offset += chunk_len;
+        t->outbound_queued_bytes -= chunk_len;
+        if (chunk->offset == chunk->length) {
+            t->outbound_head = chunk->next;
+            if (t->outbound_head == NULL)
+                t->outbound_tail = NULL;
+            free(chunk);
+        }
+    }
+    return 0;
+}
+
+static void *sd_xq_tunnel_pump_main(void *context) {
+    sd_xq_tunnel *t = (sd_xq_tunnel *)context;
+
+    while (t != NULL && !atomic_load(&t->stopped)) {
+        size_t active_requests = 0u;
+        size_t active_items;
+        size_t i;
+        uint64_t now_ns;
+        uint16_t sequence;
+        int result;
+        int failed = 0;
+        int request_capacity_blocked = 0;
+
+        pthread_mutex_lock(&t->io_lock);
+        if (atomic_load(&t->stopped)) {
+            pthread_mutex_unlock(&t->io_lock);
+            break;
+        }
+
+        now_ns = sd_xq_now_ns();
+        if (sd_xq_tunnel_tick_locked(t, now_ns)) {
+            sd_xq_tunnel_shutdown_locked(t);
+            pthread_mutex_unlock(&t->io_lock);
+            break;
+        }
+
+        active_items = sd_xq_pipeline_refresh(
+            t, t->tx_items, t->tx_item_capacity, now_ns, &active_requests);
+        sd_xq_pipeline_send_fallbacks(
+            t, t->tx_items, t->tx_item_capacity, now_ns);
+
+        /* Native nextWithLimit services FIFO SACK-loss candidates first. */
+        for (i = 0u; i < t->tx_item_capacity; ++i) {
+            sd_xq_runtime_tx *item;
+            result = sd_xq_sender_next_retransmission(
+                &t->sender, now_ns, t->max_payload, &sequence);
+            if (result < 0) {
+                sd_xq_set_error(t, "XQ loss scheduler rejected sender state");
+                failed = 1;
+                break;
+            }
+            if (result == 0)
+                break;
+            item = sd_xq_pipeline_find_sequence(t->tx_items,
+                                                t->tx_item_capacity,
+                                                sequence);
+            if (item == NULL) {
+                sd_xq_set_error(t, "XQ loss queue references an unavailable stream segment");
+                failed = 1;
+                break;
+            }
+            result = sd_xq_pipeline_send_data(
+                t, item, t->tx_items, t->tx_item_capacity, 1, 0);
+            if (result < 0) {
+                failed = 1;
+                break;
+            }
+            if (result > 0) {
+                request_capacity_blocked = 1;
+                break;
+            }
+        }
+
+        if (!failed && !request_capacity_blocked &&
+            t->outbound_head == NULL) {
+            int probe_result = sd_xq_sender_tail_probe_candidate(
+                &t->sender, now_ns, t->max_payload, &sequence);
+            if (probe_result < 0) {
+                sd_xq_set_error(t, "XQ sender rejected native tail-probe state");
+                failed = 1;
+            } else if (probe_result > 0) {
+                sd_xq_runtime_tx *item = sd_xq_pipeline_find_sequence(
+                    t->tx_items, t->tx_item_capacity, sequence);
+                if (item == NULL) {
+                    sd_xq_set_error(t, "native tail probe references an unavailable stream segment");
+                    failed = 1;
+                } else {
+                    result = sd_xq_pipeline_send_data(
+                        t, item, t->tx_items, t->tx_item_capacity, 1, 1);
+                    if (result < 0)
+                        failed = 1;
+                }
+            }
+        }
+
+        if (!failed && sd_xq_pipeline_fill_outbound(t) != 0)
+            failed = 1;
+
+        if (failed) {
+            if (t->last_error[0] == '\0')
+                sd_xq_set_error(t, "Engine B XQ background pump stopped");
+            sd_xq_tunnel_shutdown_locked(t);
+            pthread_mutex_unlock(&t->io_lock);
+            break;
+        }
+
+        active_items = sd_xq_pipeline_refresh(
+            t, t->tx_items, t->tx_item_capacity, sd_xq_now_ns(),
+            &active_requests);
+
+        if (active_requests == 0u && active_items != 0u) {
+            int control_result = sd_xq_exchange_control(t, 150u);
+            if (control_result < 0) {
+                sd_xq_tunnel_shutdown_locked(t);
+                pthread_mutex_unlock(&t->io_lock);
+                break;
+            }
+            pthread_mutex_unlock(&t->io_lock);
+            continue;
+        }
+
+        if (active_items == 0u && t->outbound_head == NULL) {
+            while (!atomic_load(&t->stopped) && t->outbound_head == NULL)
+                pthread_cond_wait(&t->work_cond, &t->io_lock);
+            pthread_mutex_unlock(&t->io_lock);
+            continue;
+        }
+
+        now_ns = sd_xq_now_ns();
+        {
+            uint64_t wait_ns = sd_xq_pipeline_wait_ns(
+                t->tx_items, t->tx_item_capacity, now_ns);
+            int poll_result = sd_xq_pipeline_poll(
+                t, t->tx_items, t->tx_item_capacity, wait_ns);
+            if (poll_result < 0) {
+                sd_xq_tunnel_shutdown_locked(t);
+                pthread_mutex_unlock(&t->io_lock);
+                break;
+            }
+        }
+        pthread_mutex_unlock(&t->io_lock);
+    }
+
+    if (t != NULL && t->io_lock_ready) {
+        pthread_mutex_lock(&t->io_lock);
+        if (t->rx_cond_ready)
+            pthread_cond_broadcast(&t->rx_cond);
+        if (t->work_cond_ready)
+            pthread_cond_broadcast(&t->work_cond);
+        pthread_mutex_unlock(&t->io_lock);
+    }
+    return NULL;
+}
+
 static ssize_t sd_xq_tunnel_write_bytes(sd_xq_tunnel *t,
                                         const uint8_t *input, size_t length) {
-    sd_xq_runtime_tx *items;
-    size_t offset = 0u;
-    size_t item_capacity;
-    int failed = 0;
+    sd_xq_runtime_chunk *chunk;
 
     if (t == NULL || (input == NULL && length != 0u))
         return -1;
     if (length == 0u)
         return 0;
-
-    item_capacity = t->sender.window_size;
-    items = (sd_xq_runtime_tx *)calloc(item_capacity, sizeof(*items));
-    if (items == NULL) {
-        sd_xq_set_error(t, "could not allocate XQ write-pump slots");
+    if (length > SIZE_MAX - sizeof(*chunk))
         return -1;
-    }
+
+    chunk = (sd_xq_runtime_chunk *)malloc(sizeof(*chunk) + length);
+    if (chunk == NULL)
+        return -1;
+    chunk->next = NULL;
+    chunk->length = length;
+    chunk->offset = 0u;
+    memcpy(chunk->data, input, length);
 
     pthread_mutex_lock(&t->io_lock);
-    while (!atomic_load(&t->stopped)) {
+    if (atomic_load(&t->stopped) ||
+        length > SIZE_MAX - t->outbound_queued_bytes) {
+        pthread_mutex_unlock(&t->io_lock);
+        free(chunk);
+        return -1;
+    }
+    if (t->outbound_tail != NULL)
+        t->outbound_tail->next = chunk;
+    else
+        t->outbound_head = chunk;
+    t->outbound_tail = chunk;
+    t->outbound_queued_bytes += length;
+    if (t->work_cond_ready)
+        pthread_cond_signal(&t->work_cond);
+    pthread_mutex_unlock(&t->io_lock);
+    return (ssize_t)length;
+}
+
+static ssize_t sd_xq_tunnel_read_bytes(sd_xq_tunnel *t,
+                                       uint8_t *output, size_t capacity) {
+    size_t available;
+
+    if (t == NULL || output == NULL || capacity == 0u)
+        return -1;
+
+    pthread_mutex_lock(&t->io_lock);
+    for (;;) {
+        available = sd_xq_receiver_read(&t->receiver, output, capacity);
+        if (available != 0u) {
+            pthread_mutex_unlock(&t->io_lock);
+            return (ssize_t)available;
+        }
+        if (atomic_load(&t->stopped)) {
+            pthread_mutex_unlock(&t->io_lock);
+            return -1;
+        }
+        if (!t->rx_cond_ready) {
+            pthread_mutex_unlock(&t->io_lock);
+            return -1;
+        }
+        pthread_cond_wait(&t->rx_cond, &t->io_lock);
+    }
+}
         uint64_t now_ns = sd_xq_now_ns();
         size_t active_requests = 0u;
         size_t active_items;
@@ -1833,6 +2103,16 @@ sd_xq_tunnel *sd_xq_tunnel_open(const char *resolvers_csv,
         return NULL;
     }
     t->io_lock_ready = 1;
+    if (pthread_cond_init(&t->work_cond, NULL) != 0) {
+        sd_xq_set_error(t, "could not initialize Engine B pump condition");
+        goto fail;
+    }
+    t->work_cond_ready = 1;
+    if (pthread_cond_init(&t->rx_cond, NULL) != 0) {
+        sd_xq_set_error(t, "could not initialize Engine B receive condition");
+        goto fail;
+    }
+    t->rx_cond_ready = 1;
     t->qtype = selection.is_auto ? 0u : selection.qtype;
     t->timeout_ms = dns_timeout_ms != 0u ? dns_timeout_ms :
                     SD_XQ_RUNTIME_DEFAULT_TIMEOUT_MS;
@@ -1902,6 +2182,22 @@ sd_xq_tunnel *sd_xq_tunnel_open(const char *resolvers_csv,
     t->last_answer_at_ns = 0u;
     t->packet_counter = 0u;
     t->dns_id = 0u;
+
+    t->tx_item_capacity = t->sender.window_size;
+    t->tx_items = (sd_xq_runtime_tx *)calloc(
+        t->tx_item_capacity, sizeof(*t->tx_items));
+    if (t->tx_items == NULL) {
+        sd_xq_set_error(t, "could not allocate tunnel-lifetime Engine B sender slots");
+        goto fail;
+    }
+
+    if (pthread_create(&t->pump_thread, NULL,
+                       sd_xq_tunnel_pump_main, t) != 0) {
+        sd_xq_set_error(t, "could not start Engine B sender pump");
+        goto fail;
+    }
+    t->pump_thread_started = 1;
+
     if (pthread_create(&t->timer_thread, NULL,
                        sd_xq_tunnel_timer_main, t) != 0) {
         sd_xq_set_error(t, "could not start Engine B native-parity timer loop");
@@ -1931,6 +2227,10 @@ static void sd_xq_tunnel_shutdown_locked(sd_xq_tunnel *tunnel) {
         return;
     atomic_store(&tunnel->timer_stop, 1);
     atomic_store(&tunnel->stopped, 1);
+    if (tunnel->work_cond_ready)
+        pthread_cond_broadcast(&tunnel->work_cond);
+    if (tunnel->rx_cond_ready)
+        pthread_cond_broadcast(&tunnel->rx_cond);
     for (i = 0u; i < tunnel->path_count; ++i) {
         if (tunnel->paths[i].fd >= 0) {
             close(tunnel->paths[i].fd);
@@ -1956,10 +2256,31 @@ void sd_xq_tunnel_close(sd_xq_tunnel *tunnel) {
     if (tunnel == NULL)
         return;
     sd_xq_tunnel_shutdown(tunnel);
+    if (tunnel->pump_thread_started) {
+        (void)pthread_join(tunnel->pump_thread, NULL);
+        tunnel->pump_thread_started = 0;
+    }
     if (tunnel->timer_thread_started) {
         (void)pthread_join(tunnel->timer_thread, NULL);
         tunnel->timer_thread_started = 0;
     }
+    if (tunnel->tx_items != NULL) {
+        for (i = 0u; i < tunnel->tx_item_capacity; ++i) {
+            size_t j;
+            free(tunnel->tx_items[i].payload);
+            for (j = 0u; j < SD_XQ_RUNTIME_REQUESTS_PER_TX; ++j)
+                sd_xq_pipeline_request_release(&tunnel->tx_items[i].requests[j]);
+        }
+        free(tunnel->tx_items);
+        tunnel->tx_items = NULL;
+    }
+    while (tunnel->outbound_head != NULL) {
+        sd_xq_runtime_chunk *chunk = tunnel->outbound_head;
+        tunnel->outbound_head = chunk->next;
+        free(chunk);
+    }
+    tunnel->outbound_tail = NULL;
+    tunnel->outbound_queued_bytes = 0u;
     for (i = 0u; i < tunnel->path_count; ++i) {
         if (tunnel->paths[i].fd >= 0) {
             close(tunnel->paths[i].fd);
@@ -1970,6 +2291,10 @@ void sd_xq_tunnel_close(sd_xq_tunnel *tunnel) {
         sd_xq_sender_destroy(&tunnel->sender);
     if (tunnel->receiver_ready)
         sd_xq_receiver_destroy(&tunnel->receiver);
+    if (tunnel->rx_cond_ready)
+        pthread_cond_destroy(&tunnel->rx_cond);
+    if (tunnel->work_cond_ready)
+        pthread_cond_destroy(&tunnel->work_cond);
     if (tunnel->io_lock_ready)
         pthread_mutex_destroy(&tunnel->io_lock);
     free(tunnel);
