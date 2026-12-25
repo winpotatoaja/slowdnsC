@@ -121,12 +121,12 @@ jobs:
               status="$(printf '%s\n' "${response}" | sed -n 's/.*status: \([A-Z]*\),.*/\1/p' | head -n 1)"
               flags="$(printf '%s\n' "${response}" | sed -n 's/.*flags: \([^;]*\);.*/\1/p' | head -n 1)"
               answer_count="$(printf '%s\n' "${response}" | sed -n 's/.*QUERY: [0-9][0-9]*, ANSWER: \([0-9][0-9]*\),.*/\1/p' | head -n 1)"
-              matching_answers="$(printf '%s\n' "${response}" | awk -v owner="${qname}." -v rr="${record_type}" 'BEGIN { IGNORECASE=1 } $3 == "IN" && toupper($4) == toupper(rr) && tolower($1) == tolower(owner) { count++ } END { print count+0 }')"
+              matching_answers="$(printf '%s\n' "${response}" | awk -v owner="${qname}." -v rr="${record_type}" 'toupper($3) == "IN" && toupper($4) == toupper(rr) && tolower($1) == tolower(owner) { count++ } END { print count+0 }')"
 
               if [ "${status}" = "NOERROR" ] &&
                  [ "${answer_count}" = "1" ] &&
                  [ "${matching_answers}" = "1" ] &&
-                 " ${flags} " != *" tc "*; then
+                 [[ " ${flags} " != *" tc "* ]]; then
                 echo "Valid-looking AUTO carrier DNS answer found for ${record_type} via ${resolver}."
                 carrier_found=1
                 break 2
