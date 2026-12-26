@@ -2,6 +2,11 @@ name: Engine B native ARM64 Bionic check
 
 on:
   workflow_dispatch:
+  # Temporary one-time queue trigger; removed immediately after queue confirmation.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/engineb-arm64-bionic-native-check.yml
 
 permissions:
   contents: read
@@ -400,8 +405,13 @@ jobs:
           # Disassemble the Go entry-point and device-tag functions identified
           # by the exact ELF's .gopclntab. The APK binary SHA is checked first.
           aarch64-linux-gnu-objdump -d -C \
+            --start-address=0x70fc00 --stop-address=0x714200 "$BIN" \
+            > "$RUNNER_TEMP/native-startup-main-disassembly.txt" 2>&1 || true
+          # Keep the narrower main.run/main.main slice for quick review too.
+          aarch64-linux-gnu-objdump -d -C \
             --start-address=0x7122e0 --stop-address=0x714200 "$BIN" \
             > "$RUNNER_TEMP/native-main-disassembly.txt" 2>&1 || true
+          readelf -lW "$BIN" > "$RUNNER_TEMP/native-elf-load-segments.txt"
           # Resolve the exact "1FTunnel authorization failed" string VA from
           # the ELF PT_LOAD mapping, then collect nearby ADRP/ADD references.
           aarch64-linux-gnu-objdump -d -C "$BIN" > "$RUNNER_TEMP/native-full-disassembly.txt"
@@ -442,6 +452,52 @@ jobs:
           AUTH_PAGE="$(sed -n 's/^auth_error_page=//p' "$RUNNER_TEMP/native-auth-string-address.txt" | sed 's/^0x//')"
           grep -n -B 3 -A 5 -i "0x$AUTH_PAGE" "$RUNNER_TEMP/native-full-disassembly.txt" |
             awk 'NR <= 260' > "$RUNNER_TEMP/native-auth-string-references.txt" || true
+          python3 - "$BIN" "$RUNNER_TEMP/native-auth-string-address.txt" "$RUNNER_TEMP/native-auth-data-xrefs.txt" <<'PY'
+          import pathlib, re, struct, sys
+          blob = pathlib.Path(sys.argv[1]).read_bytes()
+          meta = pathlib.Path(sys.argv[2]).read_text()
+          match = re.search(r"auth_error_vaddr=0x([0-9a-fA-F]+)", meta)
+          if not match:
+              raise SystemExit("auth string virtual address unavailable")
+          address = int(match.group(1), 16)
+          needles = {
+              "pointer64": struct.pack("<Q", address),
+              "pointer32": struct.pack("<I", address & 0xffffffff),
+          }
+          lines = [
+              f"auth_string_vaddr=0x{address:x}",
+              f"auth_string_pointer64_hits={blob.count(needles['pointer64'])}",
+              f"auth_string_pointer32_hits={blob.count(needles['pointer32'])}",
+          ]
+          for name, needle in needles.items():
+              pos = 0
+              while True:
+                  pos = blob.find(needle, pos)
+                  if pos < 0:
+                      break
+                  lines.append(f"{name}_file_offset=0x{pos:x}")
+                  pos += 1
+          pathlib.Path(sys.argv[3]).write_text("\n".join(lines) + "\n")
+          PY
+          # Capture code references whose ADRP target equals the page containing
+          # the error string; do not match unrelated symbol-offset comments.
+          python3 - "$RUNNER_TEMP/native-full-disassembly.txt" "$RUNNER_TEMP/native-auth-string-address.txt" "$RUNNER_TEMP/native-auth-adrp-xrefs.txt" <<'PY'
+          import pathlib, re, sys
+          dis = pathlib.Path(sys.argv[1]).read_text(errors="replace").splitlines()
+          meta = pathlib.Path(sys.argv[2]).read_text()
+          match = re.search(r"auth_error_page=0x([0-9a-fA-F]+)", meta)
+          if not match:
+              raise SystemExit("auth string page unavailable")
+          page = int(match.group(1), 16)
+          pat = re.compile(r"adrp\s+x([0-9]+),\s*([0-9a-fA-F]+)")
+          out = []
+          for i, line in enumerate(dis):
+              m = pat.search(line)
+              if m and int(m.group(2), 16) == page:
+                  out.extend(dis[max(0, i-3):min(len(dis), i+8)])
+                  out.append("")
+          pathlib.Path(sys.argv[3]).write_text("\n".join(out) + "\n")
+          PY
       - name: Run ARM64 binary with Android 16 Bionic without NDK translation
         shell: bash
         run: |
@@ -596,6 +652,18 @@ jobs:
             echo "== ARM64 binary static analysis =="
             cat "$RUNNER_TEMP/native-static-analysis.txt" || true
             echo
+            echo "== main init/startup through device-tag disassembly =="
+            cat "$RUNNER_TEMP/native-startup-main-disassembly.txt" || true
+            echo
+            echo "== ELF load segments =="
+            cat "$RUNNER_TEMP/native-elf-load-segments.txt" || true
+            echo
+            echo "== authorization string data xrefs =="
+            cat "$RUNNER_TEMP/native-auth-data-xrefs.txt" || true
+            echo
+            echo "== authorization ADRP code xrefs =="
+            cat "$RUNNER_TEMP/native-auth-adrp-xrefs.txt" || true
+            echo
             echo "== main/device-tag disassembly =="
             cat "$RUNNER_TEMP/native-main-disassembly.txt" || true
             echo
@@ -650,8 +718,14 @@ jobs:
             ${{ runner.temp }}/native-test-info.txt
             ${{ runner.temp }}/native-static-analysis.txt
             ${{ runner.temp }}/native-main-disassembly.txt
+            ${{ runner.temp }}/native-startup-main-disassembly.txt
+            ${{ runner.temp }}/native-full-disassembly.txt
+            ${{ runner.temp }}/native-elf-load-segments.txt
+            ${{ runner.temp }}/native-auth-data-xrefs.txt
+            ${{ runner.temp }}/native-auth-adrp-xrefs.txt
             ${{ runner.temp }}/native-auth-string-address.txt
             ${{ runner.temp }}/native-auth-string-references.txt
+            ${{ runner.temp }}/libdnstt-arm64.so
             ${{ runner.temp }}/native-duplicate-path-argv.stdout.txt
             ${{ runner.temp }}/native-duplicate-path-argv.stderr.txt
             ${{ runner.temp }}/native-duplicate-path-tagged.stdout.txt
