@@ -593,3 +593,17 @@ Do not retry the same ubuntu-24.04-arm + Android Emulator Runner combination. Th
 
 **Revised immediate next action:** capture one attempt from the actual Android device on the OpenWrt gateway using [ENGINEB-ANDROID-SESSION-CAPTURE.md](ENGINEB-ANDROID-SESSION-CAPTURE.md). This avoids both the x86_64 ARM translation crash observed previously and the unavailable Linux ARM64 emulator host package. Use the already-updated handshake-only rule: SSH login/CONNECTED is not required; retain the first DNS/XQ/Noise traffic up to the app's expiry/failure outcome. Until that PCAP is available, do not change the C XQ, DNS, or Noise wire behavior.
 
+### Workflow distinction correction — 2026-12-26
+
+The Android emulator workflow failure above refers only to `.github/workflows/engineb-android-arm64-native.yml` (Run #4, 51921397885). It must not be confused with the separate, already-working `.github/workflows/engineb-arm64-bionic-native-check.yml`.
+
+The native ARM64 Bionic workflow has two successful completed runs:
+- [Run #20](https://github.com/winpotatoaja/slowdnsC/actions/runs/51917604551)
+- [Run #21](https://github.com/winpotatoaja/slowdnsC/actions/runs/51918725144)
+
+Run #21 completed both jobs successfully: it extracted the Android 16 ARM64 Bionic runtime and executed the exact ARM64 `libdnstt.so` on a native `aarch64` CPU without NDK translation. The artifact confirms the expected APK and native-library SHA-256 values. Therefore the Bionic runtime/ELF execution workflow is established and remains the correct native-binary diagnostic lane.
+
+**Important distinction:** workflow/job success means the diagnostic completed successfully; it does not mean the Engine B handshake completed. The five direct probes in Run #21 all reached the application-level `1FTunnel authorization failed` guard (exit code 1), before CLI help/startup, DNS, XQ or Noise network traffic. The current unresolved boundary is thus the binary's expected Android app authorization/runtime context, not ARM64 execution, linker loading, or account expiry.
+
+The Run #4 Android Emulator failure does not invalidate the Bionic workflow and is not a reason to abandon it. Do not ask for a new device PCAP as the immediate next step. Continue analyzing the successful Run #21 Bionic artifact and the exact authorization/init path; use an actual Android process capture only if required to establish runtime values that static ARM64 inspection cannot provide. Keep the C transport unchanged until the handshake boundary is understood.
+
