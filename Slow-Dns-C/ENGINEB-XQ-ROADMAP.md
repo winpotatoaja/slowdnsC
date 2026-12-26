@@ -566,3 +566,19 @@ This first run was intentionally a QEMU boot validation. No APK URL was supplied
 The checked-in APK `Engine-B.apk` in the Library has SHA-256 `518d5ff51d47542d7cb7f44f6ba9426aafcddcfb858ebb7954eec5c227214819`, package `com.oneftunnel.app`, and native ABI directories `arm64-v8a` and `armeabi-v7a`. The emulator reports `arm64-v8a` in its supported ABI list, but package installation and native library loading have not yet been verified.
 
 The workflow now has an optional `apk_url` manual input. It accepts a direct HTTPS APK download URL, verifies the exact SHA-256 above, installs the app, checks its package path and launches it. A landing page that returns HTML is not a direct APK URL and will be rejected by the checksum gate. The next required input is a direct downloadable URL to the already-known APK; do not weaken the SHA-256 check or substitute a different APK. Once installed, import the working test profile through a secure mechanism and capture the app's DNS exchange. No profile credentials or client private identity are embedded in the workflow.
+
+### Handshake-only Android capture correction — 2026-12-26
+
+The earlier Android capture procedure incorrectly required a fully successful connection and a visible CONNECTED indicator. That requirement is too strict for M2 and conflates Noise handshake validation with SSH account authentication.
+
+**An active SSH account is not required for M2.** The existing profile may be used even when its SSH credentials are expired, provided the app/server still allow the DNS carrier and XQ/Noise exchange to begin. Capture one app connection attempt through the first DNS/XQ/Noise exchange; a later SSH authentication/expiry failure is acceptable evidence for M2. Conversely, an app error before XQ DATA/Noise begins does not prove anything about the Noise handshake.
+
+The Android capture guide now explicitly:
+- stops at the first failure/expiry/disconnect rather than waiting for CONNECTED;
+- preserves DNS/DoT packets and app logs;
+- distinguishes carrier startup, XQ exchange, Noise authentication, smux and SSH outcomes;
+- treats CONNECTED and SSH login as out-of-scope for the M2 evidence gate.
+
+The Android QEMU capture script now returns a completed capture result when it records the profile's SlowDNS traffic even if no CONNECTED indicator appears. If no SlowDNS name is observed, it still preserves and uploads the diagnostic artifact, but labels the result as no carrier name observed rather than claiming tunnel success.
+
+**Next action:** use the existing native ARM64 Android emulator workflow with the checked-in APK URL and the same `bansos5.1ftnl` profile. Review its PCAP and redacted app logs for the first XQ and Noise messages. Do not change C packet bytes, Noise defaults, QTYPE behavior, or the SSH layer until those Android bytes and responses have been compared with [Run #51821465397](https://github.com/winpotatoaja/slowdnsC/actions/runs/51821465397).
