@@ -673,7 +673,7 @@ echo "official_apk_sha256_verified=true"
 # StorageManagerService is registered and ready.
 MOUNT_SERVICE_READY=false
 for attempt in $(seq 1 45); do
-  if adb_bounded 10 shell service check mount > "$OUT_DIR/adoptable-storage-mount-service.txt" 2>&1 &&
+  if adb_bounded 10 shell service check mount 2>&1 | tr -d '\r' > "$OUT_DIR/adoptable-storage-mount-service.txt" &&
     grep -Eqi '^Service mount:[[:space:]]+found$' "$OUT_DIR/adoptable-storage-mount-service.txt"; then
     MOUNT_SERVICE_READY=true
     break
@@ -915,7 +915,7 @@ for attempt in $(seq 1 60); do
       break
     fi
   fi
-  sleep 0.1
+  sleep 1
 done
 if [[ "$VOLUMES_READY" != "true" ]]; then
   echo "adoptable_storage_prepartition_volumes_ready=false"
