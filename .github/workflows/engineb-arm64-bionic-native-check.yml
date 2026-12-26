@@ -2,6 +2,12 @@ name: Engine B native ARM64 Bionic check
 
 on:
   workflow_dispatch:
+  # Temporary one-time queue trigger; removed after queue confirmation.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/engineb-arm64-bionic-native-check.yml
+      - .github/scripts/inspect-go-pclntab.go
 
 permissions:
   contents: read
@@ -309,6 +315,9 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     steps:
+      - name: Checkout diagnostic helper
+        uses: actions/checkout@v4
+
       - name: Download Android 16 ARM64 Bionic runtime
         uses: actions/download-artifact@v4
         with:
