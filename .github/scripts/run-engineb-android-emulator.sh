@@ -78,6 +78,40 @@ if [[ -n "${ENGINEB_APK_URL:-}" ]]; then
   fi
   echo "Verified Engine B v0.7.26 build 152 APK SHA-256."
   adb -s "$SERIAL" install -r "$OUT_DIR/Engine-B.apk" | tee "$OUT_DIR/apk-install.txt"
+
+  # Grant every user-requestable runtime permission declared by this APK.
+  # The current build declares POST_NOTIFICATIONS and CAMERA as runtime permissions.
+  : > "$OUT_DIR/android-permissions.txt"
+  for permission in android.permission.POST_NOTIFICATIONS android.permission.CAMERA; do
+    if adb -s "$SERIAL" shell pm grant com.oneftunnel.app "$permission" >> "$OUT_DIR/android-permissions.txt" 2>&1; then
+      echo "$permission=granted" | tee -a "$OUT_DIR/android-permissions.txt"
+    else
+      echo "$permission=grant-command-failed" | tee -a "$OUT_DIR/android-permissions.txt"
+    fi
+    adb -s "$SERIAL" shell pm check-permission "$permission" com.oneftunnel.app \
+      | tr -d '\\r' | sed "s#^#$permission check=#" \
+      | tee -a "$OUT_DIR/android-permissions.txt"
+  done
+
+  # Pre-consent this app for Android VpnService via its ACTIVATE_VPN app-op.
+  # This does not enable Always-on VPN or lockdown; an actual profile is still
+  # required before the app can establish a tunnel.
+  adb -s "$SERIAL" shell cmd appops set com.oneftunnel.app ACTIVATE_VPN allow \
+    >> "$OUT_DIR/android-permissions.txt" 2>&1
+  adb -s "$SERIAL" shell cmd appops get com.oneftunnel.app ACTIVATE_VPN \
+    | tr -d '\\r' | tee -a "$OUT_DIR/android-permissions.txt"
+
+  # Remove Android Doze battery restrictions for the test app.
+  adb -s "$SERIAL" shell cmd deviceidle whitelist +com.oneftunnel.app \
+    >> "$OUT_DIR/android-permissions.txt" 2>&1
+  adb -s "$SERIAL" shell cmd deviceidle whitelist \
+    | tr -d '\\r' | grep -F com.oneftunnel.app \
+    | tee -a "$OUT_DIR/android-permissions.txt" || true
+
+  adb -s "$SERIAL" shell dumpsys package com.oneftunnel.app \
+    | sed -n '/requested permissions:/,/install permissions:/p; /runtime permissions:/,/^ *Packages:/p' \
+    > "$OUT_DIR/android-permission-dump.txt" || true
+
   adb -s "$SERIAL" shell pm path com.oneftunnel.app | tee "$OUT_DIR/app-package-path.txt"
   adb -s "$SERIAL" shell monkey -p com.oneftunnel.app -c android.intent.category.LAUNCHER 1 \
     > "$OUT_DIR/app-launch.txt" 2>&1 || true
