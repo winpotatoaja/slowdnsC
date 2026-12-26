@@ -2,6 +2,11 @@ name: Engine B Android 16 native ARM64 emulator capture
 
 on:
   workflow_dispatch:
+  # Temporary one-time queue trigger; removed after queue confirmation.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/engineb-android-arm64-native.yml
 
 permissions:
   contents: read
@@ -10,34 +15,24 @@ jobs:
   android-arm64:
     name: Boot Android 16 ARM64 Google APIs and test Engine B
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Enable and verify ARM64 KVM
+      - name: Confirm native ARM64 host (software virtualization path)
         shell: bash
         run: |
           set -euo pipefail
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          if [ ! -e /dev/kvm ]; then
-            echo "::error::ARM64 GitHub runner did not expose /dev/kvm; native ARM64 Android emulator cannot use hardware acceleration."
-            uname -a
-            ls -la /dev/kvm* 2>&1 || true
-            exit 2
-          fi
-          # The runner image already creates /dev/kvm. Avoid udevadm trigger:
-          # on this ARM64 image it returned EINVAL while /dev/kvm was present.
-          sudo chmod 0666 /dev/kvm
+          test "$(uname -m)" = "aarch64"
+          mkdir -p "$RUNNER_TEMP/engineb-android-emulator"
           {
             echo "host_arch=$(uname -m)"
             echo "kernel=$(uname -sr)"
-            echo "kvm_device=$(ls -l /dev/kvm)"
-            echo "kvm_readable=$(test -r /dev/kvm && echo true || echo false)"
-            echo "kvm_writable=$(test -w /dev/kvm && echo true || echo false)"
-            lsmod | grep -E '^kvm' || true
-          } | tee "$RUNNER_TEMP/host-kvm-info.txt"
+            echo "kvm_device_present=$(test -e /dev/kvm && echo true || echo false)"
+            echo "kvm_device_listing=$(ls -la /dev/kvm* 2>&1 || true)"
+            echo "note=ARM64 guest requested on ARM64 host; software emulation enabled because hosted runner has no KVM."
+          } | tee "$RUNNER_TEMP/engineb-android-emulator/host-kvm-info.txt"
 
       - name: Install packet capture and ARM64 ELF analysis tools
         run: |
@@ -60,10 +55,10 @@ jobs:
           ram-size: 3072M
           heap-size: 768M
           disk-size: 8G
-          emulator-boot-timeout: 900
+          emulator-boot-timeout: 1800
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -no-snapshot-save -camera-back none -camera-front none -netspeed full -netdelay none
           disable-animations: true
-          disable-linux-hw-accel: "false"
+          disable-linux-hw-accel: "true"
           script: bash .github/scripts/run-engineb-android-configfile.sh
 
       - name: Upload Android 16 native ARM64 diagnostics and DNS capture
