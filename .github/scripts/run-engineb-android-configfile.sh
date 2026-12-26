@@ -267,13 +267,6 @@ adb -s "$SERIAL" shell cmd appops set com.oneftunnel.app ACTIVATE_VPN allow >> "
 adb -s "$SERIAL" shell cmd appops get com.oneftunnel.app ACTIVATE_VPN | tr -d '\r' >> "$OUT_DIR/android-permissions.txt" || true
 adb -s "$SERIAL" shell cmd deviceidle whitelist +com.oneftunnel.app >> "$OUT_DIR/android-permissions.txt" 2>&1 || true
 
-# Capture every Android log buffer during app startup, profile selection and connect.
-adb -s "$SERIAL" logcat -c >/dev/null 2>&1 || true
-adb -s "$SERIAL" logcat -b all -v threadtime > "$LOGCAT_RAW" 2>&1 &
-LOGCAT_PID=$!
-sleep 1
-if ! kill -0 "$LOGCAT_PID" 2>/dev/null; then echo "::error::Android logcat capture failed to start."; exit 16; fi
-echo "android_logcat_capture=enabled_all_buffers"
 
 # Start the main activity directly; recover once if the Pixel launcher ANR blocks UI.
 if ! adb -s "$SERIAL" shell am start -W -n com.oneftunnel.app/.MainActivity > "$OUT_DIR/app-first-launch.txt" 2>&1; then
@@ -307,6 +300,17 @@ REMOTE_CONFIG_SHA="$(adb -s "$SERIAL" shell sha256sum "$ANDROID_CONFIG" | awk '{
 if [[ "$LOCAL_CONFIG_SHA" != "$REMOTE_CONFIG_SHA" ]]; then echo "::error::Private staging file checksum mismatch."; exit 10; fi
 echo "native_backup_staged_in_app_private_storage=true"
 echo "native_backup_private_file_sha256_verified=true"
+
+# Start logcat only after adb root; adb root restarts adbd and would otherwise
+# terminate the logcat stream before the app's authentication attempt.
+adb -s "$SERIAL" wait-for-device
+adb -s "$SERIAL" logcat -c >/dev/null 2>&1 || true
+adb -s "$SERIAL" logcat -b all -v threadtime > "$LOGCAT_RAW" 2>&1 &
+LOGCAT_PID=$!
+sleep 1
+if ! kill -0 "$LOGCAT_PID" 2>/dev/null; then echo "::error::Android logcat capture failed to start after adb root."; exit 16; fi
+echo "android_logcat_capture=enabled_all_buffers_after_adb_root"
+adb -s "$SERIAL" shell pidof com.oneftunnel.app > "$OUT_DIR/engineb-app-pid.txt" 2>/dev/null || true
 # Open the native backup with the official MIME type and also provide EXTRA_STREAM.
 # No SSH URI is constructed, pasted, logged, or passed through the workflow.
 adb -s "$SERIAL" shell am start -W -n com.oneftunnel.app/.MainActivity \
