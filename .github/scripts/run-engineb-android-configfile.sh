@@ -560,11 +560,33 @@ echo "official_apk_sha256_verified=true"
 # private-storage path (/mnt/expand/...). Prepare that supported Android
 # storage mode instead of patching or bypassing the check.
 adb -s "$SERIAL" shell sm set-force-adoptable true > "$OUT_DIR/adoptable-storage-force.txt" 2>&1
-ADOPT_DISK="$(adb -s "$SERIAL" shell sm list-disks 2>/dev/null | tr -d '\r' | awk '/^disk:/ { print $1; exit }')"
+# Enabling adoptable mode only allows a disk to be adopted; it does not create
+# the emulator's virtual disk. Enable the supported StorageManager debug flag
+# so the emulator exposes a virtual block device for private adoption.
+adb -s "$SERIAL" shell sm set-virtual-disk true > "$OUT_DIR/adoptable-storage-virtual-disk.txt" 2>&1 || true
+
+ADOPT_DISK=""
+for attempt in $(seq 1 30); do
+  adb -s "$SERIAL" shell sm list-disks > "$OUT_DIR/adoptable-storage-disks.txt" 2>&1 || true
+  ADOPT_DISK="$(tr -d '\r' < "$OUT_DIR/adoptable-storage-disks.txt" |
+    awk '/^disk:/ { print $1; exit }')"
+  [[ -n "$ADOPT_DISK" ]] && break
+  sleep 2
+done
+
+{
+  echo "storage_has_adoptable=$(adb -s "$SERIAL" shell sm has-adoptable 2>&1 | tr -d '\r')"
+  echo "storage_virtual_disk_property=$(adb -s "$SERIAL" shell getprop persist.sys.virtual_disk | tr -d '\r')"
+  echo "storage_vold_has_adoptable=$(adb -s "$SERIAL" shell getprop vold.has_adoptable | tr -d '\r')"
+  echo "storage_virtual_disk_command:"
+  cat "$OUT_DIR/adoptable-storage-virtual-disk.txt" 2>/dev/null || true
+  echo "storage_disk_list:"
+  cat "$OUT_DIR/adoptable-storage-disks.txt" 2>/dev/null || true
+} > "$OUT_DIR/adoptable-storage-diagnostics.txt"
+
 if [[ -z "$ADOPT_DISK" ]]; then
   echo "adoptable_storage_result=no_adoptable_disk"
-  adb -s "$SERIAL" shell sm list-disks > "$OUT_DIR/adoptable-storage-disks.txt" 2>&1 || true
-  echo "::error::The Android emulator exposes no adoptable storage disk; cannot satisfy the app's normal /mnt/expand installation context."
+  echo "::error::The Android emulator still exposes no disk after enabling its virtual disk; see adoptable-storage-diagnostics.txt."
   exit 17
 fi
 echo "adoptable_storage_disk_detected=true"
