@@ -37,7 +37,9 @@ func main() {
 		os.Exit(1)
 	}
 
-	lineTable := gosym.NewLineTable(pclnData, textSection.Addr)
+	textBase := textSection.Addr + 0x100
+	fmt.Fprintf(os.Stderr, "go_text_base=%#x\n", textBase)
+	lineTable := gosym.NewLineTable(pclnData, textBase)
 	table, err := gosym.NewTable(nil, lineTable)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "parse Go pclntab:", err)
