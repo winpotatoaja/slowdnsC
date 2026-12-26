@@ -763,3 +763,13 @@ The next run is an end-to-end environment attempt, not a unit test. If TCG canno
 - Workflow kini mengunduh Preview emulator dan system image di SDK terpisah, meluncurkan QEMU 11 secara langsung, merekam `emulator-startup.log`, melakukan polling ADB sendiri, lalu baru menjalankan script import/capture yang sudah ada. Dengan demikian error berikutnya akan menyimpan fatal reason sebelum gejala `adb device not found`.
 - Workflow commit QEMU 11: `95462cdb6414f663573c6f3491d73d93d6195856`; perbaikan setup SDK/TCG: `90a44caaffa78a8da8dd658693cdc52afc03fa8b`; label job API 37: `89d2300af8a0b79c860ea0d4a7eaf12cf7d077d4`.
 - Run #33 (`51942653067`) queued after switching fully to the Preview QEMU 11 launcher and API 37 ARM64 image. It no longer uses `reactivecircus/android-emulator-runner` or the classic QEMU 2.12 path that attempted HVF. The workflow trigger was restored to `workflow_dispatch` only after queueing.
+
+
+## Run #33 — SDK Preview license input gagal setelah package diekstrak
+
+- Run #33 (`51942653067`, attempt 2) berhasil memperoleh macOS ARM64 hosted runner; job melewati host verification, tool install, dan script syntax. Kegagalan terjadi pada step Install Android Emulator Preview, setelah paket emulator mencapai 100% extraction.
+- Penyebab langsung dari log: `yes: stdout: Broken pipe`, lalu `Process completed with exit code 1`. Process substitution `< <(yes)` membuat producer `yes` menerima SIGPIPE ketika sdkmanager menutup stdin setelah lisensi diterima. Karena shell menggunakan `set -euo pipefail`, error producer mengakhiri step meskipun unduhan/ekstraksi hampir selesai. Tidak ada percobaan boot, ADB, import profil, atau capture.
+- Koreksi commit `ba94bd539ae72b2bc376da730d7c28b4a36b6a92`: ganti live `yes` process dengan file jawaban statis, simpan log sdkmanager dan cetak log jika instalasi gagal, serta cari executable emulator/QEMU dari tree SDK alih-alih mengunci satu path.
+- Koreksi lanjutan commit `c4ca7030b8c08375f6d9128770be498d5c5a55a8`: gunakan `echo y` untuk menghasilkan newline-delimited license input dan hapus PATH tambahan yang masih mengasumsikan direktori `emulators/latest`.
+- Referensi Android SDK menyebut package emulator berada dalam direktori `$ANDROID_SDK/emulator/`; QEMU engine ada di subdirektori host-specific `qemu/<host-system>/`. Karena package `emulators;latest` dapat berubah layout, workflow kini menemukan binary `emulator` dan `qemu-system-aarch64` dari instalasi yang benar-benar terjadi.
+- Tidak ada bukti atau perubahan pada protokol Engine B, SlowDNS carrier, XQ, Noise, smux, atau autentikasi akun. Tahap berikutnya hanya memverifikasi instalasi SDK Preview dan boot API 37 ARM64.
