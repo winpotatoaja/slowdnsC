@@ -746,3 +746,13 @@ The next run is an end-to-end environment attempt, not a unit test. If TCG canno
 - Workflow diperbarui pada commit 0a29821cf8fd2f45da944bd9a7a5fadede162400: disk-size AVD diturunkan dari 8G menjadi 6G dan ditambahkan pengukuran kapasitas filesystem/inode serta ukuran direktori SDK sebelum emulator dimulai.
 - Perubahan tersebut hanya menyentuh infrastruktur emulator. Tidak ada perubahan protokol SlowDNS-C, XQ, Noise, atau smux. Ukuran userdata AVD juga terpisah dari disk virtual yang diadopsi untuk storage privat aplikasi.
 - Setelah percobaan baru, periksa log emulator sebelum baris ADB pertama untuk memastikan apakah ada pesan FATAL terkait ruang, kegagalan TCG, atau penyebab lain. Jangan klasifikasikan ini sebagai akun expired.
+
+
+## Run #29–#30 — Menghentikan ARM64 guest di host x86_64
+
+- Run #29 dan Run #30 sama-sama gagal mencapai tahap ADB: runner action terus mengulang `adb -s emulator-5554 shell getprop sys.boot_completed` dengan `device not found`. Run #29 dihentikan/cancelled; Run #30 masih di step boot saat catatan ini dibuat. Tidak ada evidence import profil, app launch, DNS, XQ, atau Noise.
+- Penurunan AVD userdata disk dari 8G ke 6G dan pengumpulan kapasitas filesystem tidak mengubah gejala. Dengan demikian hipotesis disk space tidak didukung hasil run; jangan mengulang perubahan disk tersebut sebagai solusi.
+- Akar pendekatan yang salah: Android ARM64 guest dipaksa berjalan pada runner Linux x86_64 dengan `-accel off`/TCG. Jalur software emulation ini sangat lambat dan tidak didukung sebagai konfigurasi Android Emulator yang andal. Android Emulator saat ini mendukung host ARM64 pada macOS Apple Silicon; Linux ARM64 host emulator belum tersedia sebagai pengganti yang kompatibel.
+- Workflow dipindahkan ke `macos-15` (Apple Silicon ARM64) agar system image `arm64-v8a` berjalan dengan native Hypervisor.Framework, bukan TCG. Pengukuran storage runner tetap dicatat. Binutils AArch64 ELF tools disediakan melalui Homebrew, dan DNS capture memilih interface default macOS alih-alih interface Linux `any`.
+- Commit workflow: `56b722d2c1f52554997acb54877b0e8374d1cf28`. Commit capture-script: `ea117f73dd596622f29aab9b7fd8f983a0f011b2`.
+- Ini perbaikan infrastruktur capture Android saja. Tidak mengubah Engine B protocol, DNS QTYPE, XQ, Noise NK/KK, smux, atau kode C. Hasil tetap harus membedakan penolakan DNS/tunnel, hasil Noise, autentikasi SSH, dan kegagalan sebelum request DNS.
