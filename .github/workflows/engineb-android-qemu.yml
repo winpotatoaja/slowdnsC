@@ -115,6 +115,7 @@ jobs:
           hw.lcd.height=1600
           hw.lcd.density=320
           hw.gpu.enabled=yes
+          hw.sdCard=yes
           EOF
           # Resolve actual SDK package paths instead of assuming the archive
           # directory layout. Android SDK packages may expose emulator under
@@ -201,7 +202,14 @@ jobs:
           shasum -a 256 "$QEMU"
           echo "acceleration=TCG"
           echo "gpu_backend=swiftshader_indirect"
+          # Attach a dedicated sparse SD-card image. The Emulator presents this
+          # as its virtio-blk virtual SD device, not vold's loop-backed disk.
+          SDCARD_IMG="$OUT_DIR/engineb-adoptable-sdcard.img"
+          python3 -c 'import os,sys; fd=os.open(sys.argv[1],os.O_CREAT|os.O_RDWR,0o600); os.ftruncate(fd,2*1024*1024*1024); os.close(fd)' "$SDCARD_IMG"
+          echo "adoptable_sdcard_image=$SDCARD_IMG"
+          echo "adoptable_sdcard_image_bytes=$(stat -f%z "$SDCARD_IMG")"
           "$EMULATOR" -avd engineb_arm64 \
+            -sdcard "$SDCARD_IMG" \
             -accel off \
             -gpu swiftshader_indirect \
             -no-metrics -no-window -no-audio -no-boot-anim \
