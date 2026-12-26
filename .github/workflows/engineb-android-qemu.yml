@@ -145,12 +145,12 @@ jobs:
             echo "::error::Android Emulator SDK lib64 directory is missing."
             exit 5
           fi
-          EMULATOR_LIBRARY_DIRS="$(find "$EMULATOR_LIB64" -type f \\( -name '*.so' -o -name '*.so.*' \\) -printf '%h\\n' | sort -u)"
+          EMULATOR_LIBRARY_DIRS="$(find "$EMULATOR_LIB64" -type f \( -name '*.so' -o -name '*.so.*' \) -printf '%h\n' | sort -u)"
           if [ -z "$EMULATOR_LIBRARY_DIRS" ]; then
             echo "::error::No Android Emulator shared-library directories were found."
             exit 5
           fi
-          EMULATOR_LD_LIBRARY_PATH="$(printf '%s\\n' "$EMULATOR_LIBRARY_DIRS" | paste -sd: -)"
+          EMULATOR_LD_LIBRARY_PATH="$(printf '%s\n' "$EMULATOR_LIBRARY_DIRS" | paste -sd: -)"
           export LD_LIBRARY_PATH="$EMULATOR_LD_LIBRARY_PATH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
           SDK_DIAG="$OUT_DIR/engineb-android-sdk-preview.txt"
