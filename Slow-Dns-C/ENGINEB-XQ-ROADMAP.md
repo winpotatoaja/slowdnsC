@@ -216,17 +216,19 @@ Only after M5:
 
 ## 6. Immediate next action
 
-**Continue M2 using the successful Run #21 native ARM64 Bionic artifact.** The immediate blocker is now the official binary's app-initialization guard, which prevents the diagnostic runner from reaching CLI, DNS, XQ or Noise. This supersedes the older DNS-zone-restoration and immediate-device-PCAP actions as the next analysis step.
+**Static selection trace completed; the remaining M2 discriminator is the official app's actual first XQ/Noise exchange.** The Run #21 native ARM64 Bionic artifact was useful for static analysis, but its host process cannot pass the official Android app-context checks, so it never reaches a handshake.
 
-Run #21 established that the exact Android ARM64 ELF loads and executes on native ARM64 with Bionic, but its probes stop at `1FTunnel authorization failed`. Static inspection narrows the guard:
+The NK/KK selector is now mapped without inspecting private key bytes:
 
-- `main.main` requires the slice length at VA `0x8f6c38` to equal 32. That slice is in `.bss` and begins empty.
-- The second checked slice length at VA `0x85b108` is already initialized to 32 in the ELF data segment. The runner failure is therefore not caused by both identities being absent.
-- `noise.init.0` populates the first slice only after `noise.scOwnsSandbox` and `noise.scHostCertAccepted` succeed. The former checks process UID >= 10000 and an executable-associated path beginning `/mnt/expand/`; the latter validates the app signing-certificate digest against the embedded signer expectation. Only then does it reconstruct the 32-byte app identity into memory.
-- `noise.NewClient` contains two statically distinguishable handshake templates: the object at `0x8600a0` refers to pattern name `NK`; the object at `0x860100` refers to `KK`. A flag argument selects the KK template; the non-KK path uses NK. The client-static-keypair helper is called as part of this setup.
-- The runner has not executed either handshake. These findings establish the application's pattern selection logic, not a live handshake result.
+- `noise.NewClient` unconditionally calls `noise.scClientStaticKeypair`.
+- That helper checks an internal availability flag and the required identity-buffer metadata. It returns a keypair-available result only on the successful path; failure paths return no client static keypair.
+- `noise.NewClient` tests that result: **available client static keypair → copy the KK handshake template**; **no client static keypair → retain the default NK template**.
+- The helper's availability state is prepared by the higher-level runtime from the app's initialized identity state. It is not the profile's `slowdnskey`, SSH username/password, or a standalone user-facing NK/KK profile option.
+- The earlier `noise.init.0` trace explains why the authorized app identity is not initialized in Run #21's generic Bionic runner: Android UID, executable path and accepted APK signer context are required. No private identity bytes were decoded, extracted or reconstructed.
 
-**Next action:** trace the producer of the NK/KK selection flag and the authorized app-identity initialization path at the control-flow level. Do not decode, extract, reconstruct, print or patch the private app identity; do not bypass the sandbox/signer guard. Do not alter C transport bytes, QTYPE, Noise defaults or account handling based on this static artifact. Use a real installed-app runtime capture only if the remaining flag/runtime inputs cannot be established safely from the binary.
+**What remains unknown:** which branch a real profile session takes in its authorized Android app process, and how the live server responds to that first Noise message. The C live result [#51821465397](https://github.com/winpotatoaja/slowdnsC/actions/runs/51821465397) still only proves AUTO success and ACK of XQ seq=0; its seq=1 retry receives REJECT without an authenticated Noise response.
+
+**Next evidence step:** compare one official-app session's DNS/XQ/Noise exchange with the C trace. Capture through the first failure/expiry; SSH authentication and a CONNECTED indicator are not required for M2. Use the legitimate installed-app context only—do not bypass the sandbox/signer checks or extract the app's private identity. Do not change C transport bytes, QTYPE, Noise defaults or account handling until the packet comparison justifies a specific change.
 
 ## 7. Progress log
 
@@ -628,3 +630,17 @@ The successful native ARM64 Bionic artifact from [Run #51918725144](https://gith
 **Evidence boundary:** this proves that this Engine B build has both NK and KK templates and a conditional selector, and explains why the Bionic runner's authorization error is local to app initialization. It does not prove which pattern a particular real session selects, does not produce an authenticated Noise response, and does not change the interpretation of live Run #51821465397. Keep the C transport and current NK default unchanged until the selection caller and live wire evidence justify a change.
 
 **Next task:** trace the flag producer at the call sites of `noise.NewClient` and finish classifying the app-identity initialization conditions without exposing or bypassing protected key material.
+
+
+### Run #21 NK/KK selector dataflow — 2026-12-26
+
+A focused control-flow trace closed the selector's immediate caller ambiguity:
+
+1. `noise.NewClient` calls `noise.scClientStaticKeypair` at VA `0x6e8888`. It saves the helper's returned values and tests the helper's availability result at VA `0x6e88b8`.
+2. `noise.scClientStaticKeypair` reads an internal atomic availability flag at VA `0x921050`. If the flag or required identity-buffer metadata is absent, it returns an empty result and an unavailable status. On its success path, it returns the available status.
+3. The status is consumed directly by `noise.NewClient`: unavailable leaves the previously copied default template (`NK`) intact; available copies the alternate template whose pattern string is `KK`.
+4. The runtime call sites in `main.run` and `main.xqDial` prepare this availability state from the initialized identity state. Thus KK selection is a consequence of app static-identity availability, not a profile switch and not the server public key in `slowdnskey`.
+
+No private key bytes, signer digest, or obfuscated reconstruction output were decoded or recorded. This result identifies the selector's dataflow without disclosing or bypassing the app-lock identity.
+
+**Evidence boundary:** it proves the binary's control-flow rule for choosing NK versus KK. It does not prove which branch an actual authorized app session takes, nor does it provide a live Noise response. Run #21 still stops at the local authorization guard; the C result in Run #51821465397 remains the only relevant live server exchange so far.
