@@ -2,15 +2,18 @@ name: Engine B Android QEMU emulator capture
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - '.github/scripts/run-engineb-android-configfile.sh'
 
 permissions:
   contents: read
 
 jobs:
   android-qemu:
-    name: Boot Android API 35 x86_64 QEMU and capture DNS
+    name: Boot Android API 35 x86_64 QEMU and import native backup
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -26,7 +29,6 @@ jobs:
             exit 2
           fi
           ls -l /dev/kvm
-          id
 
       - name: Install packet-capture tools
         run: |
@@ -37,21 +39,20 @@ jobs:
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d0 # v2.38.0
         env:
           ENGINEB_APK_URL: https://dev.1forcrkuota.com/downloads/1FTunnel-v0.7.26-build152.apk?v=518d5ff51d47
-          ENGINEB_PROFILE_URI: ${{ secrets.ENGINEB_PROFILE_URI }}
         with:
           api-level: 35
           target: google_apis
           arch: x86_64
           profile: pixel_5
-          cores: 2
-          ram-size: 2048M
-          heap-size: 512M
+          cores: 4
+          ram-size: 3072M
+          heap-size: 768M
           disk-size: 8G
           emulator-boot-timeout: 600
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -no-snapshot-save -camera-back none -camera-front none -netspeed full -netdelay none
           disable-animations: true
           disable-linux-hw-accel: "false"
-          script: bash .github/scripts/run-engineb-android-emulator.sh
+          script: bash .github/scripts/run-engineb-android-configfile.sh
 
       - name: Upload Android QEMU logs and DNS capture
         if: always()
