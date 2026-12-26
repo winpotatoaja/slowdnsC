@@ -662,22 +662,58 @@ if [[ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]]; then echo "::error::APK SHA-256
 echo "official_apk_sha256_verified=true"
 
 # The native app's own sandbox guard accepts the app only from an adopted
-# private-storage path (/mnt/expand/...). Use Android's built-in virtual disk:
-# this is the exact storage path exercised by Android 17 AdoptableHostTest.
-# Do not attach -sdcard on macOS Apple Silicon; Google documents that option
-# as unsupported on this host architecture.
-if ! adb_bounded 30 shell sm set-force-adoptable true > "$OUT_DIR/adoptable-storage-force.txt" 2>&1; then
-  echo "adoptable_storage_force_adoptable=command_failed"
-  cat "$OUT_DIR/adoptable-storage-force.txt" 2>/dev/null || true
+# private-storage path (/mnt/expand/...). Use only Android's built-in vold
+# virtual disk, matching Android 17 AdoptableHostTest. Do not attach -sdcard.
+# The virtual disk is already kAdoptable; do NOT set-force-adoptable, because
+# that forces every reported disk (including read-only placeholders) adoptable
+# and queues an additional StorageManager reset before virtual-disk creation.
+#
+# sm resolves IStorageManager from the Binder service named "mount". Wait for
+# that exact service rather than treating sys.boot_completed as proof that
+# StorageManagerService is registered and ready.
+MOUNT_SERVICE_READY=false
+for attempt in $(seq 1 45); do
+  if adb_bounded 10 shell service check mount > "$OUT_DIR/adoptable-storage-mount-service.txt" 2>&1 &&
+    grep -Eqi '^Service mount:[[:space:]]+found$' "$OUT_DIR/adoptable-storage-mount-service.txt"; then
+    MOUNT_SERVICE_READY=true
+    break
+  fi
+  if (( attempt % 5 == 0 )); then
+    echo "adoptable_storage_mount_service_wait_attempt=$attempt"
+    cat "$OUT_DIR/adoptable-storage-mount-service.txt" 2>/dev/null || true
+  fi
+  sleep 2
+done
+if [[ "$MOUNT_SERVICE_READY" != "true" ]]; then
+  {
+    echo "== Binder mount service check =="
+    adb_bounded 10 shell service check mount 2>&1 || true
+    echo
+    echo "== registered mount/storage services =="
+    adb_bounded 15 shell service list 2>&1 | grep -Ei '(^|[[:space:]])(mount|vold|storage)' || true
+    adb_bounded 15 shell dumpsys -l 2>&1 | grep -Ei 'mount|vold|storage' || true
+    echo
+    echo "== storage/system service processes =="
+    adb_bounded 12 shell ps -A 2>&1 | grep -E 'system_server|vold' || true
+    echo "init_svc_vold=$(adb_bounded 10 shell getprop init.svc.vold 2>&1 | tr -d '\r' || true)"
+    echo "sys_boot_completed=$(adb_bounded 10 shell getprop sys.boot_completed 2>&1 | tr -d '\r' || true)"
+    echo
+    echo "== StorageManager and vold logcat =="
+    adb_bounded 25 shell logcat -b all -d -v threadtime 2>&1 |
+      grep -Ei 'StorageManagerService|SystemServer|mount service|vold|FATAL EXCEPTION|Fatal signal|system_server' |
+      tail -n 600 || true
+  } > "$OUT_DIR/adoptable-storage-mount-service-diagnostics.txt" 2>&1
+  echo "adoptable_storage_mount_service_ready=false"
+  echo "adoptable_storage_mount_service_diagnostics=$OUT_DIR/adoptable-storage-mount-service-diagnostics.txt"
+  echo "::error::Android Binder service 'mount' is not registered; cannot call sm set-virtual-disk."
   exit 17
 fi
-echo "adoptable_storage_force_adoptable=enabled"
+echo "adoptable_storage_mount_service_ready=true"
 
-# sm set-virtual-disk routes through StorageManagerService to vold. Under TCG,
-# loop-image creation and the resulting block-device scan can take longer than
-# a short ADB timeout. Give the synchronous framework operation a generous
-# bound; if the ADB client times out, still inspect the property and disk state
-# because the framework may already have applied the property change.
+# Set virtual disk once. The framework queues its vold reset asynchronously;
+# do not issue set-virtual-disk false or another storage debug-flag reset.
+# A timed-out ADB client is not proof the framework operation did not run:
+# require both the property and the actual loop-backed disk identity below.
 if adb_bounded 180 shell sm set-virtual-disk true > "$OUT_DIR/adoptable-storage-virtual-disk.txt" 2>&1; then
   VIRTUAL_DISK_COMMAND_RESULT="completed"
 else
@@ -688,21 +724,66 @@ cat "$OUT_DIR/adoptable-storage-virtual-disk.txt" 2>/dev/null || true
 VIRTUAL_DISK_PROPERTY="$(adb_bounded 20 shell getprop persist.sys.virtual_disk 2>&1 | tr -d '\r' || true)"
 echo "adoptable_storage_virtual_disk_property=$VIRTUAL_DISK_PROPERTY"
 if [[ "$VIRTUAL_DISK_PROPERTY" != "true" ]]; then
-  echo "::error::Android did not enable persist.sys.virtual_disk; refusing to continue with a different disk backend."
+  {
+    echo "== virtual disk command =="
+    cat "$OUT_DIR/adoptable-storage-virtual-disk.txt" 2>/dev/null || true
+    echo
+    echo "== mount service after set-virtual-disk =="
+    adb_bounded 10 shell service check mount 2>&1 || true
+    adb_bounded 15 shell service list 2>&1 | grep -Ei 'mount|vold|storage' || true
+    echo
+    echo "== storage properties =="
+    adb_bounded 10 shell getprop persist.sys.virtual_disk 2>&1 || true
+    adb_bounded 10 shell getprop init.svc.vold 2>&1 || true
+    echo
+    echo "== relevant logcat =="
+    adb_bounded 25 shell logcat -b all -d -v threadtime 2>&1 |
+      grep -Ei 'StorageManagerService|SystemServer|mount service|vold|FATAL EXCEPTION|Fatal signal|system_server' |
+      tail -n 600 || true
+  } > "$OUT_DIR/adoptable-storage-virtual-disk-diagnostics.txt" 2>&1
+  echo "adoptable_storage_virtual_disk_diagnostics=$OUT_DIR/adoptable-storage-virtual-disk-diagnostics.txt"
+  echo "::error::Android did not enable persist.sys.virtual_disk; the mount service or StorageManager operation failed."
   exit 17
 fi
 
+# Accept only the actual AOSP loop image. A disk's major number alone is not
+# an identity: virtio_blk and device-mapper may also receive dynamic majors.
+# The whole-disk entry must resolve to /block/loopN, have the exact vold
+# backing file, be writable, and expose the expected 512 MiB sector count.
 find_adoptable_disk() {
-  local attempt="$1"
+  local attempt="$1" candidate candidate_major candidate_minor sysfs block_name backing ro size loop_major_ok
   if ! adb_bounded 20 shell sm list-disks adoptable > "$OUT_DIR/adoptable-storage-disks-adoptable.txt" 2>&1; then
     return 1
   fi
-  ADOPT_DISK="$(tr -d '\r' < "$OUT_DIR/adoptable-storage-disks-adoptable.txt" |
-    awk '/^disk:/ { print $1; exit }')"
-  if [[ -n "$ADOPT_DISK" ]]; then
-    echo "adoptable_storage_disk_detected_at_attempt=$attempt"
-    return 0
-  fi
+  while IFS= read -r candidate; do
+    [[ "$candidate" == disk:* ]] || continue
+    IFS=':,' read -r _ candidate_major candidate_minor <<< "$candidate"
+    [[ "$candidate_major" == "7" ]] || continue
+
+    sysfs="$(adb_bounded 12 shell readlink -f "/sys/dev/block/$candidate_major:$candidate_minor" 2>/dev/null | tr -d '\r' || true)"
+    [[ "$sysfs" =~ /block/loop[0-9]+$ ]] || continue
+    block_name="${sysfs##*/}"
+    backing="$(adb_bounded 12 shell cat "/sys/block/$block_name/loop/backing_file" 2>/dev/null | tr -d '\r' || true)"
+    ro="$(adb_bounded 12 shell cat "/sys/block/$block_name/ro" 2>/dev/null | tr -d '\r' || true)"
+    size="$(adb_bounded 12 shell cat "/sys/block/$block_name/size" 2>/dev/null | tr -d '\r' || true)"
+    loop_major_ok="$(adb_bounded 12 shell cat /proc/devices 2>/dev/null |
+      awk '$1 == 7 && $2 == "loop" { found=1 } END { if (found) print "true"; else print "false" }' | tr -d '\r' || true)"
+
+    if [[ "$loop_major_ok" == "true" &&
+          "$backing" == "/data/misc/vold/virtual_disk" &&
+          "$ro" == "0" && "$size" == "1048576" ]]; then
+      ADOPT_DISK="$candidate"
+      ADOPT_MAJOR="$candidate_major"
+      ADOPT_MINOR="$candidate_minor"
+      ADOPT_SYSFS_DEVICE="$sysfs"
+      ADOPT_BLOCK_NAME="$block_name"
+      ADOPT_LOOP_BACKING="$backing"
+      ADOPT_LOOP_RO="$ro"
+      ADOPT_LOOP_SIZE="$size"
+      echo "adoptable_storage_disk_detected_at_attempt=$attempt"
+      return 0
+    fi
+  done < "$OUT_DIR/adoptable-storage-disks-adoptable.txt"
   return 1
 }
 
@@ -728,7 +809,7 @@ done
 collect_adoptable_disk_diagnostics() {
   {
     echo "== adoptable control commands =="
-    for diagnostic_file in adoptable-storage-force.txt adoptable-storage-virtual-disk.txt; do
+    for diagnostic_file in adoptable-storage-mount-service.txt adoptable-storage-virtual-disk.txt; do
       echo "--- $diagnostic_file ---"
       cat "$OUT_DIR/$diagnostic_file" 2>/dev/null || true
     done
@@ -756,6 +837,7 @@ collect_adoptable_disk_diagnostics() {
       [ -e "$d" ] || continue
       echo "DEVICE=$d"
       cat "$d/dev" 2>/dev/null || true
+      cat "$d/ro" 2>/dev/null || true
       cat "$d/size" 2>/dev/null || true
       cat "$d/loop/backing_file" 2>/dev/null || true
       cat "$d/loop/offset" 2>/dev/null || true
@@ -815,23 +897,12 @@ if [[ -z "$ADOPT_DISK" ]]; then
 fi
 echo "adoptable_storage_disk_detected=true"
 echo "$ADOPT_DISK" > "$OUT_DIR/adoptable-storage-disk-id.txt"
-IFS=':,' read -r _ ADOPT_MAJOR ADOPT_MINOR <<< "$ADOPT_DISK"
 echo "adoptable_storage_disk_major=$ADOPT_MAJOR"
 echo "adoptable_storage_disk_minor=$ADOPT_MINOR"
-ADOPT_SYSFS_DEVICE="$(adb_bounded 20 shell readlink -f "/sys/dev/block/$ADOPT_MAJOR:$ADOPT_MINOR" 2>&1 | tr -d '\r' || true)"
 echo "adoptable_storage_disk_sysfs=$ADOPT_SYSFS_DEVICE"
-ADOPT_BLOCK_NAME="${ADOPT_SYSFS_DEVICE##*/}"
-ADOPT_LOOP_BACKING=""
-if [[ -n "$ADOPT_BLOCK_NAME" ]]; then
-  ADOPT_LOOP_BACKING="$(adb_bounded 20 shell cat "/sys/block/$ADOPT_BLOCK_NAME/loop/backing_file" 2>&1 | tr -d '\r' || true)"
-fi
 echo "adoptable_storage_loop_backing_file=$ADOPT_LOOP_BACKING"
-if [[ "$ADOPT_MAJOR" != "7" || "$ADOPT_LOOP_BACKING" != *"/data/misc/vold/virtual_disk"* ]]; then
-  echo "adoptable_storage_disk_backend=unexpected"
-  collect_adoptable_disk_diagnostics
-  echo "::error::The adoptable disk is not the AOSP vold loop-backed virtual_disk image."
-  exit 17
-fi
+echo "adoptable_storage_loop_read_only=$ADOPT_LOOP_RO"
+echo "adoptable_storage_loop_sectors=$ADOPT_LOOP_SIZE"
 echo "adoptable_storage_disk_backend=aosp_loop_virtual_disk_verified"
 
 # Mirror CTS waitForVolumeReady(): don't partition while any volume is still
@@ -867,6 +938,7 @@ ADOPT_VOLUME_ID=""
 ADOPT_VOLUME_STATE=""
 MOUNTED_STREAK=0
 LAST_MOUNTED_VOLUME=""
+LAST_MOUNTED_UUID=""
 VOLUME_READY=false
 VOLUME_QUERY_FAILURES=0
 
@@ -881,6 +953,7 @@ for attempt in $(seq 1 180); do
     VOLUME_QUERY_FAILURES=$((VOLUME_QUERY_FAILURES + 1))
     MOUNTED_STREAK=0
     LAST_MOUNTED_VOLUME=""
+    LAST_MOUNTED_UUID=""
     if (( VOLUME_QUERY_FAILURES >= 8 )); then
       echo "adoptable_storage_volume_query_consecutive_failures=$VOLUME_QUERY_FAILURES"
       break
@@ -889,13 +962,15 @@ for attempt in $(seq 1 180); do
     VOLUME_QUERY_FAILURES=0
     VOLUME_LIST="$(tr -d '\r' < "$OUT_DIR/adoptable-storage-volumes.txt")"
     MOUNTED_INFO="$(printf '%s\n' "$VOLUME_LIST" |
-      awk '$1 ~ /^private:/ && $2 == "mounted" && $3 != "" && $3 != "null" { print $1, $3; exit }')"
+      awk -v major="$ADOPT_MAJOR" '$1 ~ ("^private:" major ",") && $2 == "mounted" && $3 != "" && $3 != "null" { print $1, $3; exit }')"
     if [[ -n "$MOUNTED_INFO" ]]; then
       read -r CURRENT_VOLUME_ID CURRENT_UUID <<< "$MOUNTED_INFO"
-      if [[ "$CURRENT_VOLUME_ID" == "$LAST_MOUNTED_VOLUME" ]]; then
+      if [[ "$CURRENT_VOLUME_ID" == "$LAST_MOUNTED_VOLUME" &&
+            "$CURRENT_UUID" == "$LAST_MOUNTED_UUID" ]]; then
         MOUNTED_STREAK=$((MOUNTED_STREAK + 1))
       else
         LAST_MOUNTED_VOLUME="$CURRENT_VOLUME_ID"
+        LAST_MOUNTED_UUID="$CURRENT_UUID"
         MOUNTED_STREAK=1
       fi
       ADOPT_VOLUME_ID="$CURRENT_VOLUME_ID"
@@ -907,6 +982,7 @@ for attempt in $(seq 1 180); do
     else
       MOUNTED_STREAK=0
       LAST_MOUNTED_VOLUME=""
+      LAST_MOUNTED_UUID=""
       UNMOUNTED_INFO="$(printf '%s\n' "$VOLUME_LIST" |
         awk '$1 ~ /^private:/ { print $1, $2; exit }')"
       ADOPT_VOLUME_ID=""
@@ -1006,6 +1082,51 @@ fi
 echo "adoptable_storage_private_volume_mounted=true"
 echo "adoptable_storage_volume_id=$ADOPT_VOLUME_ID"
 echo "adoptable_storage_volume_uuid=$ADOPT_UUID"
+
+# Verify the mounted filesystem really is the expected ~496 MiB private
+# volume and that its dm mapping is backed by this exact loop partition.
+MOUNT_POINT="/mnt/expand/$ADOPT_UUID"
+MOUNT_TABLE="$(adb_bounded 15 shell mount 2>&1 | tr -d '\r' || true)"
+MOUNT_LINE="$(printf '%s\n' "$MOUNT_TABLE" | grep -F "$MOUNT_POINT" | head -n 1 || true)"
+if [[ -z "$MOUNT_LINE" ]]; then
+  echo "adoptable_storage_expand_mount_verified=false"
+  collect_adoptable_disk_diagnostics
+  echo "::error::The adopted UUID is mounted in VolumeManager but no matching /mnt/expand mount exists."
+  exit 17
+fi
+MOUNT_SOURCE="${MOUNT_LINE%% on *}"
+MOUNT_DM_NAME="${MOUNT_SOURCE##*/}"
+if [[ ! "$MOUNT_DM_NAME" =~ ^dm-[0-9]+$ ]]; then
+  echo "adoptable_storage_mount_source=$MOUNT_SOURCE"
+  collect_adoptable_disk_diagnostics
+  echo "::error::The /mnt/expand mount source is not a device-mapper volume; cannot verify its loop backing."
+  exit 17
+fi
+IFS=':,' read -r _ ADOPT_VOLUME_MAJOR ADOPT_VOLUME_MINOR <<< "$ADOPT_VOLUME_ID"
+MOUNT_DM_SLAVES="$(adb_bounded 15 shell "for slave in /sys/block/$MOUNT_DM_NAME/slaves/*; do [ -e \"\$slave\" ] || continue; dev=\$(cat \"\$slave/dev\" 2>/dev/null || true); target=\$(readlink -f \"\$slave\" 2>/dev/null || true); echo \"SLAVE dev=\$dev path=\$target\"; done" 2>&1 | tr -d '\r' || true)"
+if ! grep -Fq "dev=$ADOPT_VOLUME_MAJOR:$ADOPT_VOLUME_MINOR" <<< "$MOUNT_DM_SLAVES"; then
+  echo "adoptable_storage_mount_dm_slave_verified=false"
+  echo "adoptable_storage_mount_source=$MOUNT_SOURCE"
+  echo "$MOUNT_DM_SLAVES"
+  collect_adoptable_disk_diagnostics
+  echo "::error::The mounted dm device does not directly reference the expected private loop partition."
+  exit 17
+fi
+
+DF_OUTPUT="$(adb_bounded 15 shell df -k "$MOUNT_POINT" 2>&1 | tr -d '\r' || true)"
+DF_ROW="$(printf '%s\n' "$DF_OUTPUT" | awk -v target="$MOUNT_POINT" '$NF == target && $2 ~ /^[0-9]+$/ { print; exit }')"
+DF_SIZE_KB="$(awk '{print $2}' <<< "$DF_ROW")"
+if [[ -z "$DF_SIZE_KB" ]] || (( DF_SIZE_KB < 470000 || DF_SIZE_KB > 550000 )); then
+  echo "adoptable_storage_expected_size_kb=${DF_SIZE_KB:-unknown}"
+  echo "$DF_OUTPUT"
+  collect_adoptable_disk_diagnostics
+  echo "::error::The adopted filesystem size is not consistent with the 512 MiB AOSP virtual disk."
+  exit 17
+fi
+echo "adoptable_storage_expand_mount_verified=true"
+echo "adoptable_storage_mount_source=$MOUNT_SOURCE"
+echo "adoptable_storage_mount_dm_slave_verified=true"
+echo "adoptable_storage_filesystem_size_kb=$DF_SIZE_KB"
 
 
 # Install directly onto the adopted private volume. adb install -s only requests
@@ -1110,7 +1231,8 @@ adb -s "$SERIAL" shell rm -f "$DEVICE_APK" >/dev/null 2>&1 || true
 
 PACKAGE_APK_PATH="$(adb -s "$SERIAL" shell pm path com.oneftunnel.app |
   tr -d '\r' | sed -n 's/^package://p' | head -n 1)"
-if [[ "$PACKAGE_APK_PATH" != /mnt/expand/* ]]; then
+EXPECTED_PACKAGE_PATH_PREFIX="/mnt/expand/$ADOPT_UUID/app/"
+if [[ "$PACKAGE_APK_PATH" != "$EXPECTED_PACKAGE_PATH_PREFIX"* ]]; then
   echo "apk_adoptable_path_verified=false"
   printf 'reported_package_path=%s\n' "$PACKAGE_APK_PATH" > "$OUT_DIR/apk-package-path.txt"
   collect_adoptable_install_diagnostics
