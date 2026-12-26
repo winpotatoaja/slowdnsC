@@ -2,6 +2,12 @@ name: Engine B native ARM64 Bionic check
 
 on:
   workflow_dispatch:
+  # Temporary one-time queue trigger; removed after queue confirmation.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/engineb-arm64-bionic-native-check.yml
+      - .github/scripts/inspect-go-pclntab.go
 
 permissions:
   contents: read
@@ -400,8 +406,44 @@ jobs:
           # Disassemble the Go entry-point and device-tag functions identified
           # by the exact ELF's .gopclntab. The APK binary SHA is checked first.
           aarch64-linux-gnu-objdump -d -C \
-            --start-address=0x7121e0 --stop-address=0x713ad0 "$BIN" \
+            --start-address=0x7122e0 --stop-address=0x714200 "$BIN" \
             > "$RUNNER_TEMP/native-main-disassembly.txt" 2>&1 || true
+          # Resolve the exact "1FTunnel authorization failed" string VA from
+          # the ELF PT_LOAD mapping, then collect nearby ADRP/ADD references.
+          aarch64-linux-gnu-objdump -d -C "$BIN" > "$RUNNER_TEMP/native-full-disassembly.txt"
+          python3 - "$BIN" "$RUNNER_TEMP/native-auth-string-address.txt" <<'PY'
+          import pathlib, struct, sys
+          blob = pathlib.Path(sys.argv[1]).read_bytes()
+          needle = b"1FTunnel authorization failed"
+          offset = blob.find(needle)
+          if offset < 0:
+              raise SystemExit("authorization error string was not found")
+          if blob[:4] != b"\\x7fELF" or blob[4] != 2 or blob[5] != 1:
+              raise SystemExit("expected 64-bit little-endian ELF")
+          phoff = struct.unpack_from("<Q", blob, 32)[0]
+          phentsize = struct.unpack_from("<H", blob, 54)[0]
+          phnum = struct.unpack_from("<H", blob, 56)[0]
+          address = None
+          for i in range(phnum):
+              at = phoff + i * phentsize
+              p_type = struct.unpack_from("<I", blob, at)[0]
+              if p_type != 1:
+                  continue
+              p_offset, p_vaddr, p_filesz = struct.unpack_from("<QQQ", blob, at + 8)
+              if p_offset <= offset < p_offset + p_filesz:
+                  address = p_vaddr + offset - p_offset
+                  break
+          if address is None:
+              raise SystemExit("authorization string is not covered by a PT_LOAD segment")
+          pathlib.Path(sys.argv[2]).write_text(
+              f"auth_error_file_offset=0x{offset:x}\n"
+              f"auth_error_vaddr=0x{address:x}\n"
+              f"auth_error_page=0x{address & ~0xfff:x}\n",
+              encoding="utf-8")
+          PY
+          AUTH_PAGE="$(sed -n 's/^auth_error_page=//p' "$RUNNER_TEMP/native-auth-string-address.txt" | sed 's/^0x//')"
+          grep -n -B 3 -A 5 -i "$AUTH_PAGE" "$RUNNER_TEMP/native-full-disassembly.txt" |
+            awk 'NR <= 260' > "$RUNNER_TEMP/native-auth-string-references.txt" || true
       - name: Run ARM64 binary with Android 16 Bionic without NDK translation
         shell: bash
         run: |
@@ -411,6 +453,9 @@ jobs:
           tar -xzf "$RUNNER_TEMP/bionic-artifact/android16-arm64-bionic-rootfs.tar.gz" -C "$ROOT"
           mkdir -p "$ROOT/data/local/tmp" "$ROOT/proc" "$ROOT/dev" "$ROOT/sys"
           install -m 0755 "$RUNNER_TEMP/libdnstt-arm64.so" "$ROOT/data/local/tmp/libdnstt.so"
+          APP_BIN_PATH="/data/app/~~native-test/com.oneftunnel.app-native/lib/arm64/libdnstt.so"
+          mkdir -p "$ROOT$(dirname "$APP_BIN_PATH")"
+          install -m 0755 "$RUNNER_TEMP/libdnstt-arm64.so" "$ROOT$APP_BIN_PATH"
 
           # Bionic consults /proc/self during process startup. A chroot without
           # procfs aborts in libc before the ELF entry point is reached.
@@ -499,6 +544,46 @@ jobs:
           set -e
           echo "native-device-tag-shape exit_code=$TAG_RC" | tee -a "$RUNNER_TEMP/native-probe-status.txt"
 
+          # First reproduce the duplicated executable path that Android's
+          # ARM64 binfmt_misc runner places before the application's flags.
+          APP_ARG_RC=0
+          set +e
+          sudo env \
+            LD_LIBRARY_PATH=/system/lib64:/apex/com.android.runtime/lib64/bionic \
+            ANDROID_ROOT=/system \
+            ANDROID_DATA=/data \
+            ANDROID_RUNTIME_ROOT=/apex/com.android.runtime \
+            ANDROID_TZDATA_ROOT=/apex/com.android.tzdata \
+            timeout --signal=KILL 8s \
+            chroot "$ROOT" /system/bin/linker64 "$APP_BIN_PATH" "$APP_BIN_PATH" \
+              -udp 10.0.2.3:53 -utls none -type 1F -reply-timeout 2s \
+              -e2 -pubkey "$PUBKEY_HEX" ns-sgt.vipreem.my.id 127.0.0.1:0 \
+            > "$RUNNER_TEMP/native-duplicate-path-argv.stdout.txt" \
+            2> "$RUNNER_TEMP/native-duplicate-path-argv.stderr.txt"
+          APP_ARG_RC=$?
+          set -e
+          echo "native-duplicate-path-argv exit_code=$APP_ARG_RC" | tee -a "$RUNNER_TEMP/native-probe-status.txt"
+
+          # Repeat the same argv layout with a format-valid three-byte tag.
+          APP_TAG_RC=0
+          set +e
+          sudo env \
+            LD_LIBRARY_PATH=/system/lib64:/apex/com.android.runtime/lib64/bionic \
+            ANDROID_ROOT=/system \
+            ANDROID_DATA=/data \
+            ANDROID_RUNTIME_ROOT=/apex/com.android.runtime \
+            ANDROID_TZDATA_ROOT=/apex/com.android.tzdata \
+            SC_DEVICE_TAG=000000 \
+            timeout --signal=KILL 8s \
+            chroot "$ROOT" /system/bin/linker64 "$APP_BIN_PATH" "$APP_BIN_PATH" \
+              -udp 10.0.2.3:53 -utls none -type 1F -reply-timeout 2s \
+              -e2 -pubkey "$PUBKEY_HEX" ns-sgt.vipreem.my.id 127.0.0.1:0 \
+            > "$RUNNER_TEMP/native-duplicate-path-tagged.stdout.txt" \
+            2> "$RUNNER_TEMP/native-duplicate-path-tagged.stderr.txt"
+          APP_TAG_RC=$?
+          set -e
+          echo "native-duplicate-path-tagged exit_code=$APP_TAG_RC" | tee -a "$RUNNER_TEMP/native-probe-status.txt"
+
           {
             echo "native_cpu=$(uname -m)"
             echo "translation_bridge=not_present"
@@ -515,6 +600,18 @@ jobs:
             echo
             echo "== main/device-tag disassembly =="
             cat "$RUNNER_TEMP/native-main-disassembly.txt" || true
+            echo
+            echo "== authorization string address =="
+            cat "$RUNNER_TEMP/native-auth-string-address.txt" || true
+            echo
+            echo "== authorization string code references =="
+            cat "$RUNNER_TEMP/native-auth-string-references.txt" || true
+            echo
+            echo "== duplicate-path argv stderr =="
+            cat "$RUNNER_TEMP/native-duplicate-path-argv.stderr.txt" || true
+            echo
+            echo "== duplicate-path + tag stderr =="
+            cat "$RUNNER_TEMP/native-duplicate-path-tagged.stderr.txt" || true
             echo
             echo "== device-tag shape probe stderr =="
             cat "$RUNNER_TEMP/native-device-tag-shape.stderr.txt" || true
@@ -555,6 +652,12 @@ jobs:
             ${{ runner.temp }}/native-test-info.txt
             ${{ runner.temp }}/native-static-analysis.txt
             ${{ runner.temp }}/native-main-disassembly.txt
+            ${{ runner.temp }}/native-auth-string-address.txt
+            ${{ runner.temp }}/native-auth-string-references.txt
+            ${{ runner.temp }}/native-duplicate-path-argv.stdout.txt
+            ${{ runner.temp }}/native-duplicate-path-argv.stderr.txt
+            ${{ runner.temp }}/native-duplicate-path-tagged.stdout.txt
+            ${{ runner.temp }}/native-duplicate-path-tagged.stderr.txt
             ${{ runner.temp }}/native-device-tag-shape.stdout.txt
             ${{ runner.temp }}/native-device-tag-shape.stderr.txt
             ${{ runner.temp }}/profile-pubkey-status.txt
