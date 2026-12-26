@@ -2,6 +2,11 @@ name: Engine B native ARM64 Bionic check
 
 on:
   workflow_dispatch:
+  # Temporary one-time queue trigger; removed after queue confirmation.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/engineb-arm64-bionic-native-check.yml
 
 permissions:
   contents: read
@@ -420,7 +425,31 @@ jobs:
             echo "linkerconfig_files=$(find "$ROOT/linkerconfig" -maxdepth 2 -type f 2>/dev/null | sort | head -n 50)"
           } > "$RUNNER_TEMP/native-chroot-mounts.txt"
 
-          PUBKEY="$(python3 -c 'import base64; print(base64.b64encode(bytes(32)).decode())')"
+          # Read the actual 64-hex pubkey from the repository's Engine B profile.
+          # The profile value is masked and never written to the artifact or logs.
+          PUBKEY_HEX="$(python3 - "$GITHUB_WORKSPACE/Slow-Dns-C/bansos5.1ftnl" <<'PY'
+          import base64, pathlib, re, sys
+          path = pathlib.Path(sys.argv[1])
+          blob = path.read_bytes()
+          prefix = b"1FTnl."
+          if not blob.startswith(prefix):
+              raise SystemExit("unexpected 1FTnl profile header")
+          encoded = blob[len(prefix):].replace(b"-", b"+").replace(b"_", b"/")
+          payload = base64.b64decode(encoded + b"=" * (-len(encoded) % 4))
+          keys = re.findall(rb"@([0-9a-fA-F]{64})(?![0-9a-fA-F])", payload)
+          if len(keys) != 1:
+              raise SystemExit("profile did not contain exactly one 64-hex public key")
+          print(keys[0].decode("ascii").lower())
+          PY
+          )"
+          if [[ "${#PUBKEY_HEX}" -ne 64 ]]; then
+            echo "::error::Extracted Engine B profile public key has an unexpected length."
+            exit 41
+          fi
+          echo "::add-mask::$PUBKEY_HEX"
+          echo "profile_pubkey_source=Slow-Dns-C/bansos5.1ftnl" | tee "$RUNNER_TEMP/profile-pubkey-status.txt"
+          echo "profile_pubkey_format=64_hex_characters" | tee -a "$RUNNER_TEMP/profile-pubkey-status.txt"
+
           run_probe() {
             local name="$1"
             shift
@@ -443,7 +472,7 @@ jobs:
           run_probe native-help -h
           run_probe native-engineb-startup \
             -udp 127.0.0.1:53 -utls none -type 1F -reply-timeout 2s \
-            -e2 -pubkey "$PUBKEY" ns-sgt.vipreem.my.id 127.0.0.1:0
+            -e2 -pubkey "$PUBKEY_HEX" ns-sgt.vipreem.my.id 127.0.0.1:0
 
           {
             echo "native_cpu=$(uname -m)"
@@ -463,6 +492,9 @@ jobs:
             cat "$RUNNER_TEMP/native-go-functions.stderr" || true
             grep -i -E 'main\\.|Getenv|LookupEnv|runtime\\.getenv|auth|license|device|flag|init' \
               "$RUNNER_TEMP/native-go-functions.txt" | awk 'NR <= 500' || true
+            echo
+            echo "== profile key extraction status =="
+            cat "$RUNNER_TEMP/profile-pubkey-status.txt" || true
             echo
             echo "== probe status =="
             cat "$RUNNER_TEMP/native-probe-status.txt"
@@ -488,6 +520,7 @@ jobs:
           path: |
             ${{ runner.temp }}/native-test-info.txt
             ${{ runner.temp }}/native-static-analysis.txt
+            ${{ runner.temp }}/profile-pubkey-status.txt
             ${{ runner.temp }}/native-go-functions.txt
             ${{ runner.temp }}/native-go-functions.stderr
             ${{ runner.temp }}/native-probe-status.txt
