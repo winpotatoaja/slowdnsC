@@ -10,24 +10,32 @@ SLOWDNS_NS="ns-sgt.vipreem.my.id"
 ANDROID_CONFIG="/data/user/0/com.oneftunnel.app/files/import/$CONFIG_NAME"
 OUT_CONFIG_URI="file://$ANDROID_CONFIG"
 CAPTURE_PID=""
-LOGCAT_PID=""
+DEVICE_LOGCAT_PATH="/sdcard/Download/engineb-logcat.raw"
+DEVICE_LOGCAT_PID_PATH="/sdcard/Download/engineb-logcat.pid"
 LOGCAT_RAW="$RUNNER_TEMP/engineb-logcat.raw"
 APP_LOG_RAW="$RUNNER_TEMP/engineb-app-internal.raw"
 SERIAL=""
 mkdir -p "$OUT_DIR"
 
 stop_capture() {
-  if [[ -n "$LOGCAT_PID" ]]; then
-    kill -INT "$LOGCAT_PID" 2>/dev/null || true
-    wait "$LOGCAT_PID" 2>/dev/null || true
-    LOGCAT_PID=""
-  fi
   if [[ -n "$CAPTURE_PID" ]]; then
     sudo kill -INT "$CAPTURE_PID" 2>/dev/null || true
     wait "$CAPTURE_PID" 2>/dev/null || true
     CAPTURE_PID=""
   fi
   if [[ -n "$SERIAL" ]]; then
+    # Stop the device-side logger and pull its complete file after all adb use.
+    DEVICE_LOGCAT_PID="$(adb -s "$SERIAL" shell cat "$DEVICE_LOGCAT_PID_PATH" 2>/dev/null | tr -d '\\r' || true)"
+    if [[ "$DEVICE_LOGCAT_PID" =~ ^[0-9]+$ ]]; then
+      adb -s "$SERIAL" shell kill -INT "$DEVICE_LOGCAT_PID" >/dev/null 2>&1 || true
+      sleep 1
+    fi
+    if adb -s "$SERIAL" pull "$DEVICE_LOGCAT_PATH" "$LOGCAT_RAW" > "$OUT_DIR/logcat-pull.txt" 2>&1; then
+      echo "android_logcat_file_pulled=true"
+    else
+      echo "android_logcat_file_pulled=false"
+    fi
+    adb -s "$SERIAL" shell rm -f "$DEVICE_LOGCAT_PATH" "$DEVICE_LOGCAT_PID_PATH" >/dev/null 2>&1 || true
     adb -s "$SERIAL" shell rm -f "$ANDROID_CONFIG" >/dev/null 2>&1 || true
   fi
 }
@@ -301,15 +309,29 @@ if [[ "$LOCAL_CONFIG_SHA" != "$REMOTE_CONFIG_SHA" ]]; then echo "::error::Privat
 echo "native_backup_staged_in_app_private_storage=true"
 echo "native_backup_private_file_sha256_verified=true"
 
-# Start logcat only after adb root; adb root restarts adbd and would otherwise
-# terminate the logcat stream before the app's authentication attempt.
+# Run logcat inside Android itself and write to shared storage. This survives
+# any later adbd reconnect/restart and avoids a fragile host-side adb logcat pipe.
 adb -s "$SERIAL" wait-for-device
-adb -s "$SERIAL" logcat -c >/dev/null 2>&1 || true
-adb -s "$SERIAL" logcat -b all -v threadtime > "$LOGCAT_RAW" 2>&1 &
-LOGCAT_PID=$!
-sleep 1
-if ! kill -0 "$LOGCAT_PID" 2>/dev/null; then echo "::error::Android logcat capture failed to start after adb root."; exit 16; fi
-echo "android_logcat_capture=enabled_all_buffers_after_adb_root"
+adb -s "$SERIAL" shell rm -f "$DEVICE_LOGCAT_PATH" "$DEVICE_LOGCAT_PID_PATH"
+adb -s "$SERIAL" shell logcat -c >/dev/null 2>&1 || true
+adb -s "$SERIAL" shell "nohup sh -c 'echo \\$\\$ > $DEVICE_LOGCAT_PID_PATH; exec logcat -b all -v threadtime -f $DEVICE_LOGCAT_PATH' </dev/null >/dev/null 2>&1 &"
+LOGCAT_DEVICE_READY=false
+for attempt in $(seq 1 20); do
+  DEVICE_LOGCAT_PID="$(adb -s "$SERIAL" shell cat "$DEVICE_LOGCAT_PID_PATH" 2>/dev/null | tr -d '\\r' || true)"
+  if [[ "$DEVICE_LOGCAT_PID" =~ ^[0-9]+$ ]] && \
+     adb -s "$SERIAL" shell kill -0 "$DEVICE_LOGCAT_PID" >/dev/null 2>&1 && \
+     adb -s "$SERIAL" shell test -s "$DEVICE_LOGCAT_PATH" >/dev/null 2>&1; then
+    LOGCAT_DEVICE_READY=true
+    break
+  fi
+  sleep 1
+done
+if [[ "$LOGCAT_DEVICE_READY" != "true" ]]; then
+  echo "::error::Device-side Android logcat did not start."
+  adb -s "$SERIAL" shell ps -A | grep -E '[l]ogcat|[n]ohup' > "$OUT_DIR/logcat-process-check.txt" || true
+  exit 16
+fi
+echo "android_logcat_capture=enabled_all_buffers_device_side"
 adb -s "$SERIAL" shell pidof com.oneftunnel.app > "$OUT_DIR/engineb-app-pid.txt" 2>/dev/null || true
 # Open the native backup with the official MIME type and also provide EXTRA_STREAM.
 # No SSH URI is constructed, pasted, logged, or passed through the workflow.
