@@ -2,6 +2,12 @@ name: Engine B native ARM64 Bionic check
 
 on:
   workflow_dispatch:
+  # Temporary one-time queue trigger; removed after queue confirmation.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/engineb-arm64-bionic-native-check.yml
+      - .github/scripts/inspect-go-pclntab.go
 
 permissions:
   contents: read
@@ -366,6 +372,14 @@ jobs:
             echo "=== ELF Go build information ==="
             go version -m "$BIN" 2>&1 || true
             echo
+            echo "=== Go pclntab function map ==="
+            go run .github/scripts/inspect-go-pclntab.go "$BIN" \
+              > "$RUNNER_TEMP/native-go-functions.txt" \
+              2> "$RUNNER_TEMP/native-go-functions.stderr" || true
+            grep -i -E 'main\\.|Getenv|LookupEnv|runtime\\.getenv|auth|license|device|flag|init' \
+              "$RUNNER_TEMP/native-go-functions.txt" | awk 'NR <= 300' || true
+            cat "$RUNNER_TEMP/native-go-functions.stderr" || true
+            echo
             echo "=== Authorization-related strings and nearby literals ==="
             strings -a -n 5 "$BIN" |
               grep -i -C 6 -E '1FTunnel|authorization|authori[sz]|license|entitle|pubkey|slowdns|dnstt|signature|token' |
@@ -448,6 +462,11 @@ jobs:
             echo "== ARM64 binary static analysis =="
             cat "$RUNNER_TEMP/native-static-analysis.txt" || true
             echo
+            echo "== Go pclntab function map diagnostics =="
+            cat "$RUNNER_TEMP/native-go-functions.stderr" || true
+            grep -i -E 'main\\.|Getenv|LookupEnv|runtime\\.getenv|auth|license|device|flag|init' \
+              "$RUNNER_TEMP/native-go-functions.txt" | awk 'NR <= 500' || true
+            echo
             echo "== probe status =="
             cat "$RUNNER_TEMP/native-probe-status.txt"
             echo
@@ -472,6 +491,8 @@ jobs:
           path: |
             ${{ runner.temp }}/native-test-info.txt
             ${{ runner.temp }}/native-static-analysis.txt
+            ${{ runner.temp }}/native-go-functions.txt
+            ${{ runner.temp }}/native-go-functions.stderr
             ${{ runner.temp }}/native-probe-status.txt
             ${{ runner.temp }}/native-help.stdout.txt
             ${{ runner.temp }}/native-help.stderr.txt
