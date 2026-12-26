@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   android-qemu:
-    name: Boot Android API 36 ARM64 QEMU with adopted app storage (TCG)
+    name: Boot Android API 36 ARM64 on Apple Silicon with adopted app storage
     runs-on: macos-15
     timeout-minutes: 90
     steps:
@@ -30,14 +30,17 @@ jobs:
       - name: Install packet-capture and AArch64 ELF analysis tools
         run: |
           set -euo pipefail
-          brew install binutils
+          brew install binutils coreutils
           TOOL_DIR="$RUNNER_TEMP/engineb-tools"
           BINUTILS_DIR="$(brew --prefix binutils)/bin"
+          COREUTILS_DIR="$(brew --prefix coreutils)/bin"
           mkdir -p "$TOOL_DIR"
           ln -sf "$BINUTILS_DIR/greadelf" "$TOOL_DIR/aarch64-linux-gnu-readelf"
           ln -sf "$BINUTILS_DIR/gobjdump" "$TOOL_DIR/aarch64-linux-gnu-objdump"
+          ln -sf "$COREUTILS_DIR/gsha256sum" "$TOOL_DIR/sha256sum"
           echo "$TOOL_DIR" >> "$GITHUB_PATH"
           command -v tcpdump
+          command -v sha256sum
 
       - name: Validate diagnostic script syntax
         run: bash -n .github/scripts/run-engineb-android-configfile.sh
