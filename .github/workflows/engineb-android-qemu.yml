@@ -182,8 +182,9 @@ jobs:
           if ! {
             echo "== emulator launcher version =="
             "$EMULATOR_BIN" -version
-            echo "== QEMU ARM64 engine version =="
-            "$QEMU_BIN" --version
+            echo "== QEMU ARM64 engine binary =="
+            file "$QEMU_BIN"
+            sha256sum "$QEMU_BIN"
             echo "== ADB version =="
             "$NEW_SDK/platform-tools/adb" version
             echo "== Android ARM64 system image =="
@@ -212,8 +213,9 @@ jobs:
           fi
           echo "emulator_version:"
           "$EMULATOR" -version
-          echo "qemu_version:"
-          "$QEMU" --version
+          echo "qemu_engine_binary:"
+          file "$QEMU"
+          sha256sum "$QEMU"
           echo "acceleration=TCG"
           echo "gpu_backend=lavapipe"
           "$EMULATOR" -avd engineb_arm64 \
