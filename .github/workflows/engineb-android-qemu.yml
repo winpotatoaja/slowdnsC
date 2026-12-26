@@ -2,6 +2,12 @@ name: Engine B Android QEMU emulator capture
 
 on:
   workflow_dispatch:
+  # Temporary one-time queue trigger for sanitized native argv capture.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/engineb-android-qemu.yml
+      - .github/scripts/run-engineb-android-configfile.sh
 
 permissions:
   contents: read
