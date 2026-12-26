@@ -2,6 +2,11 @@ name: Engine B native ARM64 Bionic check
 
 on:
   workflow_dispatch:
+  # Temporary one-time queue trigger; removed after queue confirmation.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/engineb-arm64-bionic-native-check.yml
 
 permissions:
   contents: read
@@ -16,7 +21,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq openjdk-17-jdk-headless android-sdk-libsparse-utils e2fsprogs erofs-utils unzip curl file
+          sudo apt-get install -y -qq openjdk-17-jdk-headless android-sdk-libsparse-utils e2fsprogs erofs-utils gdisk unzip curl file
 
       - name: Download Android 16 ARM64 system image and extract Bionic
         shell: bash
@@ -49,24 +54,67 @@ jobs:
             cp --reflink=auto "$IMAGE" "$RUNNER_TEMP/system.raw.img"
           fi
 
-          SYS="$RUNNER_TEMP/system.raw.img"
-          debugfs -R 'ls -l /' "$SYS" > "$RUNNER_TEMP/system-root-list.txt" 2>&1
-          debugfs -R 'ls -l /apex' "$SYS" > "$RUNNER_TEMP/system-apex-list.txt" 2>&1 || true
+          IMAGE_RAW="$RUNNER_TEMP/system.raw.img"
+          SYS="$IMAGE_RAW"
+          LOOP=""
+
+          # SDK system.img is a GPT disk image on current emulator packages,
+          # not necessarily a raw ext4 filesystem. Attach it with partition scan
+          # and select the actual ext4/EROFS system partition before debugfs.
+          IMAGE_KIND="$(file -b "$IMAGE_RAW")"
+          {
+            echo "system_image_kind=$IMAGE_KIND"
+            sgdisk --print "$IMAGE_RAW" 2>&1 || true
+          } > "$RUNNER_TEMP/system-partition-table.txt"
+
+          if printf '%s' "$IMAGE_KIND" | grep -Eqi 'DOS/MBR|GPT'; then
+            LOOP="$(sudo losetup --find --show --partscan "$IMAGE_RAW")"
+            echo "$LOOP" > "$RUNNER_TEMP/system-loop-device.txt"
+            sudo udevadm settle
+            sudo partx --add "$LOOP" || true
+            sudo udevadm settle
+            sudo lsblk -nrpo NAME,TYPE,FSTYPE,PARTLABEL "$LOOP" \
+              > "$RUNNER_TEMP/system-loop-partitions.txt" 2>&1 || true
+
+            SYS=""
+            while read -r node node_type fs_type part_label; do
+              [[ "$node_type" == "part" ]] || continue
+              candidate_kind="$(sudo file -b "$node" 2>/dev/null || true)"
+              if [[ "$fs_type" == "ext4" || "$fs_type" == "erofs" ]] || \
+                 printf '%s' "$candidate_kind" | grep -Eqi 'ext[234] filesystem|EROFS'; then
+                SYS="$node"
+                break
+              fi
+            done < "$RUNNER_TEMP/system-loop-partitions.txt"
+
+            if [[ -z "$SYS" ]]; then
+              echo "::error::No ext4/EROFS partition was discovered in Android 16 system.img."
+              cat "$RUNNER_TEMP/system-partition-table.txt"
+              cat "$RUNNER_TEMP/system-loop-partitions.txt"
+              exit 20
+            fi
+          fi
+
+          echo "system_filesystem_source=$SYS" | tee "$RUNNER_TEMP/system-filesystem-source.txt"
+          sudo debugfs -R 'ls -l /' "$SYS" > "$RUNNER_TEMP/system-root-list.txt" 2>&1
+          sudo debugfs -R 'ls -l /apex' "$SYS" > "$RUNNER_TEMP/system-apex-list.txt" 2>&1 || true
 
           APEX_PATH=""
           for candidate in /apex/com.android.runtime.apex /system/apex/com.android.runtime.apex; do
-            if debugfs -R "stat $candidate" "$SYS" 2>&1 | grep -q "Type: regular"; then
+            if sudo debugfs -R "stat $candidate" "$SYS" 2>&1 | grep -q "Type: regular"; then
               APEX_PATH="$candidate"
               break
             fi
           done
           if [[ -z "$APEX_PATH" ]]; then
-            echo "::error::com.android.runtime.apex was not found in the Android 16 ARM64 system image."
+            echo "::error::com.android.runtime.apex was not found in the Android 16 ARM64 system partition."
             cat "$RUNNER_TEMP/system-root-list.txt"
             cat "$RUNNER_TEMP/system-apex-list.txt"
+            cat "$RUNNER_TEMP/system-partition-table.txt"
+            cat "$RUNNER_TEMP/system-loop-partitions.txt" 2>/dev/null || true
             exit 21
           fi
-          debugfs -R "dump $APEX_PATH $RUNNER_TEMP/com.android.runtime.apex" "$SYS" \
+          sudo debugfs -R "dump $APEX_PATH $RUNNER_TEMP/com.android.runtime.apex" "$SYS" \
             > "$RUNNER_TEMP/apex-dump.txt" 2>&1
           unzip -p "$RUNNER_TEMP/com.android.runtime.apex" apex_payload.img \
             > "$RUNNER_TEMP/runtime-payload.img"
@@ -91,15 +139,15 @@ jobs:
             cp -a "$RUNNER_TEMP/runtime-apex-extracted/lib64/bionic/." \
               "$ROOT/apex/com.android.runtime/lib64/bionic/"
           else
-            debugfs -R "rdump /bin $ROOT/apex/com.android.runtime/bin" "$PAYLOAD" \
+            sudo debugfs -R "rdump /bin $ROOT/apex/com.android.runtime/bin" "$PAYLOAD" \
               > "$RUNNER_TEMP/apex-bin-extract.txt" 2>&1
-            debugfs -R "rdump /lib64/bionic $ROOT/apex/com.android.runtime/lib64/bionic" "$PAYLOAD" \
+            sudo debugfs -R "rdump /lib64/bionic $ROOT/apex/com.android.runtime/lib64/bionic" "$PAYLOAD" \
               > "$RUNNER_TEMP/apex-bionic-extract.txt" 2>&1
           fi
 
-          debugfs -R "rdump /lib64 $ROOT/system/lib64" "$SYS" \
+          sudo debugfs -R "rdump /lib64 $ROOT/system/lib64" "$SYS" \
             > "$RUNNER_TEMP/system-lib64-extract.txt" 2>&1
-          debugfs -R "rdump /etc $ROOT/system/etc" "$SYS" \
+          sudo debugfs -R "rdump /etc $ROOT/system/etc" "$SYS" \
             > "$RUNNER_TEMP/system-etc-extract.txt" 2>&1 || true
 
           test -s "$ROOT/apex/com.android.runtime/bin/linker64"
@@ -115,6 +163,7 @@ jobs:
           {
             echo "android_system_image=android-36;default;arm64-v8a"
             echo "runtime_apex=$APEX_PATH"
+            echo "system_filesystem_source=$SYS"
             echo "system_image_sha256=$(sha256sum "$IMAGE" | awk '{print $1}')"
             echo "linker64_sha256=$(sha256sum "$ROOT/system/bin/linker64" | awk '{print $1}')"
             echo "bionic_libc_sha256=$(sha256sum "$ROOT/apex/com.android.runtime/lib64/bionic/libc.so" | awk '{print $1}')"
@@ -138,6 +187,9 @@ jobs:
             -C "$ROOT" .
           du -h "$RUNNER_TEMP/android16-arm64-bionic-rootfs.tar.gz" \
             "$RUNNER_TEMP/system.raw.img" > "$RUNNER_TEMP/runtime-sizes.txt"
+          if [[ -n "$LOOP" ]]; then
+            sudo losetup -d "$LOOP" || true
+          fi
 
       - name: Upload Android 16 ARM64 Bionic runtime
         uses: actions/upload-artifact@v4
