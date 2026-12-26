@@ -39,6 +39,15 @@ jobs:
       - name: Validate diagnostic script syntax
         run: bash -n .github/scripts/run-engineb-android-configfile.sh
 
+      - name: Record runner storage before Android Emulator
+        run: |
+          echo "== filesystem capacity =="
+          df -hT / /home "$RUNNER_TEMP" "$ANDROID_HOME" 2>/dev/null || true
+          echo "== inode capacity =="
+          df -i / /home "$RUNNER_TEMP" 2>/dev/null || true
+          echo "== major SDK and runner directories =="
+          du -sh "$ANDROID_HOME" "$HOME/.android" "$RUNNER_TEMP" 2>/dev/null || true
+
       - name: Run Android Emulator (QEMU)
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d0 # v2.38.0
         env:
@@ -51,7 +60,7 @@ jobs:
           cores: 4
           ram-size: 3072M
           heap-size: 768M
-          disk-size: 8G
+          disk-size: 6G
           emulator-boot-timeout: 2400
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -no-snapshot-save -camera-back none -camera-front none -netspeed full -netdelay none
           disable-animations: true
