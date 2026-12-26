@@ -2,6 +2,16 @@
 # Import the exact Engine B profile and capture the first DNS/XQ/Noise exchange.
 # SSH authentication/CONNECTED is deliberately not an M2 prerequisite.
 set -Eeuo pipefail
+
+# macOS ships shasum; use GNU sha256sum when available, otherwise the
+# built-in Perl SHA-256 utility. This keeps diagnostics independent of Homebrew.
+sha256sum() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    command sha256sum "$@"
+  else
+    shasum -a 256 "$@"
+  fi
+}
 OUT_DIR="$RUNNER_TEMP/engineb-android-emulator"
 CONFIG_REL="Slow-Dns-C/bansos5.1ftnl"
 CONFIG_PATH="$GITHUB_WORKSPACE/$CONFIG_REL"
@@ -248,13 +258,22 @@ capture_runtime_metadata() {
   fi
 
   if [[ -s "$OUT_DIR/libdnstt-arm64.so" ]]; then
-    aarch64-linux-gnu-readelf -hW "$OUT_DIR/libdnstt-arm64.so" > "$OUT_DIR/libdnstt-elf-header.txt" 2>&1 || true
-    aarch64-linux-gnu-readelf -Ws "$OUT_DIR/libdnstt-arm64.so" > "$OUT_DIR/libdnstt-symbols.txt" 2>&1 || true
+    file "$OUT_DIR/libdnstt-arm64.so" > "$OUT_DIR/libdnstt-elf-header.txt" 2>&1 || true
+    if command -v llvm-readobj >/dev/null 2>&1; then
+      llvm-readobj --file-headers --sections "$OUT_DIR/libdnstt-arm64.so" >> "$OUT_DIR/libdnstt-elf-header.txt" 2>&1 || true
+      llvm-readobj --symbols "$OUT_DIR/libdnstt-arm64.so" > "$OUT_DIR/libdnstt-symbols.txt" 2>&1 || true
+    else
+      echo "Optional llvm-readobj unavailable; ELF identification is recorded by file(1)." > "$OUT_DIR/libdnstt-symbols.txt"
+    fi
     {
       echo "=== file/VMA neighborhood 0x477a00 ==="
-      aarch64-linux-gnu-objdump -d -C --start-address=0x477a00 --stop-address=0x477b30 "$OUT_DIR/libdnstt-arm64.so" 2>&1 || true
-      echo "=== load-bias-adjusted neighborhood 0x47ba00 ==="
-      aarch64-linux-gnu-objdump -d -C --start-address=0x47ba00 --stop-address=0x47bb30 "$OUT_DIR/libdnstt-arm64.so" 2>&1 || true
+      if command -v llvm-objdump >/dev/null 2>&1; then
+        llvm-objdump -d --demangle --start-address=0x477a00 --stop-address=0x477b30 "$OUT_DIR/libdnstt-arm64.so" 2>&1 || true
+        echo "=== load-bias-adjusted neighborhood 0x47ba00 ==="
+        llvm-objdump -d --demangle --start-address=0x47ba00 --stop-address=0x47bb30 "$OUT_DIR/libdnstt-arm64.so" 2>&1 || true
+      else
+        echo "Optional llvm-objdump unavailable; disassembly skipped."
+      fi
     } > "$OUT_DIR/libdnstt-fault-disassembly.txt"
   fi
 }
