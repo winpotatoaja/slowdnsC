@@ -2,6 +2,11 @@ name: Engine B native ARM64 Bionic check
 
 on:
   workflow_dispatch:
+  # Temporary one-time queue trigger; removed after queue confirmation.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/engineb-arm64-bionic-native-check.yml
 
 permissions:
   contents: read
@@ -72,6 +77,7 @@ jobs:
               > "$RUNNER_TEMP/system-loop-partitions.txt" 2>&1 || true
 
             SYS=""
+            SUPER_DEVICE=""
             while read -r node node_type fs_type part_label; do
               [[ "$node_type" == "part" ]] || continue
               candidate_kind="$(sudo file -b "$node" 2>/dev/null || true)"
@@ -80,10 +86,55 @@ jobs:
                 SYS="$node"
                 break
               fi
+              if [[ "$fs_type" == "super" || "$part_label" == "super" ]]; then
+                SUPER_DEVICE="$node"
+              fi
             done < "$RUNNER_TEMP/system-loop-partitions.txt"
 
+            # The emulator system.img wraps its logical partitions in a GPT
+            # super container. Use a pinned pure-Python AOSP-format lpunpack
+            # implementation to extract only the Android system partition.
+            if [[ -z "$SYS" && -n "$SUPER_DEVICE" ]]; then
+              LPUNPACK_SHA="c59b8f3b069c5a8aa438a049fa4a091177172434"
+              LPUNPACK_URL="https://raw.githubusercontent.com/unix3dgforce/lpunpack/$LPUNPACK_SHA/lpunpack.py"
+              curl --fail --location --retry 3 --connect-timeout 20 \
+                -o "$RUNNER_TEMP/lpunpack.py" "$LPUNPACK_URL"
+              echo "lpunpack_source_commit=$LPUNPACK_SHA" | tee "$RUNNER_TEMP/lpunpack-source.txt"
+              sha256sum "$RUNNER_TEMP/lpunpack.py" >> "$RUNNER_TEMP/lpunpack-source.txt"
+
+              python3 "$RUNNER_TEMP/lpunpack.py" --info -f json "$SUPER_DEVICE" \
+                > "$RUNNER_TEMP/super-metadata.json"
+              SYSTEM_PART="$(python3 - "$RUNNER_TEMP/super-metadata.json" <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[1], encoding="utf-8"))
+          names = [p.get("name", "") for p in data.get("partitions", [])]
+          preferred = ["system", "system_a", "system_b"]
+          for name in preferred:
+              if name in names:
+                  print(name)
+                  break
+          else:
+              candidates = [name for name in names if name.startswith("system")]
+              print(candidates[0] if len(candidates) == 1 else "")
+          PY
+              )"
+              if [[ -z "$SYSTEM_PART" ]]; then
+                echo "::error::The dynamic super metadata did not expose a unique system partition."
+                cat "$RUNNER_TEMP/super-metadata.json"
+                exit 22
+              fi
+
+              PARTITIONS_DIR="$RUNNER_TEMP/android16-logical-partitions"
+              mkdir -p "$PARTITIONS_DIR"
+              python3 "$RUNNER_TEMP/lpunpack.py" --partition "$SYSTEM_PART" \
+                "$SUPER_DEVICE" "$PARTITIONS_DIR" | tee "$RUNNER_TEMP/lpunpack-extract.txt"
+              SYS="$PARTITIONS_DIR/$SYSTEM_PART.img"
+              test -s "$SYS"
+              file "$SYS" | tee "$RUNNER_TEMP/logical-system-image-file.txt"
+            fi
+
             if [[ -z "$SYS" ]]; then
-              echo "::error::No ext4/EROFS partition was discovered in Android 16 system.img."
+              echo "::error::No ext4/EROFS system partition or dynamic super container was discovered."
               cat "$RUNNER_TEMP/system-partition-table.txt"
               cat "$RUNNER_TEMP/system-loop-partitions.txt"
               exit 20
@@ -159,6 +210,7 @@ jobs:
             echo "android_system_image=android-36;default;arm64-v8a"
             echo "runtime_apex=$APEX_PATH"
             echo "system_filesystem_source=$SYS"
+            echo "system_partition_extract=$(cat "$RUNNER_TEMP/lpunpack-extract.txt" 2>/dev/null || echo direct-filesystem)"
             echo "system_image_sha256=$(sha256sum "$IMAGE" | awk '{print $1}')"
             echo "linker64_sha256=$(sha256sum "$ROOT/system/bin/linker64" | awk '{print $1}')"
             echo "bionic_libc_sha256=$(sha256sum "$ROOT/apex/com.android.runtime/lib64/bionic/libc.so" | awk '{print $1}')"
@@ -195,6 +247,12 @@ jobs:
             ${{ runner.temp }}/android16-arm64-runtime-info.txt
             ${{ runner.temp }}/runtime-sizes.txt
             ${{ runner.temp }}/apex-payload-file.txt
+            ${{ runner.temp }}/system-partition-table.txt
+            ${{ runner.temp }}/system-loop-partitions.txt
+            ${{ runner.temp }}/super-metadata.json
+            ${{ runner.temp }}/lpunpack-source.txt
+            ${{ runner.temp }}/lpunpack-extract.txt
+            ${{ runner.temp }}/logical-system-image-file.txt
           if-no-files-found: error
           retention-days: 3
 
