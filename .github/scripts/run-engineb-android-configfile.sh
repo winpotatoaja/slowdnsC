@@ -745,39 +745,108 @@ if [[ -z "$ADOPT_UUID" ]]; then
 fi
 echo "adoptable_storage_private_volume_mounted=true"
 
-# Prefer installation directly to adopted storage. If adb install -s is not
-# honored by this Package Manager build, install normally and request the
-# supported PackageManager move operation.
-if ! adb -s "$SERIAL" install -r -s "$OUT_DIR/Engine-B.apk" > "$OUT_DIR/apk-install-adoptable.txt" 2>&1; then
-  echo "apk_install_to_adoptable=direct_install_failed"
-  adb -s "$SERIAL" install -r "$OUT_DIR/Engine-B.apk" > "$OUT_DIR/apk-install.txt" 2>&1 || {
-    cat "$OUT_DIR/apk-install.txt" >&2 || true
-    echo "::error::Official APK installation failed."
-    exit 18
-  }
-  adb -s "$SERIAL" shell pm move-package com.oneftunnel.app "$ADOPT_UUID"     > "$OUT_DIR/apk-move-to-adoptable.txt" 2>&1 || {
-      cat "$OUT_DIR/apk-move-to-adoptable.txt" >&2 || true
-      echo "::error::Package Manager could not move the official app to adopted private storage."
-      exit 18
-    }
-else
-  echo "apk_install_to_adoptable=direct_install_succeeded"
+# Install directly onto the adopted private volume. adb install -s only requests
+# generic external storage; it does not select this adopted volume UUID. AOSP's
+# PackageInstaller session --force-uuid option targets the exact private UUID and
+# avoids a second PackageManager move operation after an internal install.
+APK_SIZE_BYTES="$(python3 -c 'import os,sys; print(os.path.getsize(sys.argv[1]))' "$OUT_DIR/Engine-B.apk")"
+DEVICE_APK="/data/local/tmp/engineb-official.apk"
+if ! adb -s "$SERIAL" push "$OUT_DIR/Engine-B.apk" "$DEVICE_APK" > "$OUT_DIR/apk-stage-for-install.txt" 2>&1; then
+  echo "apk_stage_for_install=failed"
+  cat "$OUT_DIR/apk-stage-for-install.txt" >&2 || true
+  exit 18
 fi
+adb -s "$SERIAL" shell chmod 0644 "$DEVICE_APK" > "$OUT_DIR/apk-stage-permissions.txt" 2>&1 || true
+
+collect_adoptable_install_diagnostics() {
+  {
+    echo "adoptable_target_uuid=$ADOPT_UUID"
+    echo "apk_size_bytes=$APK_SIZE_BYTES"
+    echo
+    echo "== package installer session outputs =="
+    for diagnostic_file in apk-install-create.txt apk-install-write.txt apk-install-commit.txt; do
+      echo "--- $diagnostic_file ---"
+      cat "$OUT_DIR/$diagnostic_file" 2>/dev/null || true
+    done
+    echo
+    echo "== installed package path =="
+    adb -s "$SERIAL" shell pm path com.oneftunnel.app 2>&1 || true
+    echo
+    echo "== package storage state =="
+    adb -s "$SERIAL" shell dumpsys package com.oneftunnel.app 2>&1 |
+      grep -E 'codePath=|resourcePath=|volumeUuid=|primaryCpuAbi=|secondaryCpuAbi=|nativeLibraryDir=|dataDir=|pkgFlags=|installSource=' || true
+    echo
+    echo "== adopted volumes =="
+    adb -s "$SERIAL" shell sm list-volumes all 2>&1 || true
+    echo
+    echo "== mount table and capacity =="
+    adb -s "$SERIAL" shell mount 2>&1 | grep -E '/mnt/expand|/data' || true
+    adb -s "$SERIAL" shell df -k "/mnt/expand/$ADOPT_UUID" 2>&1 || true
+    adb -s "$SERIAL" shell ls -la /mnt/expand 2>&1 || true
+    adb -s "$SERIAL" shell ls -la "/mnt/expand/$ADOPT_UUID" 2>&1 || true
+    echo
+    echo "== PackageManager, installd and vold logs =="
+    adb -s "$SERIAL" shell logcat -b all -d -v threadtime 2>&1 |
+      grep -Ei 'PackageManager|PackageInstaller|installd|vold|StorageManager|oneftunnel|INSTALL_FAILED|Failure|volume|expand' |
+      tail -n 800 || true
+  } > "$OUT_DIR/apk-adoptable-install-diagnostics.txt" 2>&1
+  rm -f "$OUT_DIR/Engine-B.apk"
+  adb -s "$SERIAL" shell rm -f "$DEVICE_APK" >/dev/null 2>&1 || true
+}
+
+if ! INSTALL_CREATE_OUTPUT="$(adb -s "$SERIAL" shell cmd package install-create \
+    -r --user 0 --force-uuid "$ADOPT_UUID" -S "$APK_SIZE_BYTES" 2>&1 | tr -d '\r')"; then
+  printf '%s\n' "$INSTALL_CREATE_OUTPUT" > "$OUT_DIR/apk-install-create.txt"
+  echo "apk_install_session_create=failed"
+  collect_adoptable_install_diagnostics
+  echo "::error::PackageInstaller could not create a session on the adopted private volume; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+printf '%s\n' "$INSTALL_CREATE_OUTPUT" > "$OUT_DIR/apk-install-create.txt"
+INSTALL_SESSION_ID="$(printf '%s\n' "$INSTALL_CREATE_OUTPUT" |
+  sed -nE 's/.*\[([0-9]+)\].*/\1/p' | tail -n 1)"
+if [[ -z "$INSTALL_SESSION_ID" ]]; then
+  echo "apk_install_session_create=missing_session_id"
+  collect_adoptable_install_diagnostics
+  echo "::error::PackageInstaller did not return an install session ID; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+echo "apk_install_session_created=true"
+echo "apk_install_target=adopted_private_uuid"
+
+if ! adb -s "$SERIAL" shell cmd package install-write -S "$APK_SIZE_BYTES" \
+    "$INSTALL_SESSION_ID" base "$DEVICE_APK" > "$OUT_DIR/apk-install-write.txt" 2>&1; then
+  echo "apk_install_session_write=failed"
+  collect_adoptable_install_diagnostics
+  echo "::error::PackageInstaller could not stream the official APK into the adopted-volume session; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+echo "apk_install_session_write=success"
+
+if ! adb -s "$SERIAL" shell cmd package install-commit "$INSTALL_SESSION_ID" \
+    > "$OUT_DIR/apk-install-commit.txt" 2>&1; then
+  echo "apk_install_session_commit=failed"
+  collect_adoptable_install_diagnostics
+  echo "::error::PackageManager rejected the adopted-volume install session; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+if grep -Eiq '(^|[[:space:]])Failure([[:space:]]|\[)|^Error' "$OUT_DIR/apk-install-commit.txt"; then
+  echo "apk_install_session_commit=reported_failure"
+  collect_adoptable_install_diagnostics
+  echo "::error::PackageManager reported failure while committing the adopted-volume install session; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+echo "apk_install_session_commit=success"
 rm -f "$OUT_DIR/Engine-B.apk"
+adb -s "$SERIAL" shell rm -f "$DEVICE_APK" >/dev/null 2>&1 || true
 
 PACKAGE_APK_PATH="$(adb -s "$SERIAL" shell pm path com.oneftunnel.app |
   tr -d '\r' | sed -n 's/^package://p' | head -n 1)"
 if [[ "$PACKAGE_APK_PATH" != /mnt/expand/* ]]; then
-  # Some Package Manager builds accept install -s but still choose internal
-  # storage. Request an explicit move once, then verify the resulting code path.
-  adb -s "$SERIAL" shell pm move-package com.oneftunnel.app "$ADOPT_UUID"     > "$OUT_DIR/apk-move-to-adoptable.txt" 2>&1 || true
-  PACKAGE_APK_PATH="$(adb -s "$SERIAL" shell pm path com.oneftunnel.app |
-    tr -d '\r' | sed -n 's/^package://p' | head -n 1)"
-fi
-if [[ "$PACKAGE_APK_PATH" != /mnt/expand/* ]]; then
   echo "apk_adoptable_path_verified=false"
   printf 'reported_package_path=%s\n' "$PACKAGE_APK_PATH" > "$OUT_DIR/apk-package-path.txt"
-  echo "::error::Package Manager did not install the official app under /mnt/expand; stopping before app launch."
+  collect_adoptable_install_diagnostics
+  echo "::error::The official app did not land under /mnt/expand after a forced-UUID install; see apk-adoptable-install-diagnostics.txt."
   exit 18
 fi
 printf 'reported_package_path=%s\n' "$PACKAGE_APK_PATH" > "$OUT_DIR/apk-package-path.txt"
