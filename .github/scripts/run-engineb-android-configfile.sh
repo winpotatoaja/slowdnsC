@@ -681,16 +681,66 @@ adb -s "$SERIAL" shell sm partition "$ADOPT_DISK" private > "$OUT_DIR/adoptable-
 }
 
 ADOPT_UUID=""
-for attempt in $(seq 1 45); do
+ADOPT_VOLUME_ID=""
+MOUNT_REQUESTED=false
+for attempt in $(seq 1 90); do
   adb -s "$SERIAL" shell sm list-volumes all > "$OUT_DIR/adoptable-storage-volumes.txt" 2>&1 || true
-  ADOPT_UUID="$(tr -d '\r' < "$OUT_DIR/adoptable-storage-volumes.txt" |
+  VOLUME_LIST="$(tr -d '\r' < "$OUT_DIR/adoptable-storage-volumes.txt")"
+  ADOPT_UUID="$(printf '%s\n' "$VOLUME_LIST" |
     awk '$1 ~ /^private:/ && $2 == "mounted" && $3 != "" && $3 != "null" { print $3; exit }')"
-  [[ -n "$ADOPT_UUID" ]] && break
+  if [[ -n "$ADOPT_UUID" ]]; then
+    break
+  fi
+
+  # A newly partitioned private volume can be present but remain unmounted.
+  # The StorageManager shell command accepts the volume ID (first column),
+  # not the filesystem UUID (third column).
+  ADOPT_VOLUME_ID="$(printf '%s\n' "$VOLUME_LIST" |
+    awk '$1 ~ /^private:/ && $2 == "unmounted" && $3 != "" && $3 != "null" { print $1; exit }')"
+  if [[ -n "$ADOPT_VOLUME_ID" && "$MOUNT_REQUESTED" != "true" ]]; then
+    echo "adoptable_storage_mount_retry_volume=$ADOPT_VOLUME_ID"
+    if adb -s "$SERIAL" shell sm mount "$ADOPT_VOLUME_ID" \
+      > "$OUT_DIR/adoptable-storage-mount.txt" 2>&1; then
+      echo "adoptable_storage_explicit_mount=requested"
+    else
+      echo "adoptable_storage_explicit_mount=command_failed"
+    fi
+    MOUNT_REQUESTED=true
+  fi
+
+  if (( attempt % 15 == 0 )); then
+    echo "adoptable_storage_mount_wait_attempt=$attempt"
+    cat "$OUT_DIR/adoptable-storage-volumes.txt" 2>/dev/null || true
+  fi
   sleep 2
 done
 if [[ -z "$ADOPT_UUID" ]]; then
+  {
+    echo "storage_has_adoptable=$(adb -s "$SERIAL" shell sm has-adoptable 2>&1 | tr -d '\r')"
+    echo "storage_virtual_disk_property=$(adb -s "$SERIAL" shell getprop persist.sys.virtual_disk | tr -d '\r')"
+    echo "storage_vold_has_adoptable=$(adb -s "$SERIAL" shell getprop vold.has_adoptable | tr -d '\r')"
+    echo "storage_disk_list:"
+    adb -s "$SERIAL" shell sm list-disks all 2>&1 || true
+    echo "storage_volume_list:"
+    adb -s "$SERIAL" shell sm list-volumes all 2>&1 || true
+    echo "storage_dumpsys_mount:"
+    adb -s "$SERIAL" shell dumpsys mount 2>&1 || true
+    echo "storage_dumpsys_vold:"
+    adb -s "$SERIAL" shell dumpsys vold 2>&1 || true
+    echo "storage_expand_mountpoint:"
+    adb -s "$SERIAL" shell ls -la /mnt/expand 2>&1 || true
+    echo "storage_partition_command:"
+    cat "$OUT_DIR/adoptable-storage-partition.txt" 2>/dev/null || true
+    echo "storage_explicit_mount_command:"
+    cat "$OUT_DIR/adoptable-storage-mount.txt" 2>/dev/null || true
+    echo "storage_vold_log:"
+    adb -s "$SERIAL" shell logcat -b all -d -v threadtime 2>&1 |
+      grep -Ei 'vold|StorageManager|Fscrypt|private volume|adopt|mount.*(fail|error)|crypt' |
+      tail -n 500 || true
+  } > "$OUT_DIR/adoptable-storage-diagnostics.txt"
   echo "adoptable_storage_result=private_volume_not_mounted"
-  echo "::error::The private adopted volume did not reach the mounted state."
+  echo "adoptable_storage_diagnostics=$OUT_DIR/adoptable-storage-diagnostics.txt"
+  echo "::error::The private adopted volume did not mount after automatic and explicit mount attempts; see adoptable-storage-diagnostics.txt."
   exit 17
 fi
 echo "adoptable_storage_private_volume_mounted=true"
