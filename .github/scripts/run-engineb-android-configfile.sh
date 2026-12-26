@@ -673,7 +673,7 @@ else
 fi
 # Explicitly disable StorageManager's loop-backed virtual disk. The AVD's
 # separate -sdcard image is the only candidate disk for this run.
-if adb -s "$SERIAL" shell sm set-virtual-disk false > "$OUT_DIR/adoptable-storage-virtual-disk-disable.txt" 2>&1; then
+if adb_bounded 20 shell sm set-virtual-disk false > "$OUT_DIR/adoptable-storage-virtual-disk-disable.txt" 2>&1; then
   echo "adoptable_storage_loop_virtual_disk=disabled"
 else
   echo "adoptable_storage_loop_virtual_disk=disable_failed"
@@ -770,7 +770,7 @@ if [[ -z "$ADOPT_DISK" ]]; then
   collect_adoptable_disk_diagnostics
   echo "adoptable_storage_result=no_adoptable_disk"
   echo "adoptable_storage_diagnostics=$OUT_DIR/adoptable-storage-diagnostics.txt"
-  echo "::error::No adoptable virtual disk appeared after two StorageManager reset attempts; see adoptable-storage-diagnostics.txt."
+  echo "::error::The configured virtio SD card did not appear as an adoptable disk; see adoptable-storage-diagnostics.txt."
   exit 17
 fi
 echo "adoptable_storage_disk_detected=true"
@@ -785,7 +785,7 @@ if [[ "$ADOPT_MAJOR" == "7" ]]; then
 fi
 echo "adoptable_storage_disk_backend=non_loop_virtio_candidate"
 
-adb -s "$SERIAL" shell sm partition "$ADOPT_DISK" private > "$OUT_DIR/adoptable-storage-partition.txt" 2>&1 || {
+adb_bounded 90 shell sm partition "$ADOPT_DISK" private > "$OUT_DIR/adoptable-storage-partition.txt" 2>&1 || {
   cat "$OUT_DIR/adoptable-storage-partition.txt" >&2 || true
   echo "::error::Could not partition the emulator's virtual storage as private adoptable storage."
   exit 17
