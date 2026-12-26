@@ -53,8 +53,8 @@ jobs:
           set -euo pipefail
           echo "== filesystem capacity =="
           df -h / "$RUNNER_TEMP" "$ANDROID_HOME" 2>/dev/null || true
-          echo "== filesystem usage =="
-          du -sh "$ANDROID_HOME" "$HOME/.android" "$RUNNER_TEMP" 2>/dev/null || true
+          echo "== small diagnostic cache sizes =="
+          du -sh "$HOME/.android" "$RUNNER_TEMP" 2>/dev/null || true
           echo "== existing Android SDK launcher =="
           file "$ANDROID_HOME/emulator/emulator" 2>/dev/null || true
 
