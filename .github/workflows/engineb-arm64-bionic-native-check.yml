@@ -423,7 +423,11 @@ jobs:
               p_type = struct.unpack_from("<I", blob, at)[0]
               if p_type != 1:
                   continue
-              p_offset, p_vaddr, p_filesz = struct.unpack_from("<QQQ", blob, at + 8)
+              # Elf64_Phdr layout: p_offset @ +8, p_vaddr @ +16,
+              # p_paddr @ +24, p_filesz @ +32. Do not mistake p_paddr
+              # for p_filesz; doing so loses file-backed string addresses.
+              p_offset, p_vaddr = struct.unpack_from("<QQ", blob, at + 8)
+              p_filesz = struct.unpack_from("<Q", blob, at + 32)[0]
               if p_offset <= offset < p_offset + p_filesz:
                   address = p_vaddr + offset - p_offset
                   break
@@ -436,7 +440,7 @@ jobs:
               encoding="utf-8")
           PY
           AUTH_PAGE="$(sed -n 's/^auth_error_page=//p' "$RUNNER_TEMP/native-auth-string-address.txt" | sed 's/^0x//')"
-          grep -n -B 3 -A 5 -i "$AUTH_PAGE" "$RUNNER_TEMP/native-full-disassembly.txt" |
+          grep -n -B 3 -A 5 -i "0x$AUTH_PAGE" "$RUNNER_TEMP/native-full-disassembly.txt" |
             awk 'NR <= 260' > "$RUNNER_TEMP/native-auth-string-references.txt" || true
       - name: Run ARM64 binary with Android 16 Bionic without NDK translation
         shell: bash
