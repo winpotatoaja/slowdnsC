@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Engine B Android UI profile import: Config > Aksi config > Impor Link
+# Engine B Android UI profile import: Config > Aksi config > Impor Link; integrated run
 set -Eeuo pipefail
 
 OUT_DIR="${RUNNER_TEMP:-/tmp}/engineb-android-emulator"
