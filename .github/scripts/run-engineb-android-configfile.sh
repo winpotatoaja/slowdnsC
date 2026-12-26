@@ -662,27 +662,29 @@ if [[ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]]; then echo "::error::APK SHA-256
 echo "official_apk_sha256_verified=true"
 
 # The native app's own sandbox guard accepts the app only from an adopted
-# private-storage path (/mnt/expand/...). Prepare that supported Android
-# storage mode instead of patching or bypassing the check.
+# private-storage path (/mnt/expand/...). Keep that supported Android storage
+# mode, but attach a dedicated Emulator virtio-blk SD image instead of asking
+# vold to create its loop-backed 512 MiB virtual disk. This avoids the observed
+# loop major 7 mapping that repeatedly failed DM_DEV_REMOVE with EBUSY.
 if ! adb -s "$SERIAL" shell sm set-force-adoptable true > "$OUT_DIR/adoptable-storage-force.txt" 2>&1; then
   echo "adoptable_storage_force_adoptable=command_failed"
 else
   echo "adoptable_storage_force_adoptable=enabled"
 fi
-# StorageManager's set-virtual-disk operation sets persist.sys.virtual_disk and
-# queues a vold reset. vold then creates a 512 MiB image and attaches it as a
-# loop-backed adoptable disk. Keep both command output and the resulting property.
-if adb -s "$SERIAL" shell sm set-virtual-disk true > "$OUT_DIR/adoptable-storage-virtual-disk.txt" 2>&1; then
-  echo "adoptable_storage_virtual_disk_command=success"
+# Explicitly disable StorageManager's loop-backed virtual disk. The AVD's
+# separate -sdcard image is the only candidate disk for this run.
+if adb -s "$SERIAL" shell sm set-virtual-disk false > "$OUT_DIR/adoptable-storage-virtual-disk-disable.txt" 2>&1; then
+  echo "adoptable_storage_loop_virtual_disk=disabled"
 else
-  echo "adoptable_storage_virtual_disk_command=failed"
+  echo "adoptable_storage_loop_virtual_disk=disable_failed"
+  cat "$OUT_DIR/adoptable-storage-virtual-disk-disable.txt" 2>/dev/null || true
 fi
 echo "adoptable_storage_virtual_disk_property=$(adb -s "$SERIAL" shell getprop persist.sys.virtual_disk | tr -d '\r')"
 echo "adoptable_storage_adoptable_property=$(adb -s "$SERIAL" shell getprop persist.sys.adoptable | tr -d '\r')"
 
 find_adoptable_disk() {
   local attempt="$1"
-  adb -s "$SERIAL" shell sm list-disks adoptable > "$OUT_DIR/adoptable-storage-disks-adoptable.txt" 2>&1 || true
+  adb_bounded 12 shell sm list-disks adoptable > "$OUT_DIR/adoptable-storage-disks-adoptable.txt" 2>&1 || true
   ADOPT_DISK="$(tr -d '\r' < "$OUT_DIR/adoptable-storage-disks-adoptable.txt" |
     awk '/^disk:/ { print $1; exit }')"
   if [[ -n "$ADOPT_DISK" ]]; then
@@ -698,29 +700,10 @@ for attempt in $(seq 1 60); do
   sleep 1
 done
 
-# A failed first reset can leave vold with the property enabled but no loop
-# device. Toggle the framework flag off/on once to force a clean H_RESET, then
-# poll using the same command used by Android's AdoptableHostTest.
-if [[ -z "$ADOPT_DISK" ]]; then
-  echo "adoptable_storage_virtual_disk_reset_retry=true"
-  adb -s "$SERIAL" shell sm set-virtual-disk false > "$OUT_DIR/adoptable-storage-virtual-disk-disable.txt" 2>&1 || true
-  sleep 2
-  if adb -s "$SERIAL" shell sm set-virtual-disk true > "$OUT_DIR/adoptable-storage-virtual-disk-retry.txt" 2>&1; then
-    echo "adoptable_storage_virtual_disk_retry_command=success"
-  else
-    echo "adoptable_storage_virtual_disk_retry_command=failed"
-  fi
-  echo "adoptable_storage_virtual_disk_retry_property=$(adb -s "$SERIAL" shell getprop persist.sys.virtual_disk | tr -d '\r')"
-  for attempt in $(seq 1 50); do
-    find_adoptable_disk "retry-$attempt" && break
-    sleep 1
-  done
-fi
-
 collect_adoptable_disk_diagnostics() {
   {
-    echo "== command results =="
-    for diagnostic_file in adoptable-storage-force.txt adoptable-storage-virtual-disk.txt adoptable-storage-virtual-disk-disable.txt adoptable-storage-virtual-disk-retry.txt; do
+    echo "== adoptable control commands =="
+    for diagnostic_file in adoptable-storage-force.txt adoptable-storage-virtual-disk-disable.txt; do
       echo "--- $diagnostic_file ---"
       cat "$OUT_DIR/$diagnostic_file" 2>/dev/null || true
     done
@@ -728,39 +711,58 @@ collect_adoptable_disk_diagnostics() {
     echo "== storage properties =="
     for property in persist.sys.virtual_disk persist.sys.adoptable vold.has_adoptable ro.boot.qemu ro.kernel.qemu ro.hardware ro.product.cpu.abi; do
       printf "%s=" "$property"
-      adb -s "$SERIAL" shell getprop "$property" 2>&1 | tr -d '\r' || true
+      adb_bounded 12 shell getprop "$property" 2>&1 | tr -d '\r' || true
     done
     echo
     echo "== adoptable disk and volume lists =="
-    adb -s "$SERIAL" shell sm has-adoptable 2>&1 || true
-    adb -s "$SERIAL" shell sm list-disks 2>&1 || true
-    adb -s "$SERIAL" shell sm list-disks adoptable 2>&1 || true
-    adb -s "$SERIAL" shell sm list-disks all 2>&1 || true
-    adb -s "$SERIAL" shell sm list-volumes all 2>&1 || true
+    adb_bounded 12 shell sm has-adoptable 2>&1 || true
+    adb_bounded 12 shell sm list-disks 2>&1 || true
+    adb_bounded 12 shell sm list-disks adoptable 2>&1 || true
+    adb_bounded 12 shell sm list-disks all 2>&1 || true
+    adb_bounded 12 shell sm list-volumes all 2>&1 || true
     echo
-    echo "== vold virtual image and directory =="
-    adb -s "$SERIAL" shell ls -ld /data/misc/vold 2>&1 || true
-    adb -s "$SERIAL" shell ls -l /data/misc/vold/virtual_disk 2>&1 || true
-    adb -s "$SERIAL" shell stat /data/misc/vold/virtual_disk 2>&1 || true
+    echo "== virtio SD block devices =="
+    adb_bounded 12 shell 'for d in /sys/block/vd*; do
+      [ -e "$d" ] || continue
+      echo "DEVICE=$d"
+      cat "$d/dev" 2>/dev/null || true
+      cat "$d/size" 2>/dev/null || true
+      cat "$d/device/modalias" 2>/dev/null || true
+      for p in "$d"/vd*; do [ -e "$p" ] && { echo "PARTITION=$p"; cat "$p/dev" 2>/dev/null || true; }; done
+    done' 2>&1 || true
     echo
-    echo "== loop device nodes and kernel block support =="
-    adb -s "$SERIAL" shell ls -l /dev/block/loop* /dev/loop* 2>&1 || true
-    adb -s "$SERIAL" shell grep -iE '(^Block devices:| loop$| loop[0-9])' /proc/devices 2>&1 || true
-    adb -s "$SERIAL" shell cat /proc/partitions 2>&1 || true
-    adb -s "$SERIAL" shell df -k /data 2>&1 || true
+    echo "== loop devices (should not be backing the adopted disk) =="
+    adb_bounded 12 shell 'for d in /sys/block/loop*; do
+      [ -e "$d" ] || continue
+      echo "DEVICE=$d"
+      cat "$d/dev" 2>/dev/null || true
+      cat "$d/loop/backing_file" 2>/dev/null || true
+      for h in "$d"/holders/*; do [ -e "$h" ] && echo "HOLDER=$h"; done
+    done' 2>&1 || true
     echo
-    echo "== vold and mount service state =="
-    adb -s "$SERIAL" shell dumpsys vold 2>&1 || true
-    adb -s "$SERIAL" shell dumpsys mount 2>&1 || true
+    echo "== device mapper names and holder/slave relationships =="
+    adb_bounded 12 shell dmsetup ls --tree 2>&1 || true
+    adb_bounded 12 shell 'for d in /sys/block/dm-*; do
+      [ -e "$d" ] || continue
+      echo "DEVICE=$d"
+      cat "$d/dev" 2>/dev/null || true
+      cat "$d/dm/name" 2>/dev/null || true
+      for h in "$d"/holders/*; do [ -e "$h" ] && echo "HOLDER=$h"; done
+      for s in "$d"/slaves/*; do [ -e "$s" ] && echo "SLAVE=$s"; done
+    done' 2>&1 || true
     echo
-    echo "== kernel messages =="
-    adb -s "$SERIAL" shell dmesg 2>&1 |
-      grep -Ei 'loop|vold|block|device-mapper|dm-' | tail -n 250 || true
+    echo "== mount service and vold =="
+    adb_bounded 20 shell dumpsys vold 2>&1 || true
+    adb_bounded 20 shell dumpsys mount 2>&1 || true
     echo
-    echo "== Android storage and loop logs =="
-    adb -s "$SERIAL" shell logcat -b all -d -v threadtime 2>&1 |
-      grep -Ei 'VolumeManager|StorageManagerService|vold|virtual.disk|virtual_disk|Loop::|loop[0-9]|loop-control|Failed to create virtual disk|loop device|mount.*(fail|error)' |
+    echo "== partition, filesystem, dm and vold errors =="
+    adb_bounded 25 shell logcat -b all -d -v threadtime 2>&1 |
+      grep -Ei 'PrivateVolume|DM_DEV_REMOVE|Cannot remove dm device|failed to (create|format|read metadata|setup metadata|mount)|VolumeManager|StorageManagerService|PackageManager|installd|vold|device mapper|device or resource busy|adopt' |
       tail -n 1000 || true
+    echo
+    echo "== kernel block errors =="
+    adb_bounded 20 shell dmesg 2>&1 |
+      grep -Ei 'virtio|vd[a-z]|device-mapper|dm-[0-9]+|loop|I/O error|busy' | tail -n 300 || true
   } > "$OUT_DIR/adoptable-storage-diagnostics.txt" 2>&1
 }
 
@@ -773,6 +775,15 @@ if [[ -z "$ADOPT_DISK" ]]; then
 fi
 echo "adoptable_storage_disk_detected=true"
 echo "$ADOPT_DISK" > "$OUT_DIR/adoptable-storage-disk-id.txt"
+ADOPT_MAJOR="$(printf '%s' "$ADOPT_DISK" | sed -E 's/^disk:([0-9]+),.*/\1/')"
+echo "adoptable_storage_disk_major=$ADOPT_MAJOR"
+if [[ "$ADOPT_MAJOR" == "7" ]]; then
+  echo "adoptable_storage_disk_backend=unexpected_loop"
+  collect_adoptable_disk_diagnostics
+  echo "::error::The loop-backed disk was detected instead of the configured virtio-blk SD image."
+  exit 17
+fi
+echo "adoptable_storage_disk_backend=non_loop_virtio_candidate"
 
 adb -s "$SERIAL" shell sm partition "$ADOPT_DISK" private > "$OUT_DIR/adoptable-storage-partition.txt" 2>&1 || {
   cat "$OUT_DIR/adoptable-storage-partition.txt" >&2 || true
