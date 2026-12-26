@@ -785,33 +785,11 @@ collect_adoptable_disk_diagnostics() {
     done' 2>&1 || true
     echo
     echo "== adoptable disk sysfs identity =="
-    if [ -n "${ADOPT_DISK:-}" ]; then
-      adb_bounded 12 shell readlink -f "/sys/dev/block/${ADOPT_DISK#disk:}" 2>&1 || true
+    if [[ -n "${ADOPT_DISK:-}" ]]; then
+      IFS=':,' read -r _ DIAG_DISK_MAJOR DIAG_DISK_MINOR <<< "$ADOPT_DISK"
+      echo "disk_id=$ADOPT_DISK"
+      echo "disk_sysfs_target=$(adb_bounded 12 shell readlink -f "/sys/dev/block/$DIAG_DISK_MAJOR:$DIAG_DISK_MINOR" 2>&1 | tr -d '\r' || true)"
     fi
-    echo
-    echo "== previous loop-device inventory =="
-    adb_bounded 12 shell ls -l /dev/block/loop* /dev/loop* 2>&1 || true
-    echo
-    echo "== loop devices (AOSP virtual disk expected) =="
-
-    adb_bounded 12 shell 'for d in /sys/block/loop*; do
-      [ -e "$d" ] || continue
-      echo "DEVICE=$d"
-      cat "$d/dev" 2>/dev/null || true
-      cat "$d/loop/backing_file" 2>/dev/null || true
-      for h in "$d"/holders/*; do [ -e "$h" ] && echo "HOLDER=$h"; done
-    done' 2>&1 || true
-    echo
-    echo "== device mapper names and holder/slave relationships =="
-    adb_bounded 12 shell dmsetup ls --tree 2>&1 || true
-    adb_bounded 12 shell 'for d in /sys/block/dm-*; do
-      [ -e "$d" ] || continue
-      echo "DEVICE=$d"
-      cat "$d/dev" 2>/dev/null || true
-      cat "$d/dm/name" 2>/dev/null || true
-      for h in "$d"/holders/*; do [ -e "$h" ] && echo "HOLDER=$h"; done
-      for s in "$d"/slaves/*; do [ -e "$s" ] && echo "SLAVE=$s"; done
-    done' 2>&1 || true
     echo
     echo "== mount service and vold =="
     adb_bounded 20 shell dumpsys vold 2>&1 || true
