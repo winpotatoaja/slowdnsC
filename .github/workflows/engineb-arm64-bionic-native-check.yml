@@ -2,6 +2,11 @@ name: Engine B native ARM64 Bionic check
 
 on:
   workflow_dispatch:
+  # Temporary one-time queue trigger; removed after queue confirmation.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/engineb-arm64-bionic-native-check.yml
 
 permissions:
   contents: read
@@ -174,7 +179,7 @@ jobs:
           # makes rdump abort with "File exists while making directory".
           mkdir -p "$ROOT/system" "$ROOT/apex/com.android.runtime" \
             "$ROOT/apex/com.android.runtime/lib64" \
-            "$ROOT/data/local/tmp" "$ROOT/proc" "$ROOT/dev" "$ROOT/linkerconfig"
+            "$ROOT/data/local/tmp" "$ROOT/proc" "$ROOT/dev" "$ROOT/sys"
 
           if file "$PAYLOAD" | grep -qi "erofs"; then
             fsck.erofs --extract="$RUNNER_TEMP/runtime-apex-extracted" "$PAYLOAD" \
@@ -201,6 +206,13 @@ jobs:
             > "$RUNNER_TEMP/system-lib64-extract.txt" 2>&1 || true
           sudo debugfs -R "rdump /system/etc $ROOT/system" "$SYS" \
             > "$RUNNER_TEMP/system-etc-extract.txt" 2>&1 || true
+          # Preserve any static linker configuration shipped in the image.
+          # Android normally generates /linkerconfig at boot; this host chroot
+          # has no init/property service, so capture the image's directory as-is.
+          sudo debugfs -R 'ls -l /linkerconfig' "$SYS" \
+            > "$RUNNER_TEMP/linkerconfig-list.txt" 2>&1 || true
+          sudo debugfs -R "rdump /linkerconfig $ROOT" "$SYS" \
+            > "$RUNNER_TEMP/linkerconfig-extract.txt" 2>&1 || true
 
           {
             for item in \
@@ -282,6 +294,8 @@ jobs:
             ${{ runner.temp }}/system-lib64-list.txt
             ${{ runner.temp }}/system-lib64-extract.txt
             ${{ runner.temp }}/system-etc-extract.txt
+            ${{ runner.temp }}/linkerconfig-list.txt
+            ${{ runner.temp }}/linkerconfig-extract.txt
             ${{ runner.temp }}/apex-root-list.txt
             ${{ runner.temp }}/apex-bin-list.txt
             ${{ runner.temp }}/apex-lib64-list.txt
@@ -346,8 +360,27 @@ jobs:
           ROOT="$RUNNER_TEMP/android16-arm64-root"
           mkdir -p "$ROOT"
           tar -xzf "$RUNNER_TEMP/bionic-artifact/android16-arm64-bionic-rootfs.tar.gz" -C "$ROOT"
-          mkdir -p "$ROOT/data/local/tmp"
+          mkdir -p "$ROOT/data/local/tmp" "$ROOT/proc" "$ROOT/dev" "$ROOT/sys"
           install -m 0755 "$RUNNER_TEMP/libdnstt-arm64.so" "$ROOT/data/local/tmp/libdnstt.so"
+
+          # Bionic consults /proc/self during process startup. A chroot without
+          # procfs aborts in libc before the ELF entry point is reached.
+          sudo mount --bind /proc "$ROOT/proc"
+          sudo mount --bind /dev "$ROOT/dev"
+          sudo mount --bind /sys "$ROOT/sys"
+          cleanup_android_mounts() {
+            sudo umount "$ROOT/sys" 2>/dev/null || true
+            sudo umount "$ROOT/dev" 2>/dev/null || true
+            sudo umount "$ROOT/proc" 2>/dev/null || true
+          }
+          trap cleanup_android_mounts EXIT
+          {
+            echo "proc_self_stat_readable=$(sudo test -r "$ROOT/proc/self/stat" && echo true || echo false)"
+            echo "proc_mount=$(sudo mount | grep -F "$ROOT/proc" || true)"
+            echo "dev_mount=$(sudo mount | grep -F "$ROOT/dev" || true)"
+            echo "sys_mount=$(sudo mount | grep -F "$ROOT/sys" || true)"
+            echo "linkerconfig_files=$(find "$ROOT/linkerconfig" -maxdepth 2 -type f 2>/dev/null | sort | head -n 50)"
+          } > "$RUNNER_TEMP/native-chroot-mounts.txt"
 
           PUBKEY="$(python3 -c 'import base64; print(base64.b64encode(bytes(32)).decode())')"
           run_probe() {
@@ -360,6 +393,7 @@ jobs:
               ANDROID_ROOT=/system \
               ANDROID_DATA=/data \
               ANDROID_RUNTIME_ROOT=/apex/com.android.runtime \
+              ANDROID_TZDATA_ROOT=/apex/com.android.tzdata \
               timeout --signal=KILL 8s \
               chroot "$ROOT" /system/bin/linker64 /data/local/tmp/libdnstt.so "$@" \
               > "$RUNNER_TEMP/$name.stdout.txt" 2> "$RUNNER_TEMP/$name.stderr.txt"
@@ -380,6 +414,9 @@ jobs:
             echo
             echo "== Bionic runtime hashes =="
             cat "$RUNNER_TEMP/bionic-artifact/android16-arm64-runtime-info.txt"
+            echo
+            echo "== chroot mounts =="
+            cat "$RUNNER_TEMP/native-chroot-mounts.txt"
             echo
             echo "== probe status =="
             cat "$RUNNER_TEMP/native-probe-status.txt"
@@ -410,5 +447,6 @@ jobs:
             ${{ runner.temp }}/native-engineb-startup.stdout.txt
             ${{ runner.temp }}/native-engineb-startup.stderr.txt
             ${{ runner.temp }}/native-arm64-report.txt
+            ${{ runner.temp }}/native-chroot-mounts.txt
           if-no-files-found: warn
           retention-days: 3
