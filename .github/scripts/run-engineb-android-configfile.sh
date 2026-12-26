@@ -308,6 +308,22 @@ if os.path.isdir(tomb_dir):
         whole = '\n'.join(lines)
         if not re.search(r'libdnstt\.so|ndk_translation|com\.oneftunnel\.app|memfd:exec', whole, re.I):
             continue
+        # Preserve a complete text tombstone for symbol/ABI analysis, but redact profile data.
+        # Binary protobuf companions are intentionally excluded; the readable tombstone is enough.
+        if not name.endswith('.pb'):
+            full = whole
+            full_patterns = [
+                (re.compile(r'(?i)(ssh|slowdns)://[^\s"<>]+'), '[REDACTED_URI]'),
+                (re.compile(r'(?i)([a-z][a-z0-9+.-]*://)[^/@\s:]+:[^/@\s]+@'), r'\1[REDACTED]@'),
+                (re.compile(r'(?i)(slowdnskey|password|passwd|username|user_name|private[_ -]?key|authorization|access[_ -]?token|secret|credential|api[_ -]?key|public[_ -]?key)(["\' ]?\s*[:=]\s*["\' ]?)[^\s,;}"\']+'), r'\1\2[REDACTED]'),
+                (re.compile(r'1FTnl\.[A-Za-z0-9_=.\\-]+'), '[REDACTED_1FTNL_BACKUP]'),
+            ]
+            for pattern, replacement in full_patterns:
+                full = pattern.sub(replacement, full)
+            full_dir = os.path.join(out_dir, 'tombstones')
+            os.makedirs(full_dir, exist_ok=True)
+            with open(os.path.join(full_dir, name + '.redacted.txt'), 'w', encoding='utf-8') as f:
+                f.write(full + '\n')
         selected = [f'===== {name} =====']
         for line in lines:
             if re.match(r'^\s*(?:\*\*\*|Build fingerprint:|Revision:|ABI:|Timestamp:|Process uptime:|pid:|uid:|signal\s|Cause:|Abort message:)', line, re.I):
