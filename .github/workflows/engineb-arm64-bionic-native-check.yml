@@ -1,0 +1,272 @@
+name: Engine B native ARM64 Bionic check
+
+on:
+  workflow_dispatch:
+  # Temporary one-time queue trigger. It is removed after the run is queued.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/engineb-arm64-bionic-native-check.yml
+
+permissions:
+  contents: read
+
+jobs:
+  prepare-bionic-runtime:
+    name: Extract Android 16 ARM64 Bionic runtime
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Install image extraction tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq openjdk-17-jdk-headless android-sdk-libsparse-utils e2fsprogs erofs-utils unzip curl file
+
+      - name: Download Android 16 ARM64 system image and extract Bionic
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="$HOME/android-sdk"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          curl --fail --location --retry 3 --connect-timeout 30 \
+            -o "$RUNNER_TEMP/cmdline-tools.zip" \
+            https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip
+          echo "4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583  $RUNNER_TEMP/cmdline-tools.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/cmdline-tools.zip" -d "$ANDROID_HOME/cmdline-tools"
+          mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install \
+            "system-images;android-36;default;arm64-v8a"
+
+          IMAGE="$ANDROID_HOME/system-images/android-36/default/arm64-v8a/system.img"
+          test -s "$IMAGE"
+          file "$IMAGE" | tee "$RUNNER_TEMP/system-image-file.txt"
+          if file "$IMAGE" | grep -q "Android sparse image"; then
+            simg2img "$IMAGE" "$RUNNER_TEMP/system.raw.img"
+          else
+            cp --reflink=auto "$IMAGE" "$RUNNER_TEMP/system.raw.img"
+          fi
+
+          SYS="$RUNNER_TEMP/system.raw.img"
+          debugfs -R 'ls -l /' "$SYS" > "$RUNNER_TEMP/system-root-list.txt" 2>&1
+          debugfs -R 'ls -l /apex' "$SYS" > "$RUNNER_TEMP/system-apex-list.txt" 2>&1 || true
+
+          APEX_PATH=""
+          for candidate in /apex/com.android.runtime.apex /system/apex/com.android.runtime.apex; do
+            if debugfs -R "stat $candidate" "$SYS" 2>&1 | grep -q "Type: regular"; then
+              APEX_PATH="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$APEX_PATH" ]]; then
+            echo "::error::com.android.runtime.apex was not found in the Android 16 ARM64 system image."
+            cat "$RUNNER_TEMP/system-root-list.txt"
+            cat "$RUNNER_TEMP/system-apex-list.txt"
+            exit 21
+          fi
+          debugfs -R "dump $APEX_PATH $RUNNER_TEMP/com.android.runtime.apex" "$SYS" \
+            > "$RUNNER_TEMP/apex-dump.txt" 2>&1
+          unzip -p "$RUNNER_TEMP/com.android.runtime.apex" apex_payload.img \
+            > "$RUNNER_TEMP/runtime-payload.img"
+          test -s "$RUNNER_TEMP/runtime-payload.img"
+          file "$RUNNER_TEMP/runtime-payload.img" | tee "$RUNNER_TEMP/apex-payload-file.txt"
+
+          PAYLOAD="$RUNNER_TEMP/runtime-payload.img"
+          if file "$PAYLOAD" | grep -q "Android sparse image"; then
+            simg2img "$PAYLOAD" "$RUNNER_TEMP/runtime-payload.raw.img"
+            PAYLOAD="$RUNNER_TEMP/runtime-payload.raw.img"
+          fi
+
+          ROOT="$RUNNER_TEMP/android16-arm64-root"
+          mkdir -p "$ROOT/system/bin" "$ROOT/system/lib64" \
+            "$ROOT/system/etc" "$ROOT/apex/com.android.runtime/bin" \
+            "$ROOT/apex/com.android.runtime/lib64/bionic" \
+            "$ROOT/data/local/tmp" "$ROOT/proc" "$ROOT/dev" "$ROOT/linkerconfig"
+
+          if file "$PAYLOAD" | grep -qi "erofs"; then
+            fsck.erofs --extract="$RUNNER_TEMP/runtime-apex-extracted" "$PAYLOAD"
+            cp -a "$RUNNER_TEMP/runtime-apex-extracted/bin/." "$ROOT/apex/com.android.runtime/bin/"
+            cp -a "$RUNNER_TEMP/runtime-apex-extracted/lib64/bionic/." \
+              "$ROOT/apex/com.android.runtime/lib64/bionic/"
+          else
+            debugfs -R "rdump /bin $ROOT/apex/com.android.runtime/bin" "$PAYLOAD" \
+              > "$RUNNER_TEMP/apex-bin-extract.txt" 2>&1
+            debugfs -R "rdump /lib64/bionic $ROOT/apex/com.android.runtime/lib64/bionic" "$PAYLOAD" \
+              > "$RUNNER_TEMP/apex-bionic-extract.txt" 2>&1
+          fi
+
+          debugfs -R "rdump /lib64 $ROOT/system/lib64" "$SYS" \
+            > "$RUNNER_TEMP/system-lib64-extract.txt" 2>&1
+          debugfs -R "rdump /etc $ROOT/system/etc" "$SYS" \
+            > "$RUNNER_TEMP/system-etc-extract.txt" 2>&1 || true
+
+          test -s "$ROOT/apex/com.android.runtime/bin/linker64"
+          test -s "$ROOT/apex/com.android.runtime/lib64/bionic/libc.so"
+          test -s "$ROOT/apex/com.android.runtime/lib64/bionic/libdl.so"
+          test -s "$ROOT/system/lib64/liblog.so"
+          cp "$ROOT/apex/com.android.runtime/bin/linker64" "$ROOT/system/bin/linker64"
+          chmod 0755 "$ROOT/system/bin/linker64"
+          ln -sfn /apex/com.android.runtime/lib64/bionic/libc.so "$ROOT/system/lib64/libc.so"
+          ln -sfn /apex/com.android.runtime/lib64/bionic/libdl.so "$ROOT/system/lib64/libdl.so"
+          ln -sfn /apex/com.android.runtime/lib64/bionic/libm.so "$ROOT/system/lib64/libm.so"
+
+          {
+            echo "android_system_image=android-36;default;arm64-v8a"
+            echo "runtime_apex=$APEX_PATH"
+            echo "system_image_sha256=$(sha256sum "$IMAGE" | awk '{print $1}')"
+            echo "linker64_sha256=$(sha256sum "$ROOT/system/bin/linker64" | awk '{print $1}')"
+            echo "bionic_libc_sha256=$(sha256sum "$ROOT/apex/com.android.runtime/lib64/bionic/libc.so" | awk '{print $1}')"
+            echo "liblog_sha256=$(sha256sum "$ROOT/system/lib64/liblog.so" | awk '{print $1}')"
+            echo "runtime_extraction=success"
+            echo
+            echo "== system image root =="
+            cat "$RUNNER_TEMP/system-root-list.txt"
+            echo
+            echo "== runtime APEX payload format =="
+            cat "$RUNNER_TEMP/apex-payload-file.txt"
+            echo
+            echo "== available required libraries =="
+            find "$ROOT/apex/com.android.runtime/lib64/bionic" "$ROOT/system/lib64" \
+              -maxdepth 1 -type f \( -name 'libc.so' -o -name 'libdl.so' -o -name 'libm.so' \
+              -o -name 'liblog.so' -o -name 'libbase.so' -o -name 'libcutils.so' \) \
+              -printf '%p\n' | sort
+          } > "$RUNNER_TEMP/android16-arm64-runtime-info.txt"
+
+          tar -czf "$RUNNER_TEMP/android16-arm64-bionic-rootfs.tar.gz" \
+            -C "$ROOT" .
+          du -h "$RUNNER_TEMP/android16-arm64-bionic-rootfs.tar.gz" \
+            "$RUNNER_TEMP/system.raw.img" > "$RUNNER_TEMP/runtime-sizes.txt"
+
+      - name: Upload Android 16 ARM64 Bionic runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: android16-arm64-bionic-runtime
+          path: |
+            ${{ runner.temp }}/android16-arm64-bionic-rootfs.tar.gz
+            ${{ runner.temp }}/android16-arm64-runtime-info.txt
+            ${{ runner.temp }}/runtime-sizes.txt
+            ${{ runner.temp }}/apex-payload-file.txt
+          if-no-files-found: error
+          retention-days: 3
+
+  run-native-arm64:
+    name: Execute the Engine B ARM64 ELF on native ARM64 CPU
+    needs: prepare-bionic-runtime
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - name: Download Android 16 ARM64 Bionic runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: android16-arm64-bionic-runtime
+          path: ${{ runner.temp }}/bionic-artifact
+
+      - name: Extract exact Engine B ARM64 binary from official APK
+        shell: bash
+        env:
+          ENGINEB_APK_URL: https://dev.1forcrkuota.com/downloads/1FTunnel-v0.7.26-build152.apk?v=518d5ff51d47
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "aarch64"
+          curl --fail --location --retry 3 --connect-timeout 30 \
+            -o "$RUNNER_TEMP/Engine-B.apk" "$ENGINEB_APK_URL"
+          ACTUAL_APK_SHA="$(sha256sum "$RUNNER_TEMP/Engine-B.apk" | awk '{print $1}')"
+          EXPECTED_APK_SHA="518d5ff51d47542d7cb7f44f6ba9426aafcddcfb858ebb7954eec5c227214819"
+          test "$ACTUAL_APK_SHA" = "$EXPECTED_APK_SHA"
+
+          ENTRY="$(unzip -Z1 "$RUNNER_TEMP/Engine-B.apk" | grep -E '(^|/)libdnstt\.so$' | grep -Ei 'arm64|arm64-v8a' | head -n 1)"
+          if [[ -z "$ENTRY" ]]; then
+            echo "::error::The official APK does not contain an ARM64 libdnstt.so entry."
+            unzip -Z1 "$RUNNER_TEMP/Engine-B.apk" | grep -E 'libdnstt\.so$' || true
+            exit 31
+          fi
+          unzip -p "$RUNNER_TEMP/Engine-B.apk" "$ENTRY" > "$RUNNER_TEMP/libdnstt-arm64.so"
+          ACTUAL_BINARY_SHA="$(sha256sum "$RUNNER_TEMP/libdnstt-arm64.so" | awk '{print $1}')"
+          EXPECTED_BINARY_SHA="d4159e146a04cf8a9f1efa06efdcb41b6194effa30b1c8ecfb0e0db62c6c6527"
+          test "$ACTUAL_BINARY_SHA" = "$EXPECTED_BINARY_SHA"
+          {
+            echo "host_arch=$(uname -m)"
+            echo "host_kernel=$(uname -sr)"
+            echo "apk_sha256=$ACTUAL_APK_SHA"
+            echo "apk_arm64_entry=$ENTRY"
+            echo "libdnstt_sha256=$ACTUAL_BINARY_SHA"
+            readelf -h "$RUNNER_TEMP/libdnstt-arm64.so" | grep -E 'Class:|Data:|Machine:'
+            readelf -d "$RUNNER_TEMP/libdnstt-arm64.so" | grep NEEDED
+          } > "$RUNNER_TEMP/native-test-info.txt"
+
+      - name: Run ARM64 binary with Android 16 Bionic without NDK translation
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/android16-arm64-root"
+          mkdir -p "$ROOT"
+          tar -xzf "$RUNNER_TEMP/bionic-artifact/android16-arm64-bionic-rootfs.tar.gz" -C "$ROOT"
+          mkdir -p "$ROOT/data/local/tmp"
+          install -m 0755 "$RUNNER_TEMP/libdnstt-arm64.so" "$ROOT/data/local/tmp/libdnstt.so"
+
+          PUBKEY="$(python3 -c 'import base64; print(base64.b64encode(bytes(32)).decode())')"
+          run_probe() {
+            local name="$1"
+            shift
+            local rc=0
+            set +e
+            sudo env \
+              LD_LIBRARY_PATH=/system/lib64:/apex/com.android.runtime/lib64/bionic \
+              ANDROID_ROOT=/system \
+              ANDROID_DATA=/data \
+              ANDROID_RUNTIME_ROOT=/apex/com.android.runtime \
+              timeout --signal=KILL 8s \
+              chroot "$ROOT" /system/bin/linker64 /data/local/tmp/libdnstt.so "$@" \
+              > "$RUNNER_TEMP/$name.stdout.txt" 2> "$RUNNER_TEMP/$name.stderr.txt"
+            rc=$?
+            set -e
+            echo "$name exit_code=$rc" | tee -a "$RUNNER_TEMP/native-probe-status.txt"
+          }
+
+          run_probe native-help -h
+          run_probe native-engineb-startup \
+            -udp 127.0.0.1:53 -utls none -type 1F -reply-timeout 2s \
+            -e2 -pubkey "$PUBKEY" ns-sgt.vipreem.my.id 127.0.0.1:0
+
+          {
+            echo "native_cpu=$(uname -m)"
+            echo "translation_bridge=not_present"
+            echo "runtime=Android 16 API 36 Bionic extracted from official ARM64 system image"
+            echo
+            echo "== Bionic runtime hashes =="
+            cat "$RUNNER_TEMP/bionic-artifact/android16-arm64-runtime-info.txt"
+            echo
+            echo "== probe status =="
+            cat "$RUNNER_TEMP/native-probe-status.txt"
+            echo
+            echo "== help stdout =="
+            head -n 100 "$RUNNER_TEMP/native-help.stdout.txt" || true
+            echo
+            echo "== help stderr =="
+            head -n 100 "$RUNNER_TEMP/native-help.stderr.txt" || true
+            echo
+            echo "== Engine B startup stdout =="
+            head -n 100 "$RUNNER_TEMP/native-engineb-startup.stdout.txt" || true
+            echo
+            echo "== Engine B startup stderr =="
+            head -n 100 "$RUNNER_TEMP/native-engineb-startup.stderr.txt" || true
+          } > "$RUNNER_TEMP/native-arm64-report.txt"
+
+      - name: Upload native ARM64 result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: engineb-native-arm64-bionic-result
+          path: |
+            ${{ runner.temp }}/native-test-info.txt
+            ${{ runner.temp }}/native-probe-status.txt
+            ${{ runner.temp }}/native-help.stdout.txt
+            ${{ runner.temp }}/native-help.stderr.txt
+            ${{ runner.temp }}/native-engineb-startup.stdout.txt
+            ${{ runner.temp }}/native-engineb-startup.stderr.txt
+            ${{ runner.temp }}/native-arm64-report.txt
+          if-no-files-found: warn
+          retention-days: 3
