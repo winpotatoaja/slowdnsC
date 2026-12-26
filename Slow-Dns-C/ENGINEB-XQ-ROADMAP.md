@@ -581,7 +581,7 @@ The Android capture guide now explicitly:
 
 The Android QEMU capture script now returns a completed capture result when it records the profile's SlowDNS traffic even if no CONNECTED indicator appears. If no SlowDNS name is observed, it still preserves and uploads the diagnostic artifact, but labels the result as no carrier name observed rather than claiming tunnel success.
 
-**Next action:** use the existing native ARM64 Android emulator workflow with the checked-in APK URL and the same `bansos5.1ftnl` profile. Review its PCAP and redacted app logs for the first XQ and Noise messages. Do not change C packet bytes, Noise defaults, QTYPE behavior, or the SSH layer until those Android bytes and responses have been compared with [Run #51821465397](https://github.com/winpotatoaja/slowdnsC/actions/runs/51821465397).
+**Superseded next action:** the hosted native ARM64 Android Emulator workflow was attempted in [Run #51921397885](https://github.com/winpotatoaja/slowdnsC/actions/runs/51921397885), but the Linux ARM64 runner does not provide the emulator host package. Do not retry that combination. The current next action is one handshake-only capture from the actual Android device through the OpenWrt gateway, following [ENGINEB-ANDROID-SESSION-CAPTURE.md](ENGINEB-ANDROID-SESSION-CAPTURE.md). Compare its first XQ/Noise exchange with [Run #51821465397](https://github.com/winpotatoaja/slowdnsC/actions/runs/51821465397) before changing C packet bytes, Noise defaults, QTYPE behavior, or SSH code.
 
 ### Native ARM64 Android-emulator runner limitation — 2026-12-26
 
