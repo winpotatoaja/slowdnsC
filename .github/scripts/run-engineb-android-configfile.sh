@@ -25,7 +25,7 @@ stop_capture() {
   fi
   if [[ -n "$SERIAL" ]]; then
     # Stop the device-side logger and pull its complete file after all adb use.
-    DEVICE_LOGCAT_PID="$(adb -s "$SERIAL" shell cat "$DEVICE_LOGCAT_PID_PATH" 2>/dev/null | tr -d '\\r' || true)"
+    DEVICE_LOGCAT_PID="$(adb -s "$SERIAL" shell cat "$DEVICE_LOGCAT_PID_PATH" 2>/dev/null | tr -d '\r' || true)"
     if [[ "$DEVICE_LOGCAT_PID" =~ ^[0-9]+$ ]]; then
       adb -s "$SERIAL" shell kill -INT "$DEVICE_LOGCAT_PID" >/dev/null 2>&1 || true
       sleep 1
@@ -317,7 +317,7 @@ adb -s "$SERIAL" shell logcat -c >/dev/null 2>&1 || true
 adb -s "$SERIAL" shell "nohup logcat -b all -v threadtime -f $DEVICE_LOGCAT_PATH </dev/null >/dev/null 2>&1 & echo \\$! > $DEVICE_LOGCAT_PID_PATH"
 LOGCAT_DEVICE_READY=false
 for attempt in $(seq 1 20); do
-  DEVICE_LOGCAT_PID="$(adb -s "$SERIAL" shell cat "$DEVICE_LOGCAT_PID_PATH" 2>/dev/null | tr -d '\\r' || true)"
+  DEVICE_LOGCAT_PID="$(adb -s "$SERIAL" shell cat "$DEVICE_LOGCAT_PID_PATH" 2>/dev/null | tr -d '\r' || true)"
   if [[ "$DEVICE_LOGCAT_PID" =~ ^[0-9]+$ ]] && \
      adb -s "$SERIAL" shell kill -0 "$DEVICE_LOGCAT_PID" >/dev/null 2>&1 && \
      adb -s "$SERIAL" shell test -s "$DEVICE_LOGCAT_PATH" >/dev/null 2>&1; then
