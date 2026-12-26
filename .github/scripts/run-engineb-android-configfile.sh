@@ -614,6 +614,13 @@ rm -f "$OUT_DIR/Engine-B.apk"
 PACKAGE_APK_PATH="$(adb -s "$SERIAL" shell pm path com.oneftunnel.app |
   tr -d '\r' | sed -n 's/^package://p' | head -n 1)"
 if [[ "$PACKAGE_APK_PATH" != /mnt/expand/* ]]; then
+  # Some Package Manager builds accept install -s but still choose internal
+  # storage. Request an explicit move once, then verify the resulting code path.
+  adb -s "$SERIAL" shell pm move-package com.oneftunnel.app "$ADOPT_UUID"     > "$OUT_DIR/apk-move-to-adoptable.txt" 2>&1 || true
+  PACKAGE_APK_PATH="$(adb -s "$SERIAL" shell pm path com.oneftunnel.app |
+    tr -d '\r' | sed -n 's/^package://p' | head -n 1)"
+fi
+if [[ "$PACKAGE_APK_PATH" != /mnt/expand/* ]]; then
   echo "apk_adoptable_path_verified=false"
   printf 'reported_package_path=%s\n' "$PACKAGE_APK_PATH" > "$OUT_DIR/apk-package-path.txt"
   echo "::error::Package Manager did not install the official app under /mnt/expand; stopping before app launch."
