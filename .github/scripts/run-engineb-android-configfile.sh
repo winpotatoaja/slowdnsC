@@ -10,10 +10,18 @@ SLOWDNS_NS="ns-sgt.vipreem.my.id"
 ANDROID_CONFIG="/data/user/0/com.oneftunnel.app/files/import/$CONFIG_NAME"
 OUT_CONFIG_URI="file://$ANDROID_CONFIG"
 CAPTURE_PID=""
+LOGCAT_PID=""
+LOGCAT_RAW="$RUNNER_TEMP/engineb-logcat.raw"
+APP_LOG_RAW="$RUNNER_TEMP/engineb-app-internal.raw"
 SERIAL=""
 mkdir -p "$OUT_DIR"
 
 stop_capture() {
+  if [[ -n "$LOGCAT_PID" ]]; then
+    kill -INT "$LOGCAT_PID" 2>/dev/null || true
+    wait "$LOGCAT_PID" 2>/dev/null || true
+    LOGCAT_PID=""
+  fi
   if [[ -n "$CAPTURE_PID" ]]; then
     sudo kill -INT "$CAPTURE_PID" 2>/dev/null || true
     wait "$CAPTURE_PID" 2>/dev/null || true
@@ -91,6 +99,106 @@ ui_tap() {
   echo "ui_click_ok mode=$1 target=$2"
 }
 
+capture_internal_log() {
+  local tag="$1"
+  ui_snapshot "$tag" || return 0
+  python3 - "$OUT_DIR/$tag.xml" "$APP_LOG_RAW" "$tag" <<'PY'
+import sys, xml.etree.ElementTree as ET
+src, dst, tag = sys.argv[1:]
+root = ET.parse(src).getroot()
+for node in root.iter("node"):
+    if node.attrib.get("resource-id", "").endswith("/logText"):
+        value = node.attrib.get("text", "")
+        if value.strip():
+            with open(dst, "a", encoding="utf-8") as out:
+                out.write(f"===== {tag} =====\\n{value}\\n")
+        break
+PY
+}
+
+enable_verbose_app_logs() {
+  local selected=""
+  if ! ui_tap id logsMenuButton "$1"; then
+    echo "app_log_options=button_not_found"
+    return 0
+  fi
+  sleep 1
+  ui_snapshot log-options-menu || true
+  python3 - "$OUT_DIR/log-options-menu.xml" "$OUT_DIR/log-options-controls.txt" <<'PY'
+import sys, xml.etree.ElementTree as ET
+root=ET.parse(sys.argv[1]).getroot()
+rows=[]
+for n in root.iter("node"):
+    a=n.attrib
+    text=(a.get("text") or a.get("content-desc") or "").strip()
+    if text:
+        rows.append(f"{a.get('class','').split('.')[-1]}|{text}|checked={a.get('checked','')}|clickable={a.get('clickable','')}")
+open(sys.argv[2],"w",encoding="utf-8").write("\\n".join(rows)+"\\n")
+PY
+  selected="$(python3 - "$OUT_DIR/log-options-menu.xml" <<'PY'
+import sys, xml.etree.ElementTree as ET
+root=ET.parse(sys.argv[1]).getroot()
+priority=("verbose","debug","all","semua","detail","rinci","lengkap")
+items=[]
+for n in root.iter("node"):
+    a=n.attrib
+    value=(a.get("text") or a.get("content-desc") or "").strip()
+    if value and a.get("clickable") == "true":
+        items.append(value)
+for wanted in priority:
+    for value in items:
+        if wanted in value.casefold():
+            print(value)
+            raise SystemExit
+PY
+)"
+  if [[ -n "$selected" ]]; then
+    ui_tap label "$selected" log-options-menu || true
+    echo "app_log_option_selected=$selected"
+  else
+    echo "app_log_options=verbose_choice_not_exposed"
+    adb -s "$SERIAL" shell input keyevent 4 >/dev/null 2>&1 || true
+  fi
+  sleep 1
+  capture_internal_log log-options-selected || true
+}
+
+finalize_diagnostics() {
+  python3 - "$LOGCAT_RAW" "$APP_LOG_RAW" "$OUT_DIR" <<'PY'
+import os, re, sys
+logcat_raw, app_raw, out_dir = sys.argv[1:]
+patterns = [
+    (re.compile(r'(?i)(ssh|slowdns)://[^\\s"\\'<>]+'), r'\\1://[REDACTED]'),
+    (re.compile(r'(?i)([a-z][a-z0-9+.-]*://)[^/@\\s:]+:[^/@\\s]+@'), r'\\1[REDACTED]@'),
+    (re.compile(r'(?i)(slowdnskey|password|passwd|username|user_name|private[_ -]?key|authorization|access[_ -]?token)(["\\']?\\s*[:=]\\s*["\\']?)[^\\s,;}"\\']+'), r'\\1\\2[REDACTED]'),
+    (re.compile(r'1FTnl\\.[A-Za-z0-9_=.\\-]+'), '[REDACTED_1FTNL_BACKUP]'),
+]
+def sanitize(text):
+    for pattern, replacement in patterns:
+        text = pattern.sub(replacement, text)
+    return text
+for src, dst in ((logcat_raw, os.path.join(out_dir,"logcat-redacted.txt")),
+                 (app_raw, os.path.join(out_dir,"app-internal-log-redacted.txt"))):
+    if os.path.exists(src):
+        with open(src,"r",encoding="utf-8",errors="replace") as f: content=f.read()
+        with open(dst,"w",encoding="utf-8") as f: f.write(sanitize(content))
+        os.remove(src)
+print("logcat_redacted=" + str(os.path.exists(os.path.join(out_dir,"logcat-redacted.txt"))).lower())
+print("app_internal_log_redacted=" + str(os.path.exists(os.path.join(out_dir,"app-internal-log-redacted.txt"))).lower())
+PY
+  {
+    adb -s "$SERIAL" shell dumpsys activity services com.oneftunnel.app 2>&1
+  } | python3 -c 'import re,sys; s=sys.stdin.read(); s=re.sub(r"(?i)(password|passwd|slowdnskey|authorization|access[_ -]?token)(\\s*[:=]\\s*)[^\\s,;]+",r"\\1\\2[REDACTED]",s); sys.stdout.write(s)' > "$OUT_DIR/app-services-redacted.txt" || true
+  adb -s "$SERIAL" shell dumpsys connectivity > "$RUNNER_TEMP/connectivity.raw" 2>&1 || true
+  python3 - "$RUNNER_TEMP/connectivity.raw" "$OUT_DIR/connectivity-redacted.txt" <<'PY'
+import re,sys
+s=open(sys.argv[1],encoding="utf-8",errors="replace").read()
+s=re.sub(r'(?i)(password|passwd|slowdnskey|authorization|access[_ -]?token)(\\s*[:=]\\s*)[^\\s,;]+',r'\\1\\2[REDACTED]',s)
+open(sys.argv[2],"w",encoding="utf-8").write(s)
+PY
+  rm -f "$RUNNER_TEMP/connectivity.raw"
+}
+
 dismiss_android_anr() {
   for attempt in $(seq 1 8); do
     ui_snapshot anr-check || return 0
@@ -156,6 +264,14 @@ done
 adb -s "$SERIAL" shell cmd appops set com.oneftunnel.app ACTIVATE_VPN allow >> "$OUT_DIR/android-permissions.txt" 2>&1 || true
 adb -s "$SERIAL" shell cmd appops get com.oneftunnel.app ACTIVATE_VPN | tr -d '\r' >> "$OUT_DIR/android-permissions.txt" || true
 adb -s "$SERIAL" shell cmd deviceidle whitelist +com.oneftunnel.app >> "$OUT_DIR/android-permissions.txt" 2>&1 || true
+
+# Capture every Android log buffer during app startup, profile selection and connect.
+adb -s "$SERIAL" logcat -c >/dev/null 2>&1 || true
+adb -s "$SERIAL" logcat -b all -v threadtime > "$LOGCAT_RAW" 2>&1 &
+LOGCAT_PID=$!
+sleep 1
+if ! kill -0 "$LOGCAT_PID" 2>/dev/null; then echo "::error::Android logcat capture failed to start."; exit 16; fi
+echo "android_logcat_capture=enabled_all_buffers"
 
 # Start the main activity directly; recover once if the Pixel launcher ANR blocks UI.
 if ! adb -s "$SERIAL" shell am start -W -n com.oneftunnel.app/.MainActivity > "$OUT_DIR/app-first-launch.txt" 2>&1; then
@@ -259,6 +375,11 @@ elif ! grep -Fq "$CONFIG_LABEL" "$OUT_DIR/home-before-connect.xml" 2>/dev/null; 
   fi
 fi
 if ! grep -Fq 'connectButton' "$OUT_DIR/$SELECTED_TAG.xml" 2>/dev/null; then echo "::error::Connect control not visible."; exit 15; fi
+
+# Turn on the most verbose option exposed by the app's own Log options menu.
+enable_verbose_app_logs "$SELECTED_TAG"
+capture_internal_log pre-connect-log || true
+
 ui_tap id connectButton "$SELECTED_TAG"
 echo "connect_button_pressed=true" | tee -a "$OUT_DIR/profile-import-result.txt"
 sleep 5
@@ -268,9 +389,19 @@ if grep -Eiq 'wants to set up a VPN connection|connection request|permintaan kon
     echo "vpn_system_consent=accepted" | tee -a "$OUT_DIR/profile-import-result.txt"
   fi
 fi
-sleep 40
-ui_snapshot connection-state || true
-if grep -Eiq 'Terhubung|Connected|Putuskan|Disconnect' "$OUT_DIR/connection-state.xml" 2>/dev/null; then
+
+# Poll the live screen and app's own Log panel during the whole connection attempt.
+CONNECTED_SEEN=false
+for attempt in $(seq 1 12); do
+  sleep 5
+  capture_internal_log "connection-live-$attempt" || true
+  if grep -Eiq 'Terhubung|Connected|Putuskan|Disconnect' "$OUT_DIR/connection-live-$attempt.xml" 2>/dev/null; then
+    CONNECTED_SEEN=true
+    break
+  fi
+done
+capture_internal_log connection-state || true
+if [[ "$CONNECTED_SEEN" == "true" ]]; then
   echo "connection_state=connected-indicator-visible" | tee -a "$OUT_DIR/profile-import-result.txt"
 else
   echo "connection_state=no-connected-indicator" | tee -a "$OUT_DIR/profile-import-result.txt"
@@ -279,6 +410,7 @@ fi
 adb -s "$SERIAL" shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity|ResumedActivity' > "$OUT_DIR/resumed-activity.txt" || true
 sleep 3
 stop_capture
+finalize_diagnostics
 if [[ -f "$OUT_DIR/engineb-android-qemu-dns.pcap" ]]; then
   tcpdump -nn -r "$OUT_DIR/engineb-android-qemu-dns.pcap" > "$OUT_DIR/pcap-decoded.txt" 2>&1 || true
   if grep -Fqi "$SLOWDNS_NS" "$OUT_DIR/pcap-decoded.txt"; then
