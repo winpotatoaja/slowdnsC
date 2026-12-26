@@ -728,7 +728,7 @@ done
 collect_adoptable_disk_diagnostics() {
   {
     echo "== adoptable control commands =="
-    for diagnostic_file in adoptable-storage-force.txt adoptable-storage-virtual-disk-disable.txt; do
+    for diagnostic_file in adoptable-storage-force.txt adoptable-storage-virtual-disk.txt; do
       echo "--- $diagnostic_file ---"
       cat "$OUT_DIR/$diagnostic_file" 2>/dev/null || true
     done
@@ -746,17 +746,54 @@ collect_adoptable_disk_diagnostics() {
     adb_bounded 12 shell sm list-disks all 2>&1 || true
     adb_bounded 12 shell sm list-volumes all 2>&1 || true
     echo
-    echo "== virtio SD block devices =="
-    adb_bounded 12 shell 'for d in /sys/block/vd*; do
+    echo "== kernel block driver registry (/proc/devices) =="
+    adb_bounded 12 shell cat /proc/devices 2>&1 || true
+    echo
+    echo "== AOSP vold loop virtual disk and backing file =="
+    adb_bounded 12 shell ls -l /data/misc/vold/virtual_disk 2>&1 || true
+    adb_bounded 12 shell stat /data/misc/vold/virtual_disk 2>&1 || true
+    adb_bounded 12 shell 'for d in /sys/block/loop*; do
       [ -e "$d" ] || continue
       echo "DEVICE=$d"
       cat "$d/dev" 2>/dev/null || true
       cat "$d/size" 2>/dev/null || true
-      cat "$d/device/modalias" 2>/dev/null || true
-      for p in "$d"/vd*; do [ -e "$p" ] && { echo "PARTITION=$p"; cat "$p/dev" 2>/dev/null || true; }; done
+      cat "$d/loop/backing_file" 2>/dev/null || true
+      cat "$d/loop/offset" 2>/dev/null || true
+      for h in "$d"/holders/*; do [ -e "$h" ] && echo "HOLDER=$h"; done
+      for s in "$d"/slaves/*; do [ -e "$s" ] && echo "SLAVE=$s"; done
     done' 2>&1 || true
     echo
-    echo "== loop devices (should not be backing the adopted disk) =="
+    echo "== loop device nodes ==" 
+    adb_bounded 12 shell ls -l /dev/block/loop* /dev/loop* 2>&1 || true
+    echo
+    echo "== sysfs block device links ==" 
+    adb_bounded 12 shell 'for d in /sys/dev/block/*; do
+      [ -e "$d" ] || continue
+      target="$(readlink -f "$d" 2>/dev/null)"
+      case "$target" in */loop*|*/vd*|*/dm-*) echo "$d -> $target";; esac
+    done' 2>&1 || true
+    echo
+    echo "== device mapper names and holder/slave relationships =="
+    adb_bounded 12 shell dmsetup ls --tree 2>&1 || true
+    adb_bounded 12 shell 'for d in /sys/block/dm-*; do
+      [ -e "$d" ] || continue
+      echo "DEVICE=$d"
+      cat "$d/dev" 2>/dev/null || true
+      cat "$d/dm/name" 2>/dev/null || true
+      for h in "$d"/holders/*; do [ -e "$h" ] && echo "HOLDER=$h"; done
+      for s in "$d"/slaves/*; do [ -e "$s" ] && echo "SLAVE=$s"; done
+    done' 2>&1 || true
+    echo
+    echo "== adoptable disk sysfs identity =="
+    if [ -n "${ADOPT_DISK:-}" ]; then
+      adb_bounded 12 shell readlink -f "/sys/dev/block/${ADOPT_DISK#disk:}" 2>&1 || true
+    fi
+    echo
+    echo "== previous loop-device inventory =="
+    adb_bounded 12 shell ls -l /dev/block/loop* /dev/loop* 2>&1 || true
+    echo
+    echo "== loop devices (AOSP virtual disk expected) =="
+
     adb_bounded 12 shell 'for d in /sys/block/loop*; do
       [ -e "$d" ] || continue
       echo "DEVICE=$d"
@@ -795,7 +832,7 @@ if [[ -z "$ADOPT_DISK" ]]; then
   collect_adoptable_disk_diagnostics
   echo "adoptable_storage_result=no_adoptable_disk"
   echo "adoptable_storage_diagnostics=$OUT_DIR/adoptable-storage-diagnostics.txt"
-  echo "::error::The configured virtio SD card did not appear as an adoptable disk; see adoptable-storage-diagnostics.txt."
+  echo "::error::The AOSP vold virtual disk did not appear as an adoptable disk; see adoptable-storage-diagnostics.txt."
   exit 17
 fi
 echo "adoptable_storage_disk_detected=true"
