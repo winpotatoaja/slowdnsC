@@ -555,3 +555,14 @@ The saved artifact from [Run #51821465397](https://github.com/winpotatoaja/slowd
 A focused Android capture procedure is committed in [ENGINEB-ANDROID-SESSION-CAPTURE.md](ENGINEB-ANDROID-SESSION-CAPTURE.md). It captures only the selected phone's UDP/53 traffic on its actual OpenWrt LAN bridge, uses `-U` to flush packets, and avoids the duplicate-interface artifact from `any`.
 
 **Current hold point:** no additional C live retry is justified until one successful Android session capture is available. Compare the first AUTO and XQ exchanges before making packet, timing, identity-selection or retransmission changes. No new unit-test loop is planned.
+
+
+### Android QEMU environment established — 2026-12-26
+
+Android API 35 / Google APIs x86_64 QEMU was booted successfully in GitHub Actions [Run #51881063927](https://github.com/winpotatoaja/slowdnsC/actions/runs/51881063927). The runner exposed `/dev/kvm`; ADB reached `sys.boot_completed=1`; emulator properties reported Android 15, SDK 35, and ABI list `x86_64,arm64-v8a`. The DNS capture process saved 64 packets with zero kernel drops, and the workflow uploaded artifact [`engineb-android-qemu-diagnostics`](https://github.com/winpotatoaja/slowdnsC/actions/runs/51881063927) (artifact expires 2026-12-29).
+
+This first run was intentionally a QEMU boot validation. No APK URL was supplied, so `com.oneftunnel.app` was not installed; the package dump explicitly returned `Unable to find package`. The captured DNS consists of Android emulator first-boot Google service lookups, not Engine B carrier traffic. Do not interpret it as an Engine B protocol run.
+
+The checked-in APK `Engine-B.apk` in the Library has SHA-256 `518d5ff51d47542d7cb7f44f6ba9426aafcddcfb858ebb7954eec5c227214819`, package `com.oneftunnel.app`, and native ABI directories `arm64-v8a` and `armeabi-v7a`. The emulator reports `arm64-v8a` in its supported ABI list, but package installation and native library loading have not yet been verified.
+
+The workflow now has an optional `apk_url` manual input. It accepts a direct HTTPS APK download URL, verifies the exact SHA-256 above, installs the app, checks its package path and launches it. A landing page that returns HTML is not a direct APK URL and will be rejected by the checksum gate. The next required input is a direct downloadable URL to the already-known APK; do not weaken the SHA-256 check or substitute a different APK. Once installed, import the working test profile through a secure mechanism and capture the app's DNS exchange. No profile credentials or client private identity are embedded in the workflow.
