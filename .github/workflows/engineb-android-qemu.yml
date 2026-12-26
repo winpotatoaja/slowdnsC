@@ -2,6 +2,11 @@ name: Engine B Android QEMU emulator capture
 
 on:
   workflow_dispatch:
+  # One-time automated trigger; removed again after the run is queued.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/engineb-android-qemu.yml
 
 permissions:
   contents: read
@@ -27,10 +32,10 @@ jobs:
           fi
           ls -l /dev/kvm
 
-      - name: Install packet-capture tools
+      - name: Install packet-capture and AArch64 analysis tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq tcpdump
+          sudo apt-get install -y -qq tcpdump binutils-aarch64-linux-gnu
 
       - name: Validate diagnostic script syntax
         run: bash -n .github/scripts/run-engineb-android-configfile.sh
