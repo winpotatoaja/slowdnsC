@@ -8,7 +8,7 @@ permissions:
 
 concurrency:
   group: engineb-android-qemu-arm64-tcg
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   android-qemu:
