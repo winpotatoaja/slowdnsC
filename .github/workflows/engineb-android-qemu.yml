@@ -120,7 +120,7 @@ jobs:
           fi
           QEMU_BIN="$(find "$NEW_SDK" -type f -name qemu-system-aarch64 -perm -111 -print -quit)"
           if [ -z "$EMULATOR_BIN" ] || [ -z "$QEMU_BIN" ]; then
-            find "$NEW_SDK" -maxdepth 6 -type f \\( -name emulator -o -name qemu-system-aarch64 \\) -print || true
+            find "$NEW_SDK" -maxdepth 6 -type f \( -name emulator -o -name qemu-system-aarch64 \) -print || true
             echo "::error::Could not resolve installed Android Emulator or QEMU AArch64 binaries."
             exit 4
           fi
