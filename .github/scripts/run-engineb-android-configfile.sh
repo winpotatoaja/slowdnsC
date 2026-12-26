@@ -580,7 +580,7 @@ ADOPT_UUID=""
 for attempt in $(seq 1 45); do
   adb -s "$SERIAL" shell sm list-volumes all > "$OUT_DIR/adoptable-storage-volumes.txt" 2>&1 || true
   ADOPT_UUID="$(tr -d '\r' < "$OUT_DIR/adoptable-storage-volumes.txt" |
-    awk '$1 == "private" && $2 == "mounted" && $3 != "" && $3 != "null" { print $3; exit }')"
+    awk '$1 ~ /^private:/ && $2 == "mounted" && $3 != "" && $3 != "null" { print $3; exit }')"
   [[ -n "$ADOPT_UUID" ]] && break
   sleep 2
 done
