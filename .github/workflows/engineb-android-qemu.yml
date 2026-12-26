@@ -32,6 +32,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq tcpdump
 
+      - name: Validate diagnostic script syntax
+        run: bash -n .github/scripts/run-engineb-android-configfile.sh
+
       - name: Run Android Emulator (QEMU)
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d0 # v2.38.0
         env:
