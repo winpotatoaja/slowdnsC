@@ -123,6 +123,41 @@ ui_tap() {
   echo "ui_click_ok mode=$1 target=$2"
 }
 
+# DocumentsUI list/root rows often expose their TextView as non-clickable even
+# though tapping the row is the supported selection gesture. This helper taps
+# the center of the exact visible text node instead of requiring a clickable
+# accessibility ancestor.
+ui_tap_text_node() {
+  local needle="$1" tag="$2" xy
+  xy="$(python3 - "$OUT_DIR/$tag.xml" "$needle" <<'PY'
+import sys, re, xml.etree.ElementTree as ET
+path, needle = sys.argv[1:]
+root = ET.parse(path).getroot()
+want = needle.strip().casefold()
+matches = []
+for node in root.iter("node"):
+    a = node.attrib
+    value = (a.get("text", "") or a.get("content-desc", "")).strip()
+    if value.casefold() != want:
+        continue
+    bounds = list(map(int, re.findall(r"\\d+", a.get("bounds", ""))))
+    if len(bounds) != 4 or bounds[2] <= bounds[0] or bounds[3] <= bounds[1]:
+        continue
+    matches.append(((bounds[2]-bounds[0])*(bounds[3]-bounds[1]),
+                    (bounds[0]+bounds[2])//2,
+                    (bounds[1]+bounds[3])//2))
+if not matches:
+    raise SystemExit(1)
+# If the label occurs more than once, tap the smallest exact visible text node.
+matches.sort()
+print(matches[0][1], matches[0][2])
+PY
+)" || { echo "ui_text_tap_failed target=$needle snapshot=$tag"; return 1; }
+  read -r UI_X UI_Y <<< "$xy"
+  adb -s "$SERIAL" shell input tap "$UI_X" "$UI_Y"
+  echo "ui_text_tap_ok target=$needle snapshot=$tag x=$UI_X y=$UI_Y"
+}
+
 capture_internal_log() {
   local tag="$1"
   ui_snapshot "$tag" || return 0
@@ -754,7 +789,7 @@ ui_snapshot import-file-picker || true
 PICKER_TAG="import-file-picker"
 
 # DocumentsUI may start in Recent or open its roots list directly.
-if ui_tap label "Downloads" "$PICKER_TAG" || ui_tap label "Download" "$PICKER_TAG"; then
+if ui_tap_text_node "Downloads" "$PICKER_TAG" || ui_tap_text_node "Download" "$PICKER_TAG"; then
   sleep 2
   ui_snapshot import-downloads || true
   PICKER_TAG="import-downloads"
@@ -765,7 +800,7 @@ elif ui_tap contains "roots" "$PICKER_TAG" ||
   sleep 2
   ui_snapshot import-picker-roots || true
   PICKER_TAG="import-picker-roots"
-  if ui_tap label "Downloads" "$PICKER_TAG" || ui_tap label "Download" "$PICKER_TAG"; then
+  if ui_tap_text_node "Downloads" "$PICKER_TAG" || ui_tap_text_node "Download" "$PICKER_TAG"; then
     sleep 2
     ui_snapshot import-downloads || true
     PICKER_TAG="import-downloads"
@@ -773,12 +808,12 @@ elif ui_tap contains "roots" "$PICKER_TAG" ||
 fi
 
 # Open the app-specific backup folder where the native .1ftnl file was staged.
-if ui_tap label "1FTunnel" "$PICKER_TAG"; then
+if ui_tap_text_node "1FTunnel" "$PICKER_TAG"; then
   sleep 2
   ui_snapshot import-download-1ftunnel || true
   PICKER_TAG="import-download-1ftunnel"
 fi
-if ! ui_tap contains "$CONFIG_NAME" "$PICKER_TAG"; then
+if ! ui_tap_text_node "$CONFIG_NAME" "$PICKER_TAG"; then
   echo "config_import_state=backup_not_selectable_in_document_picker" | tee "$OUT_DIR/profile-import-result.txt"
   echo "::error::The in-app document picker did not expose the staged .1ftnl backup."
   exit 20
