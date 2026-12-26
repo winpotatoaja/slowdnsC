@@ -314,7 +314,7 @@ echo "native_backup_private_file_sha256_verified=true"
 adb -s "$SERIAL" wait-for-device
 adb -s "$SERIAL" shell rm -f "$DEVICE_LOGCAT_PATH" "$DEVICE_LOGCAT_PID_PATH"
 adb -s "$SERIAL" shell logcat -c >/dev/null 2>&1 || true
-adb -s "$SERIAL" shell "nohup logcat -b all -v threadtime -f $DEVICE_LOGCAT_PATH </dev/null >/dev/null 2>&1 & echo \\$! > $DEVICE_LOGCAT_PID_PATH"
+adb -s "$SERIAL" shell 'nohup logcat -b all -v threadtime -f /sdcard/Download/engineb-logcat.raw </dev/null >/dev/null 2>&1 & echo $! > /sdcard/Download/engineb-logcat.pid'
 LOGCAT_DEVICE_READY=false
 for attempt in $(seq 1 20); do
   DEVICE_LOGCAT_PID="$(adb -s "$SERIAL" shell cat "$DEVICE_LOGCAT_PID_PATH" 2>/dev/null | tr -d '\r' || true)"
