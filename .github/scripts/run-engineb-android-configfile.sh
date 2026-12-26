@@ -202,30 +202,60 @@ ui_snapshot native-backup-import-result || true
 if grep -Eiq 'Import password is required|password required|kata sandi|masukkan password' "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null; then
   echo "config_import_state=password_required" | tee "$OUT_DIR/profile-import-result.txt"
   echo "::error::The native backup requires an import password."
-  exit 11
-fi
-if ! grep -Fq "$CONFIG_LABEL" "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null; then
-  echo "config_import_state=profile_label_not_visible" | tee "$OUT_DIR/profile-import-result.txt"
-  echo "connect_skipped=import_not_confirmed" | tee -a "$OUT_DIR/profile-import-result.txt"
   exit 12
 fi
-echo "config_import_state=profile_label_visible" | tee "$OUT_DIR/profile-import-result.txt"
 
-ui_tap id nav_home native-backup-import-result || true
+# Complete a native import/restore confirmation when the app presents one.
+for action_label in Import Impor Restore Pulihkan; do
+  if ! grep -Fq "$CONFIG_LABEL" "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null; then
+    if ui_tap contains "$action_label" native-backup-import-result; then
+      sleep 3
+      ui_snapshot native-backup-import-result || true
+    fi
+  fi
+done
+
+PROFILE_READY_TAG=""
+if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null; then
+  PROFILE_READY_TAG="native-backup-import-result"
+else
+  # Profiles may be persisted but only displayed inside the home-screen selector.
+  if ui_tap id configSpinner native-backup-import-result; then
+    sleep 2
+    ui_snapshot config-spinner || true
+    if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/config-spinner.xml" 2>/dev/null; then
+      ui_tap contains "$CONFIG_LABEL" config-spinner
+      sleep 2
+      ui_snapshot home-profile-selected || true
+      PROFILE_READY_TAG="home-profile-selected"
+    fi
+  fi
+fi
+
+if [[ -z "$PROFILE_READY_TAG" ]]; then
+  echo "config_import_state=profile_not_found_in_app_storage" | tee "$OUT_DIR/profile-import-result.txt"
+  echo "connect_skipped=import_not_confirmed" | tee -a "$OUT_DIR/profile-import-result.txt"
+  exit 13
+fi
+echo "config_import_state=profile_persisted_and_selectable" | tee "$OUT_DIR/profile-import-result.txt"
+
+ui_tap id nav_home "$PROFILE_READY_TAG" || true
 sleep 2
 ui_snapshot home-before-connect || true
 SELECTED_TAG="home-before-connect"
-if ! grep -Fq "$CONFIG_LABEL" "$OUT_DIR/home-before-connect.xml" 2>/dev/null; then
+if [[ "$PROFILE_READY_TAG" == "home-profile-selected" ]]; then
+  SELECTED_TAG="home-profile-selected"
+elif ! grep -Fq "$CONFIG_LABEL" "$OUT_DIR/home-before-connect.xml" 2>/dev/null; then
   if ui_tap id configSpinner home-before-connect; then
     sleep 2
     ui_snapshot config-spinner || true
-    ui_tap contains "$CONFIG_LABEL" config-spinner || { echo "connect_skipped=profile_not_selectable" | tee -a "$OUT_DIR/profile-import-result.txt"; exit 13; }
+    ui_tap contains "$CONFIG_LABEL" config-spinner || { echo "connect_skipped=profile_not_selectable" | tee -a "$OUT_DIR/profile-import-result.txt"; exit 14; }
     sleep 2
     ui_snapshot home-profile-selected || true
     SELECTED_TAG="home-profile-selected"
   else
     echo "connect_skipped=profile_not_on_home" | tee -a "$OUT_DIR/profile-import-result.txt"
-    exit 14
+    exit 15
   fi
 fi
 if ! grep -Fq 'connectButton' "$OUT_DIR/$SELECTED_TAG.xml" 2>/dev/null; then echo "::error::Connect control not visible."; exit 15; fi
