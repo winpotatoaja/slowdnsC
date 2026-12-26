@@ -9,44 +9,47 @@ permissions:
 jobs:
   android-qemu:
     name: Boot Android API 36 ARM64 QEMU with adopted app storage (TCG)
-    runs-on: ubuntu-24.04
+    runs-on: macos-15
     timeout-minutes: 90
-    env:
-      # The ARM64 guest is intentionally software-emulated on this x86_64 host.
-      # Android Emulator requires this opt-in when -accel off selects TCG.
-      ANDROID_I_WANT_MY_TCG: "yes"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Verify host architecture for ARM64 software emulation
+      - name: Verify Apple Silicon host for native ARM64 Android Emulator
         run: |
           set -euo pipefail
           HOST_ARCH="$(uname -m)"
           echo "emulator_host_arch=$HOST_ARCH"
-          if [ "$HOST_ARCH" != "x86_64" ]; then
-            echo "::error::This workflow expects the x86_64 Android Emulator host package."
+          if [ "$HOST_ARCH" != "arm64" ]; then
+            echo "::error::This workflow requires an Apple Silicon ARM64 macOS runner."
             exit 2
           fi
-          echo "android_emulator_acceleration=TCG_software"
-          echo "android_emulator_kvm_required=false"
+          echo "android_emulator_acceleration=Hypervisor_Framework"
+          echo "android_emulator_guest_arch=arm64-v8a"
 
-      - name: Install packet-capture and AArch64 analysis tools
+      - name: Install packet-capture and AArch64 ELF analysis tools
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq tcpdump binutils-aarch64-linux-gnu
+          set -euo pipefail
+          brew install binutils
+          TOOL_DIR="$RUNNER_TEMP/engineb-tools"
+          BINUTILS_DIR="$(brew --prefix binutils)/bin"
+          mkdir -p "$TOOL_DIR"
+          ln -sf "$BINUTILS_DIR/greadelf" "$TOOL_DIR/aarch64-linux-gnu-readelf"
+          ln -sf "$BINUTILS_DIR/gobjdump" "$TOOL_DIR/aarch64-linux-gnu-objdump"
+          echo "$TOOL_DIR" >> "$GITHUB_PATH"
+          command -v tcpdump
 
       - name: Validate diagnostic script syntax
         run: bash -n .github/scripts/run-engineb-android-configfile.sh
 
-      - name: Record runner storage before Android Emulator
+      - name: Record Apple Silicon runner storage before Android Emulator
         run: |
           echo "== filesystem capacity =="
-          df -hT / /home "$RUNNER_TEMP" "$ANDROID_HOME" 2>/dev/null || true
-          echo "== inode capacity =="
-          df -i / /home "$RUNNER_TEMP" 2>/dev/null || true
-          echo "== major SDK and runner directories =="
+          df -h / "$RUNNER_TEMP" "$ANDROID_HOME" 2>/dev/null || true
+          echo "== filesystem usage =="
           du -sh "$ANDROID_HOME" "$HOME/.android" "$RUNNER_TEMP" 2>/dev/null || true
+          echo "== emulator host executable =="
+          file "$ANDROID_HOME/emulator/emulator" 2>/dev/null || true
 
       - name: Run Android Emulator (QEMU)
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d0 # v2.38.0
@@ -64,7 +67,6 @@ jobs:
           emulator-boot-timeout: 2400
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -no-snapshot-save -camera-back none -camera-front none -netspeed full -netdelay none
           disable-animations: true
-          disable-linux-hw-accel: "true"
           script: bash .github/scripts/run-engineb-android-configfile.sh
 
       - name: Upload Android QEMU logs and DNS capture
