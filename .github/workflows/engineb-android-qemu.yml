@@ -13,42 +13,45 @@ concurrency:
 jobs:
   android-qemu:
     name: Boot Android API 37 ARM64 with QEMU 11 TCG and adopted app storage
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    runs-on: macos-15
+    timeout-minutes: 180
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Verify Linux x86_64 host for ARM64 Android guest under QEMU TCG
+      - name: Verify macOS ARM64 host for ARM64 Android guest under QEMU TCG
         run: |
           set -euo pipefail
           HOST_ARCH="$(uname -m)"
           HOST_OS="$(uname -s)"
           echo "emulator_host_arch=$HOST_ARCH"
           echo "emulator_host_os=$HOST_OS"
-          if [ "$HOST_ARCH" != "x86_64" ] || [ "$HOST_OS" != "Linux" ]; then
-            echo "::error::This workflow requires a Linux x86_64 runner."
+          if [ "$HOST_ARCH" != "arm64" ] || [ "$HOST_OS" != "Darwin" ]; then
+            echo "::error::This workflow requires a macOS ARM64 runner."
             exit 2
           fi
           echo "android_emulator_acceleration=TCG"
+          echo "android_emulator_host_arch=arm64"
           echo "android_emulator_guest_arch=arm64-v8a"
+          echo "android_emulator_hvf=disabled"
 
-      - name: Install Linux capture and AArch64 ELF diagnostic tools
+      - name: Verify macOS capture and ELF diagnostic tools
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends tcpdump binutils-aarch64-linux-gnu mesa-vulkan-drivers file libpulse0 libnss3 libx11-6 libxcb1 libxcomposite1 libxcursor1 libxi6 libxtst6 libxrender1 libxrandr2 libxfixes3 libxdamage1 libxext6 libxkbcommon0 libasound2t64 libfontconfig1 libglib2.0-0t64 libdbus-1-3 libdrm2 libgbm1 libegl1 libgl1
           command -v tcpdump
-          command -v sha256sum
-          command -v aarch64-linux-gnu-readelf
-          command -v aarch64-linux-gnu-objdump
+          command -v shasum
           command -v file
-          echo "gpu_backend=lavapipe"
+          command -v otool
+          LLVM_OBJDUMP="$(xcrun --find llvm-objdump 2>/dev/null || true)"
+          if [ -n "$LLVM_OBJDUMP" ]; then
+            echo "$(dirname "$LLVM_OBJDUMP")" >> "$GITHUB_PATH"
+          fi
+          echo "gpu_backend=swiftshader_indirect"
 
       - name: Validate diagnostic script syntax
         run: bash -n .github/scripts/run-engineb-android-configfile.sh
 
-      - name: Record Linux runner storage before Android Emulator
+      - name: Record macOS ARM64 runner storage before Android Emulator
         run: |
           set -euo pipefail
           echo "== filesystem capacity =="
@@ -136,23 +139,8 @@ jobs:
           echo "QEMU_BIN=$QEMU_BIN" >> "$GITHUB_ENV"
           echo "$NEW_SDK/platform-tools" >> "$GITHUB_PATH"
           echo "$(dirname "$EMULATOR_BIN")" >> "$GITHUB_PATH"
-          # QEMU is invoked directly below for diagnostics, instead of through
-          # the Android Emulator launcher. Recreate the launcher's runtime
-          # library search path from every shared-library directory packaged
-          # with the Emulator SDK (including lib64/qt/lib).
-          EMULATOR_LIB64="$NEW_SDK/emulator/lib64"
-          if [ ! -d "$EMULATOR_LIB64" ]; then
-            echo "::error::Android Emulator SDK lib64 directory is missing."
-            exit 5
-          fi
-          EMULATOR_LIBRARY_DIRS="$(find "$EMULATOR_LIB64" -type f \( -name '*.so' -o -name '*.so.*' \) -printf '%h\n' | sort -u)"
-          if [ -z "$EMULATOR_LIBRARY_DIRS" ]; then
-            echo "::error::No Android Emulator shared-library directories were found."
-            exit 5
-          fi
-          EMULATOR_LD_LIBRARY_PATH="$(printf '%s\n' "$EMULATOR_LIBRARY_DIRS" | paste -sd: -)"
-          export LD_LIBRARY_PATH="$EMULATOR_LD_LIBRARY_PATH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
+          # On macOS, the launcher configures DYLD_LIBRARY_PATH itself. Do not
+          # inject Linux LD_LIBRARY_PATH or use ldd on Mach-O binaries.
           SDK_DIAG="$OUT_DIR/engineb-android-sdk-preview.txt"
           : > "$SDK_DIAG"
           {
@@ -160,31 +148,26 @@ jobs:
             echo "avd_home=$AVD_HOME"
             echo "emulator_bin=$EMULATOR_BIN"
             echo "qemu_bin=$QEMU_BIN"
-            echo "emulator_ld_library_path=$LD_LIBRARY_PATH"
+            echo "runtime_library_path=launcher-managed-DYLD_LIBRARY_PATH"
             echo "== executable file types =="
             file "$EMULATOR_BIN" "$QEMU_BIN" "$NEW_SDK/platform-tools/adb"
             echo "== dynamic dependencies: emulator launcher =="
-            ldd "$EMULATOR_BIN"
+            otool -L "$EMULATOR_BIN"
             echo "== dynamic dependencies: QEMU ARM64 engine =="
-            ldd "$QEMU_BIN"
+            otool -L "$QEMU_BIN"
             echo "== dynamic dependencies: adb =="
-            ldd "$NEW_SDK/platform-tools/adb"
+            otool -L "$NEW_SDK/platform-tools/adb"
           } >> "$SDK_DIAG" 2>&1 || {
             cat "$SDK_DIAG"
-            echo "::error::Could not inspect Android Emulator runtime dependencies."
+            echo "::error::Could not inspect Android Emulator Mach-O runtime dependencies."
             exit 5
           }
-          if grep -q "not found" "$SDK_DIAG"; then
-            cat "$SDK_DIAG"
-            echo "::error::Android Emulator has unresolved shared-library dependencies."
-            exit 5
-          fi
           if ! {
             echo "== emulator launcher version =="
             "$EMULATOR_BIN" -version
             echo "== QEMU ARM64 engine binary =="
             file "$QEMU_BIN"
-            sha256sum "$QEMU_BIN"
+            shasum -a 256 "$QEMU_BIN"
             echo "== ADB version =="
             "$NEW_SDK/platform-tools/adb" version
             echo "== Android ARM64 system image =="
@@ -196,7 +179,7 @@ jobs:
           fi
           cat "$SDK_DIAG"
 
-      - name: Boot Android Emulator Preview with QEMU 11 TCG and capture profile
+      - name: Boot Android Emulator Preview with ARM64 TCG and capture profile
         env:
           ENGINEB_APK_URL: https://dev.1forcrkuota.com/downloads/1FTunnel-v0.7.26-build152.apk?v=518d5ff51d47
           ANDROID_I_WANT_MY_TCG: "yes"
@@ -215,15 +198,15 @@ jobs:
           "$EMULATOR" -version
           echo "qemu_engine_binary:"
           file "$QEMU"
-          sha256sum "$QEMU"
+          shasum -a 256 "$QEMU"
           echo "acceleration=TCG"
-          echo "gpu_backend=lavapipe"
+          echo "gpu_backend=swiftshader_indirect"
           "$EMULATOR" -avd engineb_arm64 \
             -accel off \
-            -gpu lavapipe \
-            -no-window -no-audio -no-boot-anim \
+            -gpu swiftshader_indirect \
+            -no-metrics -no-window -no-audio -no-boot-anim \
             -no-snapshot -no-snapshot-save \
-            -cores 4 -memory 3072 \
+            -cores 2 -memory 4096 \
             -port 5554 \
             -verbose -show-kernel \
             > "$OUT_DIR/emulator-startup.log" 2>&1 &
