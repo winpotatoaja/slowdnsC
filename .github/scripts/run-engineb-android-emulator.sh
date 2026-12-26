@@ -160,14 +160,14 @@ PY
     echo "first_run_language=picker-not-present" | tee "$OUT_DIR/onboarding-result.txt"
   fi
 
-  echo "Sending SSH SlowDNS profile to 1FTunnel via Android share intent (profile content redacted)."
+  echo "Opening SSH SlowDNS profile in 1FTunnel via ACTION_VIEW (profile content redacted)."
   # Transfer via a private temporary file and base64 decode on-device so shell
   # metacharacters such as '&' and '#' never enter the adb command line.
   printf '%s' "$ENGINEB_PROFILE_URI" | base64 -w0 > "$OUT_DIR/profile-uri.b64"
   adb -s "$SERIAL" push "$OUT_DIR/profile-uri.b64" /data/local/tmp/engineb-profile-uri.b64 \
     > "$OUT_DIR/profile-transfer.txt" 2>&1
   rm -f "$OUT_DIR/profile-uri.b64"
-  adb -s "$SERIAL" shell "am start -W -n com.oneftunnel.app/com.oneftunnel.app.MainActivity -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT \"\$(base64 -d /data/local/tmp/engineb-profile-uri.b64)\"" \
+  adb -s "$SERIAL" shell "am start -W -n com.oneftunnel.app/com.oneftunnel.app.MainActivity -a android.intent.action.VIEW -d \"\$(base64 -d /data/local/tmp/engineb-profile-uri.b64)\"" \
     > "$OUT_DIR/profile-import.txt" 2>&1
   adb -s "$SERIAL" shell rm -f /data/local/tmp/engineb-profile-uri.b64
   sleep 8
@@ -178,7 +178,7 @@ PY
   if [[ -f "$OUT_DIR/profile-import-window.xml" ]] && grep -Fq "$EXPECTED_PROFILE_LABEL" "$OUT_DIR/profile-import-window.xml"; then
     echo "profile_label_visible=bansos5" | tee "$OUT_DIR/profile-import-result.txt"
   else
-    echo "profile_label_visible=not-detected; inspect screenshot and UI dump" | tee "$OUT_DIR/profile-import-result.txt"
+    echo "profile_label_visible=not-detected; ACTION_VIEW did not add config" | tee "$OUT_DIR/profile-import-result.txt"
   fi
   sleep 12
   adb -s "$SERIAL" shell dumpsys activity activities \
