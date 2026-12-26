@@ -736,3 +736,13 @@ Follow-up implementation commits for the next ARM64-guest attempt:
 - The connection-state parser no longer treats the Connect button's `Putuskan` label as connected: `e3f3c09120ca912edc44d59528507f514e2b96a3`.
 
 The next run is an end-to-end environment attempt, not a unit test. If TCG cannot boot in the hosted runner timeout, record that infrastructure limitation and do not interpret it as failure of the Engine B protocol.
+
+
+## Run #29 — ADB device tidak muncul saat boot ARM64 TCG
+
+- Run #29 (51940383964) mencapai langkah Run Android Emulator (QEMU), tetapi ADB terus melaporkan device 'emulator-5554' not found. Job belum mencapai script diagnostik, sehingga tidak ada hasil import profil, app launch, DNS, XQ, atau Noise.
+- Pesan ADB tersebut adalah gejala bahwa emulator belum membuat/menyediakan device serial; bukan hasil autentikasi akun.
+- Kandidat penyebab yang layak diperiksa ialah kegagalan pembuatan userdata partition akibat ruang disk runner. Ada laporan upstream dengan pola ADB yang sama: log fatal menyebut ruang tidak cukup untuk userdata partition ketika disk-size 8G; pengurangan ke 6G mengatasi kasus tersebut. Ini analogi, belum konfirmasi penyebab spesifik Run #29.
+- Workflow diperbarui pada commit 0a29821cf8fd2f45da944bd9a7a5fadede162400: disk-size AVD diturunkan dari 8G menjadi 6G dan ditambahkan pengukuran kapasitas filesystem/inode serta ukuran direktori SDK sebelum emulator dimulai.
+- Perubahan tersebut hanya menyentuh infrastruktur emulator. Tidak ada perubahan protokol SlowDNS-C, XQ, Noise, atau smux. Ukuran userdata AVD juga terpisah dari disk virtual yang diadopsi untuk storage privat aplikasi.
+- Setelah percobaan baru, periksa log emulator sebelum baris ADB pertama untuk memastikan apakah ada pesan FATAL terkait ruang, kegagalan TCG, atau penyebab lain. Jangan klasifikasikan ini sebagai akun expired.
