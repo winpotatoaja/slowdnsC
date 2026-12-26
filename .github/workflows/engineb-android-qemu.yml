@@ -1,9 +1,6 @@
 name: Engine B Android QEMU emulator capture
 
 on:
-  push:
-    paths:
-      - '.github/workflows/engineb-android-qemu.yml'
   workflow_dispatch:
     inputs:
       apk_url:
