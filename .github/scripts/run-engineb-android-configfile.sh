@@ -140,7 +140,7 @@ for node in root.iter("node"):
     value = (a.get("text", "") or a.get("content-desc", "")).strip()
     if value.casefold() != want:
         continue
-    bounds = list(map(int, re.findall(r"\\d+", a.get("bounds", ""))))
+    bounds = list(map(int, re.findall(r"\d+", a.get("bounds", ""))))
     if len(bounds) != 4 or bounds[2] <= bounds[0] or bounds[3] <= bounds[1]:
         continue
     matches.append(((bounds[2]-bounds[0])*(bounds[3]-bounds[1]),
