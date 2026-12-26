@@ -2,6 +2,11 @@ name: Engine B native ARM64 Bionic check
 
 on:
   workflow_dispatch:
+  # Temporary one-time queue trigger; removed after queue confirmation.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/engineb-arm64-bionic-native-check.yml
 
 permissions:
   contents: read
@@ -315,6 +320,12 @@ jobs:
           name: android16-arm64-bionic-runtime
           path: ${{ runner.temp }}/bionic-artifact
 
+      - name: Install matching Go binary-analysis toolchain
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.3'
+          cache: false
+
       - name: Extract exact Engine B ARM64 binary from official APK
         shell: bash
         env:
@@ -348,6 +359,32 @@ jobs:
             readelf -d "$RUNNER_TEMP/libdnstt-arm64.so" | grep NEEDED
           } > "$RUNNER_TEMP/native-test-info.txt"
 
+      - name: Inspect Go authorization guard in the exact ARM64 ELF
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="$RUNNER_TEMP/libdnstt-arm64.so"
+          {
+            echo "=== Go toolchain ==="
+            go version
+            echo
+            echo "=== ELF Go build information ==="
+            go version -m "$BIN" 2>&1 || true
+            echo
+            echo "=== Authorization-related strings and nearby literals ==="
+            strings -a -n 5 "$BIN" |
+              grep -i -C 6 -E '1FTunnel|authorization|authori[sz]|license|entitle|pubkey|slowdns|dnstt|signature|token' |
+              head -n 260 || true
+            echo
+            echo "=== Go symbol names related to auth, checks, flags and startup ==="
+            go tool nm -size "$BIN" 2>&1 |
+              grep -i -E 'auth|license|entitle|verify|signature|token|pubkey|main\.|flag|init' |
+              head -n 300 || true
+            echo
+            echo "=== Authorization string file offsets ==="
+            grep -aob -i -E '1FTunnel authorization failed|authorization failed|1FTunnel' "$BIN" |
+              head -n 80 || true
+          } > "$RUNNER_TEMP/native-static-analysis.txt"
       - name: Run ARM64 binary with Android 16 Bionic without NDK translation
         shell: bash
         run: |
