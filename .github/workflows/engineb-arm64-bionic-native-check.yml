@@ -2,6 +2,11 @@ name: Engine B native ARM64 Bionic check
 
 on:
   workflow_dispatch:
+  # Temporary one-time queue trigger; removed after queue confirmation.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/engineb-arm64-bionic-native-check.yml
 
 permissions:
   contents: read
@@ -169,9 +174,11 @@ jobs:
           fi
 
           ROOT="$RUNNER_TEMP/android16-arm64-root"
-          mkdir -p "$ROOT/system/bin" "$ROOT/system/lib64" \
-            "$ROOT/system/etc" "$ROOT/apex/com.android.runtime/bin" \
-            "$ROOT/apex/com.android.runtime/lib64/bionic" \
+          # debugfs rdump creates the named source directory under its target.
+          # Create only parent directories here; pre-creating bin/lib64/bionic
+          # makes rdump abort with "File exists while making directory".
+          mkdir -p "$ROOT/system" "$ROOT/apex/com.android.runtime" \
+            "$ROOT/apex/com.android.runtime/lib64" \
             "$ROOT/data/local/tmp" "$ROOT/proc" "$ROOT/dev" "$ROOT/linkerconfig"
 
           if file "$PAYLOAD" | grep -qi "erofs"; then
@@ -220,6 +227,7 @@ jobs:
           test -s "$ROOT/apex/com.android.runtime/lib64/bionic/libc.so"
           test -s "$ROOT/apex/com.android.runtime/lib64/bionic/libdl.so"
           test -s "$ROOT/system/lib64/liblog.so"
+          mkdir -p "$ROOT/system/bin"
           cp "$ROOT/apex/com.android.runtime/bin/linker64" "$ROOT/system/bin/linker64"
           chmod 0755 "$ROOT/system/bin/linker64"
           ln -sfn /apex/com.android.runtime/lib64/bionic/libc.so "$ROOT/system/lib64/libc.so"
