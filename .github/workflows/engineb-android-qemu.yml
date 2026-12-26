@@ -1,10 +1,6 @@
 name: Engine B Android QEMU emulator capture
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/scripts/run-engineb-android-emulator.sh'
   workflow_dispatch:
 
 permissions:
