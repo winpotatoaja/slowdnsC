@@ -2,6 +2,11 @@ name: Engine B native ARM64 Bionic check
 
 on:
   workflow_dispatch:
+  # Temporary one-time queue trigger; removed after queue confirmation.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/engineb-arm64-bionic-native-check.yml
 
 permissions:
   contents: read
@@ -97,7 +102,7 @@ jobs:
               echo "lpunpack_source_commit=$LPUNPACK_SHA" | tee "$RUNNER_TEMP/lpunpack-source.txt"
               sha256sum "$RUNNER_TEMP/lpunpack.py" >> "$RUNNER_TEMP/lpunpack-source.txt"
 
-              python3 "$RUNNER_TEMP/lpunpack.py" --info -f json "$SUPER_DEVICE" \
+              sudo python3 "$RUNNER_TEMP/lpunpack.py" --info -f json "$SUPER_DEVICE" \
                 > "$RUNNER_TEMP/super-metadata.json"
               SYSTEM_PART="$(python3 - "$RUNNER_TEMP/super-metadata.json" <<'PY'
           import json, sys
@@ -121,7 +126,7 @@ jobs:
 
               PARTITIONS_DIR="$RUNNER_TEMP/android16-logical-partitions"
               mkdir -p "$PARTITIONS_DIR"
-              python3 "$RUNNER_TEMP/lpunpack.py" --partition "$SYSTEM_PART" \
+              sudo python3 "$RUNNER_TEMP/lpunpack.py" --partition "$SYSTEM_PART" \
                 "$SUPER_DEVICE" "$PARTITIONS_DIR" | tee "$RUNNER_TEMP/lpunpack-extract.txt"
               SYS="$PARTITIONS_DIR/$SYSTEM_PART.img"
               test -s "$SYS"
