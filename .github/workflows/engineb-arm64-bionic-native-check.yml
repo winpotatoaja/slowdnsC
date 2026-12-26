@@ -2,6 +2,11 @@ name: Engine B native ARM64 Bionic check
 
 on:
   workflow_dispatch:
+  # Temporary one-time queue trigger; removed after queue confirmation.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/engineb-arm64-bionic-native-check.yml
 
 permissions:
   contents: read
@@ -369,12 +374,12 @@ jobs:
             echo "=== Authorization-related strings and nearby literals ==="
             strings -a -n 5 "$BIN" |
               grep -i -C 6 -E '1FTunnel|authorization|authori[sz]|license|entitle|pubkey|slowdns|dnstt|signature|token' |
-              head -n 260 || true
+              awk 'NR <= 260' || true
             echo
             echo "=== Go symbol names related to auth, checks, flags and startup ==="
             go tool nm -size "$BIN" 2>&1 |
               grep -i -E 'auth|license|entitle|verify|signature|token|pubkey|main\.|flag|init' |
-              head -n 300 || true
+              awk 'NR <= 300' || true
             echo
             echo "=== Authorization string file offsets ==="
             grep -aob -i -E '1FTunnel authorization failed|authorization failed|1FTunnel' "$BIN" |
@@ -445,6 +450,9 @@ jobs:
             echo "== chroot mounts =="
             cat "$RUNNER_TEMP/native-chroot-mounts.txt"
             echo
+            echo "== ARM64 binary static analysis =="
+            cat "$RUNNER_TEMP/native-static-analysis.txt" || true
+            echo
             echo "== probe status =="
             cat "$RUNNER_TEMP/native-probe-status.txt"
             echo
@@ -468,6 +476,7 @@ jobs:
           name: engineb-native-arm64-bionic-result
           path: |
             ${{ runner.temp }}/native-test-info.txt
+            ${{ runner.temp }}/native-static-analysis.txt
             ${{ runner.temp }}/native-probe-status.txt
             ${{ runner.temp }}/native-help.stdout.txt
             ${{ runner.temp }}/native-help.stderr.txt
