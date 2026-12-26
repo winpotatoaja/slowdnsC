@@ -129,11 +129,17 @@ if [[ -n "${ENGINEB_APK_URL:-}" ]]; then
     ssh://*) ;;
     *) echo "::error::ENGINEB_PROFILE_URI must start with ssh://."; exit 8 ;;
   esac
+  EXPECTED_PROFILE_LABEL="$(printf '%s' "$ENGINEB_PROFILE_URI" | sed 's/.*#//')"
   echo "Sending SSH SlowDNS profile to 1FTunnel via Android share intent (profile content redacted)."
-  PROFILE_URI_FOR_ADB="${ENGINEB_PROFILE_URI//\\/\\\\}"
-  PROFILE_URI_FOR_ADB="${PROFILE_URI_FOR_ADB//\\"/\\\\\"}"
-  adb -s "$SERIAL" shell "am start -W -n com.oneftunnel.app/com.oneftunnel.app.MainActivity -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT \"$PROFILE_URI_FOR_ADB\"" \
+  # Transfer via a private temporary file and base64 decode on-device so shell
+  # metacharacters such as '&' and '#' never enter the adb command line.
+  printf '%s' "$ENGINEB_PROFILE_URI" | base64 -w0 > "$OUT_DIR/profile-uri.b64"
+  adb -s "$SERIAL" push "$OUT_DIR/profile-uri.b64" /data/local/tmp/engineb-profile-uri.b64 \
+    > "$OUT_DIR/profile-transfer.txt" 2>&1
+  rm -f "$OUT_DIR/profile-uri.b64"
+  adb -s "$SERIAL" shell "am start -W -n com.oneftunnel.app/com.oneftunnel.app.MainActivity -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT \"$(base64 -d /data/local/tmp/engineb-profile-uri.b64)\"" \
     > "$OUT_DIR/profile-import.txt" 2>&1
+  adb -s "$SERIAL" shell rm -f /data/local/tmp/engineb-profile-uri.b64
   sleep 8
   adb -s "$SERIAL" shell uiautomator dump /sdcard/engineb-window.xml \
     > "$OUT_DIR/uiautomator-dump.txt" 2>&1 || true
@@ -171,8 +177,8 @@ try:
         text = text.replace(parsed.password, "[PASSWORD_REDACTED]")
 except Exception:
     pass
-text = re.sub(r"ssh://[^\\s\"'<>]+", "[PROFILE_URI_REDACTED]", text)
-text = re.sub(r"([?&]slowdnskey=)[0-9a-fA-F]{64}", r"\\1[PUBLIC_KEY_REDACTED]", text)
+text = re.sub(r"ssh://[^\s\"'<>]+", "[PROFILE_URI_REDACTED]", text)
+text = re.sub(r"([?&]slowdnskey=)[0-9a-fA-F]{64}", r"\1[PUBLIC_KEY_REDACTED]", text)
 open(target, "w", encoding="utf-8").write(text)
 PY
   rm -f "$OUT_DIR/android-logcat-raw.txt"
