@@ -923,7 +923,7 @@ for attempt in $(seq 1 180); do
     echo "adoptable_storage_last_private_state=${ADOPT_VOLUME_STATE:-unknown}"
     echo "adoptable_storage_mounted_streak=$MOUNTED_STREAK"
   fi
-  sleep 1
+  sleep 2
 done
 
 if [[ "$VOLUME_READY" == "true" ]]; then
