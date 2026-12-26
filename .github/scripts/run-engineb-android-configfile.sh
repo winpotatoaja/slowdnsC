@@ -117,52 +117,28 @@ PY
 }
 
 enable_verbose_app_logs() {
-  local selected=""
   if ! ui_tap id logsMenuButton "$1"; then
     echo "app_log_options=button_not_found"
     return 0
   fi
   sleep 1
-  ui_snapshot log-options-menu || true
-  python3 - "$OUT_DIR/log-options-menu.xml" "$OUT_DIR/log-options-controls.txt" <<'PY'
-import sys, xml.etree.ElementTree as ET
-root=ET.parse(sys.argv[1]).getroot()
-rows=[]
-for n in root.iter("node"):
-    a=n.attrib
-    text=(a.get("text") or a.get("content-desc") or "").strip()
-    if text:
-        rows.append(f"{a.get('class','').split('.')[-1]}|{text}|checked={a.get('checked','')}|clickable={a.get('clickable','')}")
-open(sys.argv[2],"w",encoding="utf-8").write("\n".join(rows)+"\n")
-PY
-  selected="$(python3 - "$OUT_DIR/log-options-menu.xml" <<'PY'
-import sys, xml.etree.ElementTree as ET
-root=ET.parse(sys.argv[1]).getroot()
-priority=("verbose","debug","all","semua","detail","rinci","lengkap")
-items=[]
-for n in root.iter("node"):
-    a=n.attrib
-    value=(a.get("text") or a.get("content-desc") or "").strip()
-    if value and a.get("clickable") == "true":
-        items.append(value)
-for wanted in priority:
-    for value in items:
-        if wanted in value.casefold():
-            print(value)
-            raise SystemExit
-PY
-)"
-  if [[ -n "$selected" ]]; then
-    ui_tap label "$selected" log-options-menu || true
-    echo "app_log_option_selected=$selected"
+  ui_snapshot log-options-menu || return 0
+
+  # The Indonesian UI uses "Semua log". The label is a child of a
+  # clickable LinearLayout, so ui_tap resolves the parent and taps it.
+  if ui_tap label "Semua log" log-options-menu; then
+    echo "app_log_option_selected=Semua log"
   else
-    echo "app_log_options=verbose_choice_not_exposed"
+    echo "app_log_options=all_logs_not_selectable"
+    ui_snapshot log-options-unavailable || true
     adb -s "$SERIAL" shell input keyevent 4 >/dev/null 2>&1 || true
+    return 0
   fi
-  sleep 1
+
+  sleep 2
+  ui_snapshot log-options-selected || true
   capture_internal_log log-options-selected || true
 }
-
 finalize_diagnostics() {
   python3 - "$LOGCAT_RAW" "$APP_LOG_RAW" "$OUT_DIR" <<'PY'
 import os, re, sys
