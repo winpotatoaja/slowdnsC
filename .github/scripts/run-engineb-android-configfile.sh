@@ -662,29 +662,41 @@ if [[ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]]; then echo "::error::APK SHA-256
 echo "official_apk_sha256_verified=true"
 
 # The native app's own sandbox guard accepts the app only from an adopted
-# private-storage path (/mnt/expand/...). Keep that supported Android storage
-# mode, but attach a dedicated Emulator virtio-blk SD image instead of asking
-# vold to create its loop-backed 512 MiB virtual disk. This avoids the observed
-# loop major 7 mapping that repeatedly failed DM_DEV_REMOVE with EBUSY.
-if ! adb -s "$SERIAL" shell sm set-force-adoptable true > "$OUT_DIR/adoptable-storage-force.txt" 2>&1; then
+# private-storage path (/mnt/expand/...). Use Android's built-in virtual disk:
+# this is the exact storage path exercised by Android 17 AdoptableHostTest.
+# Do not attach -sdcard on macOS Apple Silicon; Google documents that option
+# as unsupported on this host architecture.
+if ! adb_bounded 30 shell sm set-force-adoptable true > "$OUT_DIR/adoptable-storage-force.txt" 2>&1; then
   echo "adoptable_storage_force_adoptable=command_failed"
-else
-  echo "adoptable_storage_force_adoptable=enabled"
+  cat "$OUT_DIR/adoptable-storage-force.txt" 2>/dev/null || true
+  exit 17
 fi
-# Explicitly disable StorageManager's loop-backed virtual disk. The AVD's
-# separate -sdcard image is the only candidate disk for this run.
-if adb_bounded 20 shell sm set-virtual-disk false > "$OUT_DIR/adoptable-storage-virtual-disk-disable.txt" 2>&1; then
-  echo "adoptable_storage_loop_virtual_disk=disabled"
+echo "adoptable_storage_force_adoptable=enabled"
+
+# sm set-virtual-disk routes through StorageManagerService to vold. Under TCG,
+# loop-image creation and the resulting block-device scan can take longer than
+# a short ADB timeout. Give the synchronous framework operation a generous
+# bound; if the ADB client times out, still inspect the property and disk state
+# because the framework may already have applied the property change.
+if adb_bounded 180 shell sm set-virtual-disk true > "$OUT_DIR/adoptable-storage-virtual-disk.txt" 2>&1; then
+  VIRTUAL_DISK_COMMAND_RESULT="completed"
 else
-  echo "adoptable_storage_loop_virtual_disk=disable_failed"
-  cat "$OUT_DIR/adoptable-storage-virtual-disk-disable.txt" 2>/dev/null || true
+  VIRTUAL_DISK_COMMAND_RESULT="timed_out_or_failed"
 fi
-echo "adoptable_storage_virtual_disk_property=$(adb -s "$SERIAL" shell getprop persist.sys.virtual_disk | tr -d '\r')"
-echo "adoptable_storage_adoptable_property=$(adb -s "$SERIAL" shell getprop persist.sys.adoptable | tr -d '\r')"
+echo "adoptable_storage_virtual_disk_command=$VIRTUAL_DISK_COMMAND_RESULT"
+cat "$OUT_DIR/adoptable-storage-virtual-disk.txt" 2>/dev/null || true
+VIRTUAL_DISK_PROPERTY="$(adb_bounded 20 shell getprop persist.sys.virtual_disk 2>&1 | tr -d '\r' || true)"
+echo "adoptable_storage_virtual_disk_property=$VIRTUAL_DISK_PROPERTY"
+if [[ "$VIRTUAL_DISK_PROPERTY" != "true" ]]; then
+  echo "::error::Android did not enable persist.sys.virtual_disk; refusing to continue with a different disk backend."
+  exit 17
+fi
 
 find_adoptable_disk() {
   local attempt="$1"
-  adb_bounded 12 shell sm list-disks adoptable > "$OUT_DIR/adoptable-storage-disks-adoptable.txt" 2>&1 || true
+  if ! adb_bounded 20 shell sm list-disks adoptable > "$OUT_DIR/adoptable-storage-disks-adoptable.txt" 2>&1; then
+    return 1
+  fi
   ADOPT_DISK="$(tr -d '\r' < "$OUT_DIR/adoptable-storage-disks-adoptable.txt" |
     awk '/^disk:/ { print $1; exit }')"
   if [[ -n "$ADOPT_DISK" ]]; then
@@ -695,8 +707,21 @@ find_adoptable_disk() {
 }
 
 ADOPT_DISK=""
-for attempt in $(seq 1 60); do
-  find_adoptable_disk "$attempt" && break
+DISK_QUERY_FAILURES=0
+for attempt in $(seq 1 90); do
+  if find_adoptable_disk "$attempt"; then
+    break
+  fi
+  if [[ -s "$OUT_DIR/adoptable-storage-disks-adoptable.txt" ]] &&
+    grep -Eqi 'timeout|timed out|adb_command_timeout|offline|closed' "$OUT_DIR/adoptable-storage-disks-adoptable.txt"; then
+    DISK_QUERY_FAILURES=$((DISK_QUERY_FAILURES + 1))
+  else
+    DISK_QUERY_FAILURES=0
+  fi
+  if (( DISK_QUERY_FAILURES >= 3 )); then
+    echo "adoptable_storage_disk_query_consecutive_failures=$DISK_QUERY_FAILURES"
+    break
+  fi
   sleep 1
 done
 
@@ -775,17 +800,48 @@ if [[ -z "$ADOPT_DISK" ]]; then
 fi
 echo "adoptable_storage_disk_detected=true"
 echo "$ADOPT_DISK" > "$OUT_DIR/adoptable-storage-disk-id.txt"
-ADOPT_MAJOR="$(printf '%s' "$ADOPT_DISK" | sed -E 's/^disk:([0-9]+),.*/\1/')"
+IFS=':,' read -r _ ADOPT_MAJOR ADOPT_MINOR <<< "$ADOPT_DISK"
 echo "adoptable_storage_disk_major=$ADOPT_MAJOR"
-if [[ "$ADOPT_MAJOR" == "7" ]]; then
-  echo "adoptable_storage_disk_backend=unexpected_loop"
+echo "adoptable_storage_disk_minor=$ADOPT_MINOR"
+ADOPT_SYSFS_DEVICE="$(adb_bounded 20 shell readlink -f "/sys/dev/block/$ADOPT_MAJOR:$ADOPT_MINOR" 2>&1 | tr -d '\r' || true)"
+echo "adoptable_storage_disk_sysfs=$ADOPT_SYSFS_DEVICE"
+ADOPT_BLOCK_NAME="${ADOPT_SYSFS_DEVICE##*/}"
+ADOPT_LOOP_BACKING=""
+if [[ -n "$ADOPT_BLOCK_NAME" ]]; then
+  ADOPT_LOOP_BACKING="$(adb_bounded 20 shell cat "/sys/block/$ADOPT_BLOCK_NAME/loop/backing_file" 2>&1 | tr -d '\r' || true)"
+fi
+echo "adoptable_storage_loop_backing_file=$ADOPT_LOOP_BACKING"
+if [[ "$ADOPT_MAJOR" != "7" || "$ADOPT_LOOP_BACKING" != *"/data/misc/vold/virtual_disk"* ]]; then
+  echo "adoptable_storage_disk_backend=unexpected"
   collect_adoptable_disk_diagnostics
-  echo "::error::The loop-backed disk was detected instead of the configured virtio-blk SD image."
+  echo "::error::The adoptable disk is not the AOSP vold loop-backed virtual_disk image."
   exit 17
 fi
-echo "adoptable_storage_disk_backend=non_loop_virtio_candidate"
+echo "adoptable_storage_disk_backend=aosp_loop_virtual_disk_verified"
 
-adb_bounded 90 shell sm partition "$ADOPT_DISK" private > "$OUT_DIR/adoptable-storage-partition.txt" 2>&1 || {
+# Mirror CTS waitForVolumeReady(): don't partition while any volume is still
+# checking or ejecting after the new virtual disk appears.
+VOLUMES_READY=false
+for attempt in $(seq 1 60); do
+  if adb_bounded 20 shell sm list-volumes all > "$OUT_DIR/adoptable-storage-prepartition-volumes.txt" 2>&1; then
+    if ! grep -Eqi '(^|[[:space:]])(checking|ejecting)([[:space:]]|$)' "$OUT_DIR/adoptable-storage-prepartition-volumes.txt"; then
+      VOLUMES_READY=true
+      break
+    fi
+  fi
+  sleep 0.1
+done
+if [[ "$VOLUMES_READY" != "true" ]]; then
+  echo "adoptable_storage_prepartition_volumes_ready=false"
+  collect_adoptable_disk_diagnostics
+  echo "::error::Android storage volumes did not become ready before private partitioning."
+  exit 17
+fi
+echo "adoptable_storage_prepartition_volumes_ready=true"
+
+# partitionPrivate triggers Android 17's internal silent format("auto")
+# sequence through Disk::createPrivateVolume(); do not issue sm format/mount.
+adb_bounded 300 shell sm partition "$ADOPT_DISK" private > "$OUT_DIR/adoptable-storage-partition.txt" 2>&1 || {
   cat "$OUT_DIR/adoptable-storage-partition.txt" >&2 || true
   echo "::error::Could not partition the emulator's virtual storage as private adoptable storage."
   exit 17
@@ -797,18 +853,25 @@ ADOPT_VOLUME_STATE=""
 MOUNTED_STREAK=0
 LAST_MOUNTED_VOLUME=""
 VOLUME_READY=false
+VOLUME_QUERY_FAILURES=0
 
 # Android 17's Disk::createPrivateVolume() already formats a newly-partitioned
 # private volume internally (create -> format("auto") -> destroy -> create).
-# Match the Android 17 CTS AdoptableHostTest: do not call "sm format" or force
-# an early "sm mount". Wait for the framework/vold lifecycle to finish and for
-# the same private volume to remain mounted across three observations.
+# Match CTS: never issue repeated "sm format" or "sm mount" commands. TCG may
+# take several minutes for dm-crypt and filesystem initialization, so allow
+# bounded 30-second queries and poll for up to six minutes.
 for attempt in $(seq 1 180); do
-  if ! adb_bounded 15 shell sm list-volumes private > "$OUT_DIR/adoptable-storage-volumes.txt" 2>&1; then
+  if ! adb_bounded 30 shell sm list-volumes private > "$OUT_DIR/adoptable-storage-volumes.txt" 2>&1; then
     echo "adoptable_storage_volume_query=failed attempt=$attempt"
+    VOLUME_QUERY_FAILURES=$((VOLUME_QUERY_FAILURES + 1))
     MOUNTED_STREAK=0
     LAST_MOUNTED_VOLUME=""
+    if (( VOLUME_QUERY_FAILURES >= 3 )); then
+      echo "adoptable_storage_volume_query_consecutive_failures=$VOLUME_QUERY_FAILURES"
+      break
+    fi
   else
+    VOLUME_QUERY_FAILURES=0
     VOLUME_LIST="$(tr -d '\r' < "$OUT_DIR/adoptable-storage-volumes.txt")"
     MOUNTED_INFO="$(printf '%s\n' "$VOLUME_LIST" |
       awk '$1 ~ /^private:/ && $2 == "mounted" && $3 != "" && $3 != "null" { print $1, $3; exit }')"
