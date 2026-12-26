@@ -613,7 +613,7 @@ The successful native ARM64 Bionic artifact from [Run #51918725144](https://gith
 
 **Authorization/init path established:**
 
-1. `main.main` checks the slice length at VA `0x8f6c38) for exactly 32, then checks the slice length at VA `0x85b108` for exactly 32. The latter is preinitialized to length/capacity 32 in the ELF data segment. The former resides in `.bss` and is empty in the native Bionic runner.
+1. `main.main` checks the slice length at VA `0x8f6c38` for exactly 32, then checks the slice length at VA `0x85b108` for exactly 32. The latter is preinitialized to length/capacity 32 in the ELF data segment. The former resides in `.bss` and is empty in the native Bionic runner.
 2. `noise.init.0` first calls `noise.scOwnsSandbox`. Its observed checks include UID >= 10000 and a path returned by the executable-associated path helper whose prefix must be `/mnt/expand/`. Failure returns before the app identity is initialized.
 3. If the sandbox check succeeds, `noise.init.0` calls `noise.scHostCertAccepted`, which obtains the app certificate digest and runs the signer matcher. The matcher requires a 64-character hexadecimal digest and compares the decoded 32-byte value with the expected signer value. No digest or private identity material is recorded here.
 4. Only after those guards pass does the init routine call the obfuscated reconstruction helper, verify a 32-byte result, combine it with the configured mask data, and set the first global slice length to 32. The private identity itself is deliberately not decoded or reproduced.
