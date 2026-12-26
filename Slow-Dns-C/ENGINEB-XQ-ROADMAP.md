@@ -228,7 +228,7 @@ The NK/KK selector is now mapped without inspecting private key bytes:
 
 **What remains unknown:** which branch a real profile session takes in its authorized Android app process, and how the live server responds to that first Noise message. The C live result [#51821465397](https://github.com/winpotatoaja/slowdnsC/actions/runs/51821465397) still only proves AUTO success and ACK of XQ seq=0; its seq=1 retry receives REJECT without an authenticated Noise response.
 
-**Next evidence step:** compare one official-app session's DNS/XQ/Noise exchange with the C trace. Capture through the first failure/expiry; SSH authentication and a CONNECTED indicator are not required for M2. Use the legitimate installed-app context only—do not bypass the sandbox/signer checks or extract the app's private identity. Do not change C transport bytes, QTYPE, Noise defaults or account handling until the packet comparison justifies a specific change.
+**Next evidence step:** run the existing manual workflow [`engineb-android-qemu.yml`](https://github.com/winpotatoaja/slowdnsC/actions/workflows/engineb-android-qemu.yml). It now provisions Android adoptable private storage and requires the official APK's Package Manager path to verify under `/mnt/expand/` before launching. This tests the normal Android install context identified by static analysis while retaining the official APK and its signer check; it does not patch the native guard. The emulator remains x86_64, so the artifact must also be checked for native-bridge use or a translated ARM64 crash. If this hosted path cannot provide the needed runtime, use one official-app capture from an actual authorized Android installation. Capture through the first failure/expiry; SSH authentication and a CONNECTED indicator are not required for M2. Do not change C transport bytes, QTYPE, Noise defaults or account handling until the packet comparison justifies a specific change.
 
 ## 7. Progress log
 
@@ -644,3 +644,20 @@ A focused control-flow trace closed the selector's immediate caller ambiguity:
 No private key bytes, signer digest, or obfuscated reconstruction output were decoded or recorded. This result identifies the selector's dataflow without disclosing or bypassing the app-lock identity.
 
 **Evidence boundary:** it proves the binary's control-flow rule for choosing NK versus KK. It does not prove which branch an actual authorized app session takes, nor does it provide a live Noise response. Run #21 still stops at the local authorization guard; the C result in Run #51821465397 remains the only relevant live server exchange so far.
+
+
+### Run #21 selector trace and authorized Android install-context follow-up — 2026-12-26
+
+The selector trace is complete at the control-flow level: `noise.NewClient` calls `noise.scClientStaticKeypair`; helper success selects KK, while no available client static keypair leaves NK selected. No private identity bytes were extracted. The per-session branch and server response remain unobserved because Run #21 stopped before application startup.
+
+To test the remaining legitimate Android runtime context, the manual workflow `.github/workflows/engineb-android-qemu.yml` and its script were updated:
+
+- create a private adopted volume using Android's `sm` storage manager;
+- install the official SHA-256-pinned APK directly to that volume, or use Package Manager's `move-package` operation;
+- verify `pm path com.oneftunnel.app` begins with `/mnt/expand/` before launching the app;
+- stop before launch and report an explicit failure if the adopted path is not achieved;
+- retain the existing ABI/native-bridge and DNS/XQ/Noise diagnostics.
+
+Commits: script setup `6ef89fec229a67bb5b349b33509a750a314d4740`; workflow label `16feecd60e2569e74a5af218fe05b7fd0d4e799c`; explicit adopted-path verification `64c934234b7dc29f48594f83f74acc50df1fc26c`.
+
+This is an environment-validation change only. No C protocol code, XQ framing, QTYPE, Noise implementation/default, SSH credentials, or APK binary was modified. The workflow has not yet been validated by a run; its first execution must establish whether the emulator exposes adoptable storage and whether the app's ARM64 native library runs in that x86_64 guest.
