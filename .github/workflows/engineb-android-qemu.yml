@@ -24,8 +24,9 @@ jobs:
             echo "::error::This workflow requires an Apple Silicon ARM64 macOS runner."
             exit 2
           fi
-          echo "android_emulator_acceleration=Hypervisor_Framework"
+          echo "android_emulator_acceleration=TCG"
           echo "android_emulator_guest_arch=arm64-v8a"
+          sysctl kern.hv_support 2>&1 || true
 
       - name: Install packet-capture and AArch64 ELF analysis tools
         run: |
@@ -70,10 +71,10 @@ jobs:
             echo "::error::Android SDK command-line tools sdkmanager is missing."
             exit 3
           fi
-          yes | "$SDKMANAGER" --sdk_root="$NEW_SDK" --channel=3 \
+          "$SDKMANAGER" --sdk_root="$NEW_SDK" --channel=3 \
             "emulators;latest" \
             "platform-tools" \
-            "system-images;android-37.0;default;arm64-v8a"
+            "system-images;android-37.0;default;arm64-v8a" < <(yes)
           mkdir -p "$AVD_HOME/engineb_arm64.avd"
           cat > "$AVD_HOME/engineb_arm64.ini" <<EOF
           avd.ini.encoding=UTF-8
@@ -108,7 +109,7 @@ jobs:
             "$NEW_SDK/emulators/latest/emulator" -version
             "$NEW_SDK/emulators/latest/bin/qemu-system-aarch64" --version
             "$NEW_SDK/platform-tools/adb" version
-            "$NEW_SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$NEW_SDK" --list_installed
+            ls -la "$NEW_SDK/system-images/android-37.0/default/arm64-v8a"
           } > "$RUNNER_TEMP/engineb-android-sdk-preview.txt" 2>&1
           cat "$RUNNER_TEMP/engineb-android-sdk-preview.txt"
 
