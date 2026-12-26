@@ -1,6 +1,6 @@
 # Engine B XQ Roadmap — Slow-Dns-C
 
-**Status date:** 2026-12-25  
+**Status date:** 2026-12-26  
 **Target repository:** `winpotatoaja/slowdnsC`  
 **Working branch:** `main`  
 **Implementation language:** C  
@@ -216,19 +216,17 @@ Only after M5:
 
 ## 6. Immediate next action
 
-**Immediate next action — blocked on the DNS/server operator, not a C source change.** Run [#51801033979](https://github.com/winpotatoaja/slowdnsC/actions/runs/51801033979) completed the targeted comparison:
+**Continue M2 using the successful Run #21 native ARM64 Bionic artifact.** The immediate blocker is now the official binary's app-initialization guard, which prevents the diagnostic runner from reaching CLI, DNS, XQ or Noise. This supersedes the older DNS-zone-restoration and immediate-device-PCAP actions as the next analysis step.
 
-- The parent zone `sunekvpn.cc.cd` still returns healthy Cloudflare NS/SOA records.
-- The delegation trace still publishes `ns-hyper.sunekvpn.cc.cd NS hyper.sunekvpn.cc.cd`, and `hyper.sunekvpn.cc.cd A` resolves to `31.58.103.226`.
-- Direct queries to `31.58.103.226` for apex NS and SOA return `NXDOMAIN` with the authoritative-answer (AA) flag. The direct A query times out.
-- A 17-byte-random, 32-character padded lowercase Base32 carrier QNAME queried as TXT and NULL directly against `31.58.103.226` also returns authoritative `NXDOMAIN`. Both public recursive resolvers return `NXDOMAIN` for those same generated names.
-- The native C runtime builds, but AUTO has no valid TXT or NULL response and the Noise stage is never entered.
+Run #21 established that the exact Android ARM64 ELF loads and executes on native ARM64 with Bionic, but its probes stop at `1FTunnel authorization failed`. Static inspection narrows the guard:
 
-This is direct evidence that the delegated DNS target is not currently providing the expected Engine B carrier answers for this suffix. The exact server-side reason (stale delegation, missing child-zone configuration, disabled wildcard/handler, expired endpoint, or another service-side policy) is not yet distinguishable from DNS responses alone.
+- `main.main` requires the slice length at VA `0x8f6c38` to equal 32. That slice is in `.bss` and begins empty.
+- The second checked slice length at VA `0x85b108` is already initialized to 32 in the ELF data segment. The runner failure is therefore not caused by both identities being absent.
+- `noise.init.0` populates the first slice only after `noise.scOwnsSandbox` and `noise.scHostCertAccepted` succeed. The former checks process UID >= 10000 and an executable-associated path beginning `/mnt/expand/`; the latter validates the app signing-certificate digest against the embedded signer expectation. Only then does it reconstruct the 32-byte app identity into memory.
+- `noise.NewClient` contains two statically distinguishable handshake templates: the object at `0x8600a0` refers to pattern name `NK`; the object at `0x860100` refers to `KK`. A flag argument selects the KK template; the non-KK path uses NK. The client-static-keypair helper is called as part of this setup.
+- The runner has not executed either handshake. These findings establish the application's pattern selection logic, not a live handshake result.
 
-**Do not change C QNAME construction, AUTO QTYPE order, DNS response acceptance, Noise, or the confirmed stream boundary to mask this result.** Resume the live C gate only after the server operator restores the Engine B DNS zone/handler at the delegated target or supplies a verified currently active Engine B suffix/profile whose nameserver answers the AUTO-style TXT/NULL requests. Then rerun the existing manual workflow. Keep it manual-only.
-
-**Do not start another standalone Python handshake probe. Do not ask again for the already-discussed Engine B installation path. Do not reopen confirmed APK facts without contradictory evidence.**
+**Next action:** trace the producer of the NK/KK selection flag and the authorized app-identity initialization path at the control-flow level. Do not decode, extract, reconstruct, print or patch the private app identity; do not bypass the sandbox/signer guard. Do not alter C transport bytes, QTYPE, Noise defaults or account handling based on this static artifact. Use a real installed-app runtime capture only if the remaining flag/runtime inputs cannot be established safely from the binary.
 
 ## 7. Progress log
 
@@ -607,3 +605,26 @@ Run #21 completed both jobs successfully: it extracted the Android 16 ARM64 Bion
 
 The Run #4 Android Emulator failure does not invalidate the Bionic workflow and is not a reason to abandon it. Do not ask for a new device PCAP as the immediate next step. Continue analyzing the successful Run #21 Bionic artifact and the exact authorization/init path; use an actual Android process capture only if required to establish runtime values that static ARM64 inspection cannot provide. Keep the C transport unchanged until the handshake boundary is understood.
 
+
+
+### Run #21 static ARM64 authorization and NK/KK selection trace — 2026-12-26
+
+The successful native ARM64 Bionic artifact from [Run #51918725144](https://github.com/winpotatoaja/slowdnsC/actions/runs/51918725144) was inspected at the ARM64 control-flow and ELF-data level. The APK and `libdnstt.so` hashes match the expected inputs recorded for the run. All five direct probes exited with code 1 and printed `1FTunnel authorization failed`; no CLI startup, DNS request, XQ exchange or Noise handshake occurred.
+
+**Authorization/init path established:**
+
+1. `main.main` checks the slice length at VA `0x8f6c38) for exactly 32, then checks the slice length at VA `0x85b108` for exactly 32. The latter is preinitialized to length/capacity 32 in the ELF data segment. The former resides in `.bss` and is empty in the native Bionic runner.
+2. `noise.init.0` first calls `noise.scOwnsSandbox`. Its observed checks include UID >= 10000 and a path returned by the executable-associated path helper whose prefix must be `/mnt/expand/`. Failure returns before the app identity is initialized.
+3. If the sandbox check succeeds, `noise.init.0` calls `noise.scHostCertAccepted`, which obtains the app certificate digest and runs the signer matcher. The matcher requires a 64-character hexadecimal digest and compares the decoded 32-byte value with the expected signer value. No digest or private identity material is recorded here.
+4. Only after those guards pass does the init routine call the obfuscated reconstruction helper, verify a 32-byte result, combine it with the configured mask data, and set the first global slice length to 32. The private identity itself is deliberately not decoded or reproduced.
+
+**Noise pattern selection established from ELF relocations and the `noise.NewClient` function:**
+
+- The static object at VA `0x8600a0` has a relocation to the string `NK` and is the default handshake template copied by `noise.NewClient`.
+- The object at VA `0x860100` has a relocation to the string `KK`. When the function's pattern-selection flag is set, the KK template is copied instead.
+- `noise.scClientStaticKeypair` is called during client construction. The exact higher-level producer/meaning of the selection flag still requires caller-path tracing; do not assume it is automatically equivalent to a particular user profile field until that path is mapped.
+- After constructing the handshake state, the function enters Noise `WriteMessage` and `ReadMessage` paths. Those code paths are not reached in Run #21 because `main.main` exits first.
+
+**Evidence boundary:** this proves that this Engine B build has both NK and KK templates and a conditional selector, and explains why the Bionic runner's authorization error is local to app initialization. It does not prove which pattern a particular real session selects, does not produce an authenticated Noise response, and does not change the interpretation of live Run #51821465397. Keep the C transport and current NK default unchanged until the selection caller and live wire evidence justify a change.
+
+**Next task:** trace the flag producer at the call sites of `noise.NewClient` and finish classifying the app-identity initialization conditions without exposing or bypassing protected key material.
