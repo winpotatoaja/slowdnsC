@@ -14,9 +14,21 @@ LOGCAT_RAW="$RUNNER_TEMP/engineb-logcat.raw"
 LOGCAT_DUMPED=false
 APP_LOG_RAW="$RUNNER_TEMP/engineb-app-internal.raw"
 SERIAL=""
+PROCESS_MONITOR_PID=""
+POSTMORTEM_COLLECTED=false
 mkdir -p "$OUT_DIR"
 
+stop_process_monitor() {
+  if [[ -n "$PROCESS_MONITOR_PID" ]]; then
+    adb -s "$SERIAL" shell touch /data/local/tmp/engineb-native-monitor.stop >/dev/null 2>&1 || true
+    wait "$PROCESS_MONITOR_PID" 2>/dev/null || true
+    PROCESS_MONITOR_PID=""
+    adb -s "$SERIAL" shell rm -f /data/local/tmp/engineb-native-monitor.stop >/dev/null 2>&1 || true
+  fi
+}
+
 stop_capture() {
+  stop_process_monitor
   if [[ -n "$CAPTURE_PID" ]]; then
     sudo kill -INT "$CAPTURE_PID" 2>/dev/null || true
     wait "$CAPTURE_PID" 2>/dev/null || true
@@ -151,6 +163,169 @@ enable_verbose_app_logs() {
   ui_snapshot log-options-selected || true
   capture_internal_log log-options-selected || true
 }
+capture_runtime_metadata() {
+  {
+    echo "package=com.oneftunnel.app"
+    echo "app_uid=$APP_UID"
+    echo "android_release=$(adb -s "$SERIAL" shell getprop ro.build.version.release | tr -d '\r')"
+    echo "sdk=$(adb -s "$SERIAL" shell getprop ro.build.version.sdk | tr -d '\r')"
+    echo "build_fingerprint=$(adb -s "$SERIAL" shell getprop ro.build.fingerprint | tr -d '\r')"
+    echo "abi_list=$(adb -s "$SERIAL" shell getprop ro.product.cpu.abilist | tr -d '\r')"
+    echo "native_bridge=$(adb -s "$SERIAL" shell getprop ro.dalvik.vm.native.bridge | tr -d '\r')"
+    echo "native_bridge_exec=$(adb -s "$SERIAL" shell getprop ro.enable.native.bridge.exec | tr -d '\r')"
+    echo "arm64_isa=$(adb -s "$SERIAL" shell getprop ro.dalvik.vm.isa.arm64 | tr -d '\r')"
+    echo "selinux=$(adb -s "$SERIAL" shell getenforce 2>&1 | tr -d '\r')"
+    echo
+    echo "== pm path =="
+    adb -s "$SERIAL" shell pm path com.oneftunnel.app 2>&1 | tr -d '\r'
+    echo
+    echo "== selected package ABI and native library directory =="
+    adb -s "$SERIAL" shell dumpsys package com.oneftunnel.app 2>&1 |
+      grep -E 'primaryCpuAbi=|secondaryCpuAbi=|nativeLibraryDir=|legacyNativeLibraryDir=|extractNativeLibs=' || true
+  } > "$OUT_DIR/native-runtime-info.txt" 2>&1
+
+  NATIVE_LIB_DIR="$(adb -s "$SERIAL" shell dumpsys package com.oneftunnel.app 2>/dev/null |
+    sed -n 's/.*nativeLibraryDir=//p' | head -n 1 | tr -d '\r')"
+  if [[ -n "$NATIVE_LIB_DIR" ]]; then
+    {
+      echo "native_library_dir=$NATIVE_LIB_DIR"
+      adb -s "$SERIAL" shell ls -la "$NATIVE_LIB_DIR" 2>&1 | tr -d '\r'
+    } >> "$OUT_DIR/native-runtime-info.txt" || true
+  fi
+}
+
+start_native_process_monitor() {
+  adb -s "$SERIAL" shell rm -f /data/local/tmp/engineb-native-monitor.stop >/dev/null 2>&1 || true
+  adb -s "$SERIAL" shell sh -c '
+i=0
+seen=" "
+while [ "$i" -lt 360 ] && [ ! -e /data/local/tmp/engineb-native-monitor.stop ]; do
+  for d in /proc/[0-9]*; do
+    [ -r "$d/status" ] || continue
+    pid="$(basename "$d")"
+    name="$(awk '\''$1=="Name:" {print $2; exit}'\'' "$d/status" 2>/dev/null)"
+    [ -n "$name" ] || continue
+    [ "$name" = "sh" ] && continue
+    cmd="$(tr '\''\000'\'' '\'' '\'' < "$d/cmdline" 2>/dev/null || true)"
+    case "$name $cmd" in
+      *com.oneftunnel.app*|*libdnstt.so*|*ndk_translation*) ;;
+      *) continue ;;
+    esac
+    ppid="$(awk '\''$1=="PPid:" {print $2; exit}'\'' "$d/status" 2>/dev/null)"
+    uid="$(awk '\''$1=="Uid:" {print $2; exit}'\'' "$d/status" 2>/dev/null)"
+    context="$(cat "$d/attr/current" 2>/dev/null || true)"
+    exe="$(readlink "$d/exe" 2>/dev/null || true)"
+    printf "PROC pid=%s ppid=%s uid=%s name=%s context=%s exe=%s\n" "$pid" "$ppid" "$uid" "$name" "$context" "$exe"
+    case "$seen" in
+      *" $pid "*) ;;
+      *)
+        seen="$seen$pid "
+        echo "MAPS_BEGIN pid=$pid name=$name"
+        grep -E "libdnstt\\.so|ndk_translation|memfd:exec|linker64|libc\\.so|libdl\\.so|liblog\\.so" "$d/maps" 2>/dev/null | head -n 24 || true
+        echo "MAPS_END pid=$pid"
+        ;;
+    esac
+  done
+  sleep 0.2
+  i=$((i + 1))
+done
+' > "$OUT_DIR/native-process-monitor.txt" 2>&1 &
+  PROCESS_MONITOR_PID=$!
+  sleep 1
+  if ! kill -0 "$PROCESS_MONITOR_PID" 2>/dev/null; then
+    echo "native_process_monitor=failed_to_start" | tee "$OUT_DIR/native-process-monitor-status.txt"
+    PROCESS_MONITOR_PID=""
+  else
+    echo "native_process_monitor=running" | tee "$OUT_DIR/native-process-monitor-status.txt"
+  fi
+}
+
+collect_postmortem() {
+  [[ "$POSTMORTEM_COLLECTED" == "true" ]] && return 0
+  POSTMORTEM_COLLECTED=true
+  local raw_dir="$RUNNER_TEMP/engineb-tombstones-raw"
+  mkdir -p "$raw_dir"
+
+  adb -s "$SERIAL" shell dumpsys activity exit-info com.oneftunnel.app \
+    > "$OUT_DIR/app-exit-info.raw.txt" 2>&1 || true
+  adb -s "$SERIAL" shell ls -la /data/tombstones \
+    > "$OUT_DIR/tombstones-list.txt" 2>&1 || true
+  adb -s "$SERIAL" shell sh -c 'ls -1t /data/tombstones/tombstone_* 2>/dev/null | head -n 12' \
+    > "$RUNNER_TEMP/engineb-tombstone-paths.txt" 2>/dev/null || true
+
+  while IFS= read -r remote_path; do
+    [[ -n "$remote_path" ]] || continue
+    local base_name="$(basename "$remote_path")"
+    adb -s "$SERIAL" pull "$remote_path" "$raw_dir/$base_name" >/dev/null 2>&1 || true
+  done < "$RUNNER_TEMP/engineb-tombstone-paths.txt"
+
+  adb -s "$SERIAL" shell logcat -b crash -d -v threadtime \
+    > "$RUNNER_TEMP/engineb-crash-buffer.raw.txt" 2>&1 || true
+
+  python3 - "$OUT_DIR/app-exit-info.raw.txt" "$RUNNER_TEMP/engineb-crash-buffer.raw.txt" "$raw_dir" "$OUT_DIR" <<'PY'
+import os, re, sys
+exit_src, crash_src, tomb_dir, out_dir = sys.argv[1:]
+patterns = [
+    (re.compile(r'(?i)(ssh|slowdns)://[^\s"<>]+'), '[REDACTED_URI]'),
+    (re.compile(r'(?i)(slowdnskey|password|passwd|username|user_name|private[_ -]?key|authorization|access[_ -]?token|secret|credential|api[_ -]?key|public[_ -]?key)(["\' ]?\s*[:=]\s*["\' ]?)[^\s,;}\"\']+'), r'\1\2[REDACTED]'),
+    (re.compile(r'1FTnl\.[A-Za-z0-9_=.\\-]+'), '[REDACTED_1FTNL_BACKUP]'),
+]
+def sanitize(value):
+    for pattern, replacement in patterns:
+        value = pattern.sub(replacement, value)
+    return value
+
+for src, dst in (
+    (exit_src, os.path.join(out_dir, 'app-exit-info-redacted.txt')),
+    (crash_src, os.path.join(out_dir, 'crash-buffer-redacted.txt')),
+):
+    if os.path.exists(src):
+        with open(src, encoding='utf-8', errors='replace') as f:
+            data = f.read()
+        with open(dst, 'w', encoding='utf-8') as f:
+            f.write(sanitize(data))
+        os.remove(src)
+
+summaries = []
+if os.path.isdir(tomb_dir):
+    for name in sorted(os.listdir(tomb_dir)):
+        path = os.path.join(tomb_dir, name)
+        if not os.path.isfile(path):
+            continue
+        with open(path, encoding='utf-8', errors='replace') as f:
+            lines = f.read().splitlines()
+        whole = '\n'.join(lines)
+        if not re.search(r'libdnstt\.so|ndk_translation|com\.oneftunnel\.app|memfd:exec', whole, re.I):
+            continue
+        selected = [f'===== {name} =====']
+        for line in lines:
+            if re.match(r'^\s*(?:\*\*\*|Build fingerprint:|Revision:|ABI:|Timestamp:|Process uptime:|pid:|uid:|signal\s|Cause:|Abort message:)', line, re.I):
+                selected.append(line)
+            elif re.match(r'^\s*Cmdline:', line, re.I):
+                selected.append('Cmdline: [omitted]')
+        for i, line in enumerate(lines):
+            if re.match(r'^\s*backtrace:', line, re.I):
+                selected.append(line)
+                for frame in lines[i + 1:]:
+                    if re.match(r'^\s*#\d+\s+pc\s+', frame):
+                        selected.append(frame)
+                    else:
+                        break
+                break
+        for line in lines:
+            if re.search(r'libdnstt\.so|ndk_translation|memfd:exec|/system/bin/linker64|libc\.so|libdl\.so|liblog\.so', line, re.I) and re.match(r'^\s*[0-9a-f]+-[0-9a-f]+\s', line):
+                selected.append('MAP ' + line.strip())
+        summaries.extend(sanitize(x) for x in selected)
+if not summaries:
+    summaries = ['No tombstone matching libdnstt.so, ndk_translation, or the app package was found.']
+with open(os.path.join(out_dir, 'tombstone-summary.txt'), 'w', encoding='utf-8') as f:
+    f.write('\n'.join(summaries) + '\n')
+print('postmortem_tombstones=' + str(sum(1 for x in summaries if x.startswith('===== '))))
+PY
+  rm -rf "$raw_dir" "$RUNNER_TEMP/engineb-tombstone-paths.txt"
+  echo "postmortem_capture=completed"
+}
+
 finalize_diagnostics() {
   python3 - "$LOGCAT_RAW" "$APP_LOG_RAW" "$OUT_DIR" <<'PY'
 import os, re, sys
@@ -186,6 +361,7 @@ s=re.sub(r'(?i)(password|passwd|slowdnskey|authorization|access[_ -]?token)(\s*[
 open(sys.argv[2],"w",encoding="utf-8").write(s)
 PY
   rm -f "$RUNNER_TEMP/connectivity.raw"
+  collect_postmortem
 }
 ANR_RECOVERY_COUNT=0
 dismiss_android_anr() {
@@ -303,6 +479,8 @@ ROOT_UID="$(adb -s "$SERIAL" shell id -u | tr -d '\r')"
 if [[ "$ROOT_UID" != "0" ]]; then echo "::error::Could not access the app-private import directory."; exit 10; fi
 APP_UID="$(adb -s "$SERIAL" shell cmd package list packages -U | awk '$1 == "package:com.oneftunnel.app" { sub(/^uid:/, "", $2); print $2; exit }' | tr -d '\r')"
 if [[ -z "$APP_UID" ]]; then echo "::error::Could not resolve 1FTunnel application UID."; exit 10; fi
+capture_runtime_metadata
+echo "android_package_runtime_metadata=captured"
 adb -s "$SERIAL" shell mkdir -p "$(dirname "$ANDROID_CONFIG")"
 adb -s "$SERIAL" push "$CONFIG_PATH" "$ANDROID_CONFIG" > "$OUT_DIR/config-push.txt"
 adb -s "$SERIAL" shell chown "$APP_UID:$APP_UID" "$ANDROID_CONFIG"
@@ -335,7 +513,7 @@ adb -s "$SERIAL" shell pidof com.oneftunnel.app > "$OUT_DIR/engineb-app-pid.txt"
 # Open the native backup with the official MIME type and also provide EXTRA_STREAM.
 # No SSH URI is constructed, pasted, logged, or passed through the workflow.
 adb -s "$SERIAL" shell am start -W -n com.oneftunnel.app/.MainActivity \
-  -a android.intent.action.VIEW -d "$OUT_CONFIG_URI" -t application/x-1ftunnel-backup \
+  -a android.intent.action.VIEW -d "$OUT_CONFIG_URI" -t application/x-1ftunnel-config \
   --eu android.intent.extra.STREAM "$OUT_CONFIG_URI" \
   > "$OUT_DIR/native-backup-import-intent.txt" 2>&1 || { echo "::error::1FTunnel rejected the native backup import intent."; exit 11; }
 echo "native_backup_view_intent_sent=true"
@@ -406,11 +584,15 @@ if ! grep -Fq 'connectButton' "$OUT_DIR/$SELECTED_TAG.xml" 2>/dev/null; then ech
 # Turn on every entry in the app's own Log panel and remove startup-only lines.
 enable_verbose_app_logs "$SELECTED_TAG"
 capture_internal_log pre-connect-log || true
-ui_tap id clearLogsButton "$SELECTED_TAG" || true
+ui_snapshot before-clear-logs || true
+ui_tap id clearLogsButton before-clear-logs || true
 sleep 1
 capture_internal_log app-log-cleared || true
 ui_snapshot ready-to-connect || true
 
+# Observe the exact app-launched subprocess and its mappings; do not invoke libdnstt.so
+# with guessed arguments or a different SELinux/environment context.
+start_native_process_monitor
 ui_tap id connectButton ready-to-connect
 echo "connect_button_pressed=true" | tee -a "$OUT_DIR/profile-import-result.txt"
 sleep 5
@@ -426,6 +608,7 @@ CONNECTED_SEEN=false
 for attempt in $(seq 1 12); do
   sleep 5
   capture_internal_log "connection-live-$attempt" || true
+  dismiss_android_anr || true
   if grep -Eiq 'Terhubung|Connected|Putuskan|Disconnect' "$OUT_DIR/connection-live-$attempt.xml" 2>/dev/null; then
     CONNECTED_SEEN=true
     break
@@ -442,12 +625,21 @@ adb -s "$SERIAL" shell dumpsys activity activities | grep -E 'mResumedActivity|t
 sleep 3
 stop_capture
 finalize_diagnostics
+SLOWDNS_SEEN=false
 if [[ -f "$OUT_DIR/engineb-android-qemu-dns.pcap" ]]; then
   tcpdump -nn -r "$OUT_DIR/engineb-android-qemu-dns.pcap" > "$OUT_DIR/pcap-decoded.txt" 2>&1 || true
   if grep -Fqi "$SLOWDNS_NS" "$OUT_DIR/pcap-decoded.txt"; then
+    SLOWDNS_SEEN=true
     echo "slowdns_nameserver_seen_in_pcap=true" | tee -a "$OUT_DIR/profile-import-result.txt"
   else
     echo "slowdns_nameserver_seen_in_pcap=false" | tee -a "$OUT_DIR/profile-import-result.txt"
   fi
+else
+  echo "slowdns_nameserver_seen_in_pcap=false" | tee -a "$OUT_DIR/profile-import-result.txt"
 fi
 echo "Integrated native backup import and Android DNS test completed."
+if [[ "$CONNECTED_SEEN" != "true" || "$SLOWDNS_SEEN" != "true" ]]; then
+  echo "::error::Engine B connection verification failed; inspect the uploaded diagnostics artifact."
+  exit 20
+fi
+echo "integrated_test_result=connected_with_slowdns_traffic"
