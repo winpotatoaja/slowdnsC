@@ -740,10 +740,13 @@ if ui_tap label "Downloads" "$PICKER_TAG" || ui_tap label "Download" "$PICKER_TA
   sleep 2
   ui_snapshot import-downloads || true
   PICKER_TAG="import-downloads"
-elif ui_tap label "Browse" "$PICKER_TAG" || ui_tap label "Jelajahi" "$PICKER_TAG"; then
+elif ui_tap contains "roots" "$PICKER_TAG" ||
+     ui_tap contains "navigation" "$PICKER_TAG" ||
+     ui_tap label "Browse" "$PICKER_TAG" ||
+     ui_tap label "Jelajahi" "$PICKER_TAG"; then
   sleep 2
-  ui_snapshot import-picker-browse || true
-  PICKER_TAG="import-picker-browse"
+  ui_snapshot import-picker-roots || true
+  PICKER_TAG="import-picker-roots"
   if ui_tap label "Downloads" "$PICKER_TAG" || ui_tap label "Download" "$PICKER_TAG"; then
     sleep 2
     ui_snapshot import-downloads || true
