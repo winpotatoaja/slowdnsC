@@ -783,92 +783,141 @@ adb -s "$SERIAL" shell sm partition "$ADOPT_DISK" private > "$OUT_DIR/adoptable-
 ADOPT_UUID=""
 ADOPT_VOLUME_ID=""
 ADOPT_VOLUME_STATE=""
-FORMAT_REQUESTED=false
-MOUNT_REQUESTED=false
-for attempt in $(seq 1 90); do
-  adb -s "$SERIAL" shell sm list-volumes all > "$OUT_DIR/adoptable-storage-volumes.txt" 2>&1 || true
-  VOLUME_LIST="$(tr -d '\r' < "$OUT_DIR/adoptable-storage-volumes.txt")"
-  ADOPT_UUID="$(printf '%s\n' "$VOLUME_LIST" |
-    awk '$1 ~ /^private:/ && $2 == "mounted" && $3 != "" && $3 != "null" { print $3; exit }')"
-  if [[ -n "$ADOPT_UUID" ]]; then
-    break
-  fi
+MOUNTED_STREAK=0
+LAST_MOUNTED_VOLUME=""
+VOLUME_READY=false
 
-  # The freshly-created loop disk has no user data. A private partition reported
-  # as "unmountable" is present but has no usable filesystem yet. Format that
-  # exact new volume once, using Android's supported StorageManager/vold path.
-  VOLUME_ID_STATE="$(printf '%s\n' "$VOLUME_LIST" |
-    awk '$1 ~ /^private:/ && ($2 == "unmountable" || $2 == "unmounted") { print $1, $2; exit }')"
-  ADOPT_VOLUME_ID=""
-  ADOPT_VOLUME_STATE=""
-  if [[ -n "$VOLUME_ID_STATE" ]]; then
-    read -r ADOPT_VOLUME_ID ADOPT_VOLUME_STATE <<< "$VOLUME_ID_STATE"
-  fi
-
-  if [[ "$ADOPT_VOLUME_STATE" == "unmountable" && "$FORMAT_REQUESTED" != "true" ]]; then
-    echo "adoptable_storage_format_required=true"
-    echo "adoptable_storage_format_volume=$ADOPT_VOLUME_ID"
-    if adb_bounded 120 shell sm format "$ADOPT_VOLUME_ID" \
-      > "$OUT_DIR/adoptable-storage-format.txt" 2>&1; then
-      echo "adoptable_storage_format_command=completed"
+# Android 17's Disk::createPrivateVolume() already formats a newly-partitioned
+# private volume internally (create -> format("auto") -> destroy -> create).
+# Match the Android 17 CTS AdoptableHostTest: do not call "sm format" or force
+# an early "sm mount". Wait for the framework/vold lifecycle to finish and for
+# the same private volume to remain mounted across three observations.
+for attempt in $(seq 1 180); do
+  if ! adb_bounded 15 shell sm list-volumes private > "$OUT_DIR/adoptable-storage-volumes.txt" 2>&1; then
+    echo "adoptable_storage_volume_query=failed attempt=$attempt"
+    MOUNTED_STREAK=0
+    LAST_MOUNTED_VOLUME=""
+  else
+    VOLUME_LIST="$(tr -d '\r' < "$OUT_DIR/adoptable-storage-volumes.txt")"
+    MOUNTED_INFO="$(printf '%s\n' "$VOLUME_LIST" |
+      awk '$1 ~ /^private:/ && $2 == "mounted" && $3 != "" && $3 != "null" { print $1, $3; exit }')"
+    if [[ -n "$MOUNTED_INFO" ]]; then
+      read -r CURRENT_VOLUME_ID CURRENT_UUID <<< "$MOUNTED_INFO"
+      if [[ "$CURRENT_VOLUME_ID" == "$LAST_MOUNTED_VOLUME" ]]; then
+        MOUNTED_STREAK=$((MOUNTED_STREAK + 1))
+      else
+        LAST_MOUNTED_VOLUME="$CURRENT_VOLUME_ID"
+        MOUNTED_STREAK=1
+      fi
+      ADOPT_VOLUME_ID="$CURRENT_VOLUME_ID"
+      ADOPT_UUID="$CURRENT_UUID"
+      if (( MOUNTED_STREAK >= 3 )); then
+        VOLUME_READY=true
+        break
+      fi
     else
-      echo "adoptable_storage_format_command=failed"
-      cat "$OUT_DIR/adoptable-storage-format.txt" 2>/dev/null || true
+      MOUNTED_STREAK=0
+      LAST_MOUNTED_VOLUME=""
+      UNMOUNTED_INFO="$(printf '%s\n' "$VOLUME_LIST" |
+        awk '$1 ~ /^private:/ { print $1, $2; exit }')"
+      ADOPT_VOLUME_ID=""
+      ADOPT_VOLUME_STATE=""
+      if [[ -n "$UNMOUNTED_INFO" ]]; then
+        read -r ADOPT_VOLUME_ID ADOPT_VOLUME_STATE <<< "$UNMOUNTED_INFO"
+      fi
     fi
-    FORMAT_REQUESTED=true
-  elif [[ "$ADOPT_VOLUME_STATE" == "unmounted" && "$MOUNT_REQUESTED" != "true" ]]; then
-    # sm mount takes the volume ID (first column), not its filesystem UUID.
-    echo "adoptable_storage_mount_retry_volume=$ADOPT_VOLUME_ID"
-    if adb_bounded 60 shell sm mount "$ADOPT_VOLUME_ID" \
-      > "$OUT_DIR/adoptable-storage-mount.txt" 2>&1; then
-      echo "adoptable_storage_explicit_mount=requested"
-    else
-      echo "adoptable_storage_explicit_mount=command_failed"
-      cat "$OUT_DIR/adoptable-storage-mount.txt" 2>/dev/null || true
-    fi
-    MOUNT_REQUESTED=true
   fi
 
   if (( attempt % 15 == 0 )); then
-    echo "adoptable_storage_mount_wait_attempt=$attempt"
+    echo "adoptable_storage_volume_wait_attempt=$attempt"
     cat "$OUT_DIR/adoptable-storage-volumes.txt" 2>/dev/null || true
+    echo "adoptable_storage_last_private_state=${ADOPT_VOLUME_STATE:-unknown}"
+    echo "adoptable_storage_mounted_streak=$MOUNTED_STREAK"
   fi
-  sleep 2
+  sleep 1
 done
-if [[ -z "$ADOPT_UUID" ]]; then
+
+if [[ "$VOLUME_READY" == "true" ]]; then
+  # CTS also waits until PackageManager includes the adopted volume in its
+  # volume registry before attempting a force-UUID PackageInstaller session.
+  PACKAGE_VOLUME_READY=false
+  for attempt in $(seq 1 60); do
+    if adb_bounded 15 shell dumpsys package volumes > "$OUT_DIR/package-volumes.txt" 2>&1 &&
+      grep -Fq "$ADOPT_VOLUME_ID" "$OUT_DIR/package-volumes.txt"; then
+      PACKAGE_VOLUME_READY=true
+      break
+    fi
+    sleep 1
+  done
+  if [[ "$PACKAGE_VOLUME_READY" != "true" ]]; then
+    echo "adoptable_storage_package_volume_ready=false"
+    VOLUME_READY=false
+  else
+    echo "adoptable_storage_package_volume_ready=true"
+  fi
+fi
+
+if [[ "$VOLUME_READY" != "true" ]]; then
   {
-    echo "storage_has_adoptable=$(adb -s "$SERIAL" shell sm has-adoptable 2>&1 | tr -d '\r')"
-    echo "storage_virtual_disk_property=$(adb -s "$SERIAL" shell getprop persist.sys.virtual_disk | tr -d '\r')"
-    echo "storage_vold_has_adoptable=$(adb -s "$SERIAL" shell getprop vold.has_adoptable | tr -d '\r')"
+    echo "storage_has_adoptable=$(adb_bounded 15 shell sm has-adoptable 2>&1 | tr -d '\r')"
+    echo "storage_virtual_disk_property=$(adb_bounded 15 shell getprop persist.sys.virtual_disk | tr -d '\r')"
+    echo "storage_adoptable_property=$(adb_bounded 15 shell getprop persist.sys.adoptable | tr -d '\r')"
     echo "storage_disk_list:"
-    adb -s "$SERIAL" shell sm list-disks all 2>&1 || true
-    echo "storage_volume_list:"
-    adb -s "$SERIAL" shell sm list-volumes all 2>&1 || true
+    adb_bounded 15 shell sm list-disks adoptable 2>&1 || true
+    echo "storage_private_volume_list:"
+    adb_bounded 15 shell sm list-volumes private 2>&1 || true
+    echo "storage_all_volume_list:"
+    adb_bounded 15 shell sm list-volumes all 2>&1 || true
     echo "storage_dumpsys_mount:"
-    adb -s "$SERIAL" shell dumpsys mount 2>&1 || true
+    adb_bounded 20 shell dumpsys mount 2>&1 || true
     echo "storage_dumpsys_vold:"
-    adb -s "$SERIAL" shell dumpsys vold 2>&1 || true
+    adb_bounded 20 shell dumpsys vold 2>&1 || true
+    echo "storage_dumpsys_package_volumes:"
+    adb_bounded 20 shell dumpsys package volumes 2>&1 || true
     echo "storage_expand_mountpoint:"
-    adb -s "$SERIAL" shell ls -la /mnt/expand 2>&1 || true
+    adb_bounded 15 shell ls -la /mnt/expand 2>&1 || true
     echo "storage_partition_command:"
     cat "$OUT_DIR/adoptable-storage-partition.txt" 2>/dev/null || true
-    echo "storage_format_command:"
-    cat "$OUT_DIR/adoptable-storage-format.txt" 2>/dev/null || true
-    echo "storage_explicit_mount_command:"
-    cat "$OUT_DIR/adoptable-storage-mount.txt" 2>/dev/null || true
-    echo "storage_vold_log:"
-    adb -s "$SERIAL" shell logcat -b all -d -v threadtime 2>&1 |
-      grep -Ei 'vold|StorageManager|Fscrypt|private volume|adopt|mount.*(fail|error)|crypt' |
-      tail -n 500 || true
-  } > "$OUT_DIR/adoptable-storage-diagnostics.txt"
-  echo "adoptable_storage_result=private_volume_not_mounted"
-  echo "adoptable_storage_format_requested=$FORMAT_REQUESTED"
-  echo "adoptable_storage_mount_requested=$MOUNT_REQUESTED"
+    echo "storage_package_volume_snapshot:"
+    cat "$OUT_DIR/package-volumes.txt" 2>/dev/null || true
+    echo "storage_device_mapper:"
+    adb_bounded 15 shell dmsetup ls --tree 2>&1 || true
+    echo "storage_dm_sysfs_holders:"
+    adb_bounded 15 shell 'for d in /sys/block/dm-*; do
+      [ -e "$d" ] || continue
+      echo "DEVICE=$d"
+      cat "$d/dm/name" 2>/dev/null || true
+      for h in "$d"/holders/*; do [ -e "$h" ] && echo "HOLDER=$h"; done
+      for s in "$d"/slaves/*; do [ -e "$s" ] && echo "SLAVE=$s"; done
+    done' 2>&1 || true
+    echo "storage_loop_sysfs_holders:"
+    adb_bounded 15 shell 'for d in /sys/block/loop*; do
+      [ -e "$d" ] || continue
+      echo "DEVICE=$d"
+      cat "$d/loop/backing_file" 2>/dev/null || true
+      for h in "$d"/holders/*; do [ -e "$h" ] && echo "HOLDER=$h"; done
+    done' 2>&1 || true
+    echo "storage_partition_and_vold_errors:"
+    adb_bounded 25 shell logcat -b all -d -v threadtime 2>&1 |
+      grep -Ei 'PrivateVolume|DM_DEV_REMOVE|Cannot remove dm device|failed to (create|format|read metadata|setup metadata|mount)|VolumeManager|StorageManagerService|PackageManager|installd|vold|device mapper|device or resource busy|adopt' |
+      tail -n 1000 || true
+    echo "storage_kernel_dm_errors:"
+    adb_bounded 20 shell dmesg 2>&1 |
+      grep -Ei 'device-mapper|dm-[0-9]+|loop|I/O error|busy' | tail -n 300 || true
+  } > "$OUT_DIR/adoptable-storage-diagnostics.txt" 2>&1
+  echo "adoptable_storage_result=private_volume_not_stably_mounted"
+  echo "adoptable_storage_format_method=android_vold_partition_private_autoformat"
+  echo "adoptable_storage_manual_format=disabled"
+  echo "adoptable_storage_manual_mount=disabled"
+  echo "adoptable_storage_mounted_streak=$MOUNTED_STREAK"
   echo "adoptable_storage_diagnostics=$OUT_DIR/adoptable-storage-diagnostics.txt"
-  echo "::error::The private adopted volume did not mount after format and mount attempts; see adoptable-storage-diagnostics.txt."
+  echo "::error::The private adopted volume did not become stably mounted after Android's native partition/autoformat flow; see adoptable-storage-diagnostics.txt."
   exit 17
 fi
 echo "adoptable_storage_private_volume_mounted=true"
+echo "adoptable_storage_volume_id=$ADOPT_VOLUME_ID"
+echo "adoptable_storage_volume_uuid=$ADOPT_UUID"
+
 
 # Install directly onto the adopted private volume. adb install -s only requests
 # generic external storage; it does not select this adopted volume UUID. AOSP's
