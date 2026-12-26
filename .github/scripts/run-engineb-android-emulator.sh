@@ -15,6 +15,103 @@ stop_capture() {
 }
 trap stop_capture EXIT
 
+# UIAutomator helpers: snapshots are sanitized before they enter artifacts.
+ui_snapshot() {
+  local tag="$1"
+  local remote="/sdcard/engineb-ui-$tag.xml"
+  local raw="$RUNNER_TEMP/engineb-ui-$tag.raw.xml"
+  adb -s "$SERIAL" shell uiautomator dump "$remote" > "$OUT_DIR/$tag-dump.txt" 2>&1 || return 1
+  adb -s "$SERIAL" pull "$remote" "$raw" > /dev/null 2>&1 || return 1
+  python3 - "$raw" "$OUT_DIR/$tag.xml" "$tag" <<'PY'
+import os, sys, xml.etree.ElementTree as ET
+src, dst, tag = sys.argv[1:]
+tree = ET.parse(src)
+root = tree.getroot()
+if tag == "profile-filled":
+    expected = os.environ.get("ENGINEB_PROFILE_URI", "")
+    exact = any(
+        "EditText" in n.attrib.get("class", "")
+        and n.attrib.get("text", "") == expected
+        for n in root.iter("node")
+    )
+    with open(os.path.join(os.path.dirname(dst), "profile-field-verification.txt"), "w") as f:
+        f.write("profile_field_exact_match=" + ("true" if exact else "false") + "\n")
+for node in root.iter("node"):
+    cls = node.attrib.get("class", "")
+    for key in ("text", "content-desc"):
+        value = node.attrib.get(key, "")
+        if "EditText" in cls or "ssh://" in value or "slowdnskey=" in value:
+            if value:
+                node.set(key, "[REDACTED length=%d]" % len(value))
+tree.write(dst, encoding="utf-8", xml_declaration=True)
+PY
+  rm -f "$raw"
+}
+
+ui_find_center() {
+  local mode="$1"
+  local needle="$2"
+  local tag="$3"
+  python3 - "$OUT_DIR/$tag.xml" "$mode" "$needle" <<'PY'
+import re, sys, xml.etree.ElementTree as ET
+path, mode, needle = sys.argv[1:]
+root = ET.parse(path).getroot()
+nodes = list(root.iter("node"))
+parents = {child: parent for parent in nodes for child in list(parent)}
+needle_l = needle.strip().casefold()
+
+def match(node):
+    a = node.attrib
+    if mode == "id":
+        return a.get("resource-id", "").endswith(needle)
+    if mode == "edit":
+        return "EditText" in a.get("class", "")
+    vals = [a.get("text", ""), a.get("content-desc", "")]
+    vals = [v.strip().casefold() for v in vals if v]
+    if mode == "label":
+        return needle_l in vals
+    if mode == "contains":
+        return any(needle_l in v for v in vals)
+    return False
+
+matches = [n for n in nodes if match(n)]
+candidates = []
+for node in matches:
+    target = node
+    if mode != "edit":
+        while target is not None and target.attrib.get("clickable") != "true":
+            target = parents.get(target)
+        if target is None:
+            target = node
+    bounds = target.attrib.get("bounds", "")
+    nums = list(map(int, re.findall(r"\d+", bounds)))
+    if len(nums) != 4:
+        continue
+    x1, y1, x2, y2 = nums
+    if x2 <= x1 or y2 <= y1:
+        continue
+    candidates.append(((x2-x1)*(y2-y1), (x1+x2)//2, (y1+y2)//2))
+if not candidates:
+    raise SystemExit(1)
+candidates.sort()
+print(candidates[0][1], candidates[0][2])
+PY
+}
+
+ui_tap() {
+  local mode="$1"
+  local needle="$2"
+  local tag="$3"
+  local xy
+  xy="$(ui_find_center "$mode" "$needle" "$tag")" || {
+    echo "ui_click_failed mode=$mode target=$needle snapshot=$tag"
+    return 1
+  }
+  read -r UI_X UI_Y <<< "$xy"
+  adb -s "$SERIAL" shell input tap "$UI_X" "$UI_Y"
+  echo "ui_click_ok mode=$mode target=$needle"
+}
+
 ADB_BIN="$(command -v adb)"
 SERIAL="$(adb devices | awk '$1 ~ /^emulator-[0-9]+$/ && $2 == "device" {print $1; exit}')"
 if [[ -z "$SERIAL" ]]; then
@@ -120,67 +217,182 @@ if [[ -n "${ENGINEB_APK_URL:-}" ]]; then
 
   adb -s "$SERIAL" shell pm path com.oneftunnel.app | tee "$OUT_DIR/app-package-path.txt"
 
-  # Import the profile using the app's declared ACTION_SEND + text/plain
-  # handler. Keep the profile in an Actions secret; never write it to repo files.
-  if [[ -z "${ENGINEB_PROFILE_URI:-}" ]]; then
-    echo "::error::Missing repository Actions secret ENGINEB_PROFILE_URI. Add the profile URI as a secret, then rerun this workflow."
+  # Validate profile secret and extract its non-secret label / nameserver.
+  if [[ -z "$ENGINEB_PROFILE_URI" ]]; then
+    echo "::error::Missing repository Actions secret ENGINEB_PROFILE_URI."
     exit 7
   fi
   case "$ENGINEB_PROFILE_URI" in
     ssh://*) ;;
     *) echo "::error::ENGINEB_PROFILE_URI must start with ssh://."; exit 8 ;;
   esac
-  EXPECTED_PROFILE_LABEL="$(printf '%s' "$ENGINEB_PROFILE_URI" | sed 's/.*#//')"
+  EXPECTED_PROFILE_LABEL="$(python3 - <<'PY'
+import os
+from urllib.parse import urlsplit
+print(urlsplit(os.environ["ENGINEB_PROFILE_URI"]).fragment)
+PY
+)"
+  SLOWDNS_NS="$(python3 - <<'PY'
+import os
+from urllib.parse import urlsplit, parse_qs
+u = urlsplit(os.environ["ENGINEB_PROFILE_URI"])
+print(parse_qs(u.query).get("slowdns", [""])[0])
+PY
+)"
+  if [[ -z "$EXPECTED_PROFILE_LABEL" || -z "$SLOWDNS_NS" ]]; then
+    echo "::error::Profile URI is missing its label fragment or slowdns parameter."
+    exit 9
+  fi
+  echo "profile_label_expected=$EXPECTED_PROFILE_LABEL" | tee "$OUT_DIR/profile-import-result.txt"
+  echo "slowdns_nameserver=$SLOWDNS_NS" | tee -a "$OUT_DIR/profile-import-result.txt"
 
-  # Complete the app's first-run language gate before delivering ACTION_SEND.
+  # First-run language chooser: pick Indonesian only when it is visible.
   adb -s "$SERIAL" shell monkey -p com.oneftunnel.app -c android.intent.category.LAUNCHER 1 \
     > "$OUT_DIR/app-first-launch.txt" 2>&1 || true
   sleep 5
-  adb -s "$SERIAL" shell uiautomator dump /sdcard/engineb-onboarding.xml \
-    > "$OUT_DIR/onboarding-dump.txt" 2>&1 || true
-  adb -s "$SERIAL" pull /sdcard/engineb-onboarding.xml "$OUT_DIR/onboarding-window.xml" \
-    >> "$OUT_DIR/onboarding-dump.txt" 2>&1 || true
-  if [[ -f "$OUT_DIR/onboarding-window.xml" ]] && grep -Fq 'languageIndonesianButton' "$OUT_DIR/onboarding-window.xml"; then
-    read -r TAP_X TAP_Y < <(python3 - "$OUT_DIR/onboarding-window.xml" <<'PY'
-import sys, xml.etree.ElementTree as ET
-root = ET.parse(sys.argv[1]).getroot()
-for node in root.iter("node"):
-    if node.attrib.get("resource-id", "").endswith(":id/languageIndonesianButton"):
-        left, top, right, bottom = map(int, node.attrib["bounds"].strip("[]").replace("][", ",").split(","))
-        print((left + right) // 2, (top + bottom) // 2)
-        break
-else:
-    raise SystemExit("Indonesian language button not found")
-PY
-)
-    adb -s "$SERIAL" shell input tap "$TAP_X" "$TAP_Y"
+  ui_snapshot onboarding-window || true
+  if grep -Fq 'languageIndonesianButton' "$OUT_DIR/onboarding-window.xml" 2>/dev/null; then
+    ui_tap id languageIndonesianButton onboarding-window
     echo "first_run_language=Bahasa Indonesia" | tee "$OUT_DIR/onboarding-result.txt"
     sleep 8
   else
     echo "first_run_language=picker-not-present" | tee "$OUT_DIR/onboarding-result.txt"
   fi
 
-  echo "Opening SSH SlowDNS profile in 1FTunnel via ACTION_VIEW (profile content redacted)."
-  # Transfer via a private temporary file and base64 decode on-device so shell
-  # metacharacters such as '&' and '#' never enter the adb command line.
+  # APK parser p3.w.p(String) is reached from Config -> Config Actions -> Import Link.
+  # Neither ACTION_SEND/EXTRA_TEXT nor ACTION_VIEW ssh:// reaches that parser.
+  echo "Importing SSH SlowDNS through Config > Aksi config > Impor Link."
+  ui_snapshot home-before-config
+  ui_tap id nav_config home-before-config
+  sleep 2
+  ui_snapshot config-tab
+  if ! ui_tap label "Aksi config" config-tab; then
+    if ! ui_tap label "Aksi Config" config-tab; then
+      echo "::error::Config actions control was not found."
+      exit 20
+    fi
+  fi
+  sleep 1
+  ui_snapshot config-actions-menu
+  if ! ui_tap label "Impor Link" config-actions-menu; then
+    if ! ui_tap label "Import Link" config-actions-menu; then
+      echo "::error::Import Link menu item was not found."
+      exit 21
+    fi
+  fi
+  sleep 2
+  ui_snapshot import-link-dialog
+  if ! ui_tap edit "" import-link-dialog; then
+    echo "::error::Import Link text field was not found."
+    exit 22
+  fi
+
+  # Type only after focusing TextInputEditText. AOSP Android 15 does not
+  # implement a clipboard shell command; input text is verified against the secret.
+  # Base64 protects '&', '#', '?', and ':' from host/remote shell interpretation.
   printf '%s' "$ENGINEB_PROFILE_URI" | base64 -w0 > "$OUT_DIR/profile-uri.b64"
   adb -s "$SERIAL" push "$OUT_DIR/profile-uri.b64" /data/local/tmp/engineb-profile-uri.b64 \
     > "$OUT_DIR/profile-transfer.txt" 2>&1
   rm -f "$OUT_DIR/profile-uri.b64"
-  adb -s "$SERIAL" shell "am start -W -n com.oneftunnel.app/com.oneftunnel.app.MainActivity -a android.intent.action.VIEW -d \"\$(base64 -d /data/local/tmp/engineb-profile-uri.b64)\"" \
-    > "$OUT_DIR/profile-import.txt" 2>&1
+  adb -s "$SERIAL" shell "input text \"\$(base64 -d /data/local/tmp/engineb-profile-uri.b64 | tr -d '\\r\\n')\""
   adb -s "$SERIAL" shell rm -f /data/local/tmp/engineb-profile-uri.b64
-  sleep 8
-  adb -s "$SERIAL" shell uiautomator dump /sdcard/engineb-window.xml \
-    > "$OUT_DIR/uiautomator-dump.txt" 2>&1 || true
-  adb -s "$SERIAL" pull /sdcard/engineb-window.xml "$OUT_DIR/profile-import-window.xml" \
-    >> "$OUT_DIR/uiautomator-dump.txt" 2>&1 || true
-  if [[ -f "$OUT_DIR/profile-import-window.xml" ]] && grep -Fq "$EXPECTED_PROFILE_LABEL" "$OUT_DIR/profile-import-window.xml"; then
-    echo "profile_label_visible=bansos5" | tee "$OUT_DIR/profile-import-result.txt"
-  else
-    echo "profile_label_visible=not-detected; ACTION_VIEW did not add config" | tee "$OUT_DIR/profile-import-result.txt"
+  sleep 1
+  ui_snapshot profile-filled
+  if ! grep -Fq 'profile_field_exact_match=true' "$OUT_DIR/profile-field-verification.txt"; then
+    echo "::error::Android EditText contents do not exactly match ENGINEB_PROFILE_URI."
+    exit 23
   fi
-  sleep 12
+  echo "profile_field_exact_match=true" | tee -a "$OUT_DIR/profile-import-result.txt"
+  adb -s "$SERIAL" shell input keyevent 4 || true
+  sleep 1
+  ui_snapshot import-dialog-ready
+  if ! ui_tap label "Impor" import-dialog-ready; then
+    if ! ui_tap label "Import" import-dialog-ready; then
+      echo "::error::Import button was not found."
+      exit 24
+    fi
+  fi
+  sleep 6
+  ui_snapshot profile-import-window
+  if ! grep -Fq "$EXPECTED_PROFILE_LABEL" "$OUT_DIR/profile-import-window.xml"; then
+    ui_tap id nav_config profile-import-window || true
+    sleep 2
+    ui_snapshot profile-config-check
+  fi
+  IMPORTED=false
+  for snapshot in profile-import-window profile-config-check; do
+    if [[ -f "$OUT_DIR/$snapshot.xml" ]] && grep -Fq "$EXPECTED_PROFILE_LABEL" "$OUT_DIR/$snapshot.xml"; then
+      IMPORTED=true
+      break
+    fi
+  done
+  echo "profile_imported=$IMPORTED" | tee -a "$OUT_DIR/profile-import-result.txt"
+
+  if [[ "$IMPORTED" == "true" ]]; then
+    # Prove persistence across an app process restart before attempting VPN.
+    adb -s "$SERIAL" shell am force-stop com.oneftunnel.app
+    adb -s "$SERIAL" shell monkey -p com.oneftunnel.app -c android.intent.category.LAUNCHER 1 \
+      > "$OUT_DIR/app-relaunch.txt" 2>&1 || true
+    sleep 5
+    ui_snapshot after-relaunch-home
+    if ! grep -Fq "$EXPECTED_PROFILE_LABEL" "$OUT_DIR/after-relaunch-home.xml"; then
+      ui_tap id nav_config after-relaunch-home || true
+      sleep 2
+      ui_snapshot after-relaunch-config
+    fi
+    PERSISTED=false
+    for snapshot in after-relaunch-home after-relaunch-config; do
+      if [[ -f "$OUT_DIR/$snapshot.xml" ]] && grep -Fq "$EXPECTED_PROFILE_LABEL" "$OUT_DIR/$snapshot.xml"; then
+        PERSISTED=true
+        break
+      fi
+    done
+    echo "profile_persisted_after_restart=$PERSISTED" | tee -a "$OUT_DIR/profile-import-result.txt"
+
+    if [[ "$PERSISTED" == "true" ]]; then
+      # Return to Home. If no profile is selected, open the spinner and select this label.
+      ui_tap id nav_home after-relaunch-home || true
+      sleep 2
+      ui_snapshot home-before-connect
+      if ! grep -Fq "$EXPECTED_PROFILE_LABEL" "$OUT_DIR/home-before-connect.xml"; then
+        ui_tap id configSpinner home-before-connect
+        sleep 1
+        ui_snapshot profile-spinner
+        ui_tap label "$EXPECTED_PROFILE_LABEL" profile-spinner
+        sleep 2
+        ui_snapshot home-profile-selected
+      fi
+      if grep -Fq "$EXPECTED_PROFILE_LABEL" "$OUT_DIR/home-before-connect.xml" \
+        || grep -Fq "$EXPECTED_PROFILE_LABEL" "$OUT_DIR/home-profile-selected.xml" 2>/dev/null; then
+        echo "selected_profile=$EXPECTED_PROFILE_LABEL" | tee -a "$OUT_DIR/profile-import-result.txt"
+        ui_tap id connectButton home-profile-selected 2>/dev/null \
+          || ui_tap id connectButton home-before-connect
+        sleep 4
+        ui_snapshot vpn-consent-or-connecting
+        if grep -Eiq 'wants to set up a VPN connection|connection request|permintaan koneksi' \
+          "$OUT_DIR/vpn-consent-or-connecting.xml"; then
+          if ui_tap label "OK" vpn-consent-or-connecting || ui_tap label "Izinkan" vpn-consent-or-connecting; then
+            echo "vpn_system_consent=accepted" | tee -a "$OUT_DIR/profile-import-result.txt"
+          fi
+        fi
+        sleep 30
+        ui_snapshot connection-state
+        if grep -Eiq 'Terhubung|Connected|Putuskan|Disconnect' "$OUT_DIR/connection-state.xml"; then
+          echo "connection_state=connected-indicator-visible" | tee -a "$OUT_DIR/profile-import-result.txt"
+        else
+          echo "connection_state=no-connected-indicator" | tee -a "$OUT_DIR/profile-import-result.txt"
+        fi
+      else
+        echo "connect_skipped=profile_not_selected" | tee -a "$OUT_DIR/profile-import-result.txt"
+      fi
+    else
+      echo "connect_skipped=profile_not_persistent" | tee -a "$OUT_DIR/profile-import-result.txt"
+    fi
+  else
+    echo "connect_skipped=profile_import_not_confirmed" | tee -a "$OUT_DIR/profile-import-result.txt"
+    # Never publish a screenshot while the import EditText may contain credentials.
+    adb -s "$SERIAL" shell input keyevent 3 || true
+  fi
   adb -s "$SERIAL" shell dumpsys activity activities \
     | grep -E 'mResumedActivity|topResumedActivity|ResumedActivity' \
     > "$OUT_DIR/resumed-activity.txt" || true
@@ -223,6 +435,13 @@ stop_capture
 if [[ -f "$OUT_DIR/engineb-android-qemu-dns.pcap" ]]; then
   tcpdump -nn -r "$OUT_DIR/engineb-android-qemu-dns.pcap" \
     > "$OUT_DIR/pcap-decoded.txt" 2>&1 || true
+  if [[ -n "$SLOWDNS_NS" ]]; then
+    if grep -Fqi "$SLOWDNS_NS" "$OUT_DIR/pcap-decoded.txt"; then
+      echo "slowdns_nameserver_seen_in_pcap=true" | tee -a "$OUT_DIR/profile-import-result.txt"
+    else
+      echo "slowdns_nameserver_seen_in_pcap=false" | tee -a "$OUT_DIR/profile-import-result.txt"
+    fi
+  fi
 fi
 
 echo "Android emulator test script completed."
