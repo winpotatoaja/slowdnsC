@@ -1,12 +1,6 @@
 name: Engine B Android QEMU emulator capture
 
 on:
-  # Temporary bootstrap trigger: removed from main immediately after the first run is created.
-  push:
-    branches:
-      - main
-    paths:
-      - .github/workflows/engineb-android-qemu.yml
   workflow_dispatch:
     inputs:
       apk_url:
