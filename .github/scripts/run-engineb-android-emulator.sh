@@ -5,6 +5,7 @@ set -Eeuo pipefail
 OUT_DIR="${RUNNER_TEMP:-/tmp}/engineb-android-emulator"
 mkdir -p "$OUT_DIR"
 CAPTURE_PID=""
+SLOWDNS_NS=""
 
 stop_capture() {
   if [[ -n "$CAPTURE_PID" ]]; then
@@ -294,7 +295,7 @@ PY
   adb -s "$SERIAL" push "$OUT_DIR/profile-uri.b64" /data/local/tmp/engineb-profile-uri.b64 \
     > "$OUT_DIR/profile-transfer.txt" 2>&1
   rm -f "$OUT_DIR/profile-uri.b64"
-  adb -s "$SERIAL" shell "input text \"\$(base64 -d /data/local/tmp/engineb-profile-uri.b64 | tr -d '\\r\\n')\""
+  adb -s "$SERIAL" shell "input text \"\$(base64 -d /data/local/tmp/engineb-profile-uri.b64)\""
   adb -s "$SERIAL" shell rm -f /data/local/tmp/engineb-profile-uri.b64
   sleep 1
   ui_snapshot profile-filled
