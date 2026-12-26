@@ -16,7 +16,9 @@ stop_capture() {
   # Remove credential-bearing temporary payloads even if the job exits early.
   rm -f "$OUT_DIR/profile-uri.b64" "$OUT_DIR/android-logcat-raw.txt"
   rm -f "$RUNNER_TEMP"/engineb-ui-*.raw.xml
+  rm -rf "$RUNNER_TEMP/engineb-clipboard-helper"
   if [[ -n "${SERIAL:-}" ]]; then
+    adb -s "$SERIAL" uninstall org.engineb.clipboard >/dev/null 2>&1 || true
     adb -s "$SERIAL" shell rm -f /data/local/tmp/engineb-profile-uri.b64 >/dev/null 2>&1 || true
   fi
 }
@@ -294,21 +296,120 @@ PY
     exit 22
   fi
 
-  # Type only after focusing TextInputEditText. AOSP Android 15 does not
-  # implement a clipboard shell command; input text is verified against the secret.
-  # Base64 protects '&', '#', '?', and ':' from host/remote shell interpretation.
-  printf '%s' "$ENGINEB_PROFILE_URI" | base64 -w0 > "$OUT_DIR/profile-uri.b64"
-  adb -s "$SERIAL" push "$OUT_DIR/profile-uri.b64" /data/local/tmp/engineb-profile-uri.b64 \
-    > "$OUT_DIR/profile-transfer.txt" 2>&1
-  rm -f "$OUT_DIR/profile-uri.b64"
-  adb -s "$SERIAL" shell "input text \"\$(base64 -d /data/local/tmp/engineb-profile-uri.b64)\""
-  adb -s "$SERIAL" shell rm -f /data/local/tmp/engineb-profile-uri.b64
+  # AOSP Android 15 has no clipboard shell command and "input text" drops
+  # characters from URI payloads. Build a temporary foreground helper APK that
+  # uses Android ClipboardManager, marks the clip sensitive, and pastes into the
+  # focused EditText. Only a base64 intent extra is passed; nothing is logged.
+  CLIP_HELPER_DIR="$RUNNER_TEMP/engineb-clipboard-helper"
+  mkdir -p "$CLIP_HELPER_DIR/src" "$CLIP_HELPER_DIR/classes" "$CLIP_HELPER_DIR/dex"
+  SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+  ANDROID_JAR="$SDK_ROOT/platforms/android-35/android.jar"
+  BUILD_TOOLS="$(find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+  for tool in "$BUILD_TOOLS/aapt" "$BUILD_TOOLS/d8" "$BUILD_TOOLS/zipalign" "$BUILD_TOOLS/apksigner"; do
+    if [[ ! -x "$tool" ]]; then
+      echo "::error::Android build tool is missing: $(basename "$tool")"
+      exit 25
+    fi
+  done
+  if [[ ! -f "$ANDROID_JAR" ]]; then
+    echo "::error::Android API 35 android.jar is missing."
+    exit 25
+  fi
+  cat > "$CLIP_HELPER_DIR/AndroidManifest.xml" <<'XML'
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.engineb.clipboard">
+  <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="35" />
+  <application android:allowBackup="false" android:label="Temporary Clipboard Helper" android:theme="@android:style/Theme.Translucent.NoTitleBar">
+    <activity android:name=".ClipboardActivity" android:exported="true" android:excludeFromRecents="true" />
+  </application>
+</manifest>
+XML
+  cat > "$CLIP_HELPER_DIR/src/ClipboardActivity.java" <<'JAVA'
+package org.engineb.clipboard;
+
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.PersistableBundle;
+import android.util.Base64;
+import android.util.Log;
+import java.nio.charset.StandardCharsets;
+
+public final class ClipboardActivity extends Activity {
+    private static final String TAG = "EngineBClipboardHelper";
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        try {
+            String encoded = getIntent().getStringExtra("uri_b64");
+            if (encoded == null || encoded.isEmpty()) {
+                throw new IllegalArgumentException("missing payload");
+            }
+            byte[] bytes = Base64.decode(encoded, Base64.DEFAULT);
+            String payload = new String(bytes, StandardCharsets.UTF_8);
+            ClipData clip = ClipData.newPlainText("Sensitive profile", payload);
+            if (Build.VERSION.SDK_INT >= 33) {
+                PersistableBundle extras = new PersistableBundle();
+                extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
+                clip.getDescription().setExtras(extras);
+            }
+            ClipboardManager manager = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            manager.setPrimaryClip(clip);
+            ClipData check = manager.getPrimaryClip();
+            boolean exact = check != null && check.getItemCount() == 1
+                    && payload.contentEquals(check.getItemAt(0).coerceToText(this));
+            if (!exact) {
+                throw new IllegalStateException("clipboard verification failed");
+            }
+            Log.i(TAG, "clipboard_set_exact=true");
+        } catch (Throwable error) {
+            Log.e(TAG, "clipboard_set_exact=false error=" + error.getClass().getSimpleName());
+        } finally {
+            finish();
+        }
+    }
+}
+JAVA
+  javac -encoding UTF-8 -source 8 -target 8 -classpath "$ANDROID_JAR" \
+    -d "$CLIP_HELPER_DIR/classes" "$CLIP_HELPER_DIR/src/ClipboardActivity.java"
+  "$BUILD_TOOLS/d8" --min-api 23 --lib "$ANDROID_JAR" \
+    --output "$CLIP_HELPER_DIR/dex" "$CLIP_HELPER_DIR/classes/ClipboardActivity.class"
+  "$BUILD_TOOLS/aapt" package -f -M "$CLIP_HELPER_DIR/AndroidManifest.xml" \
+    -I "$ANDROID_JAR" -F "$CLIP_HELPER_DIR/unsigned.apk"
+  (cd "$CLIP_HELPER_DIR/dex" && zip -q "$CLIP_HELPER_DIR/unsigned.apk" classes.dex)
+  keytool -genkeypair -noprompt -keystore "$CLIP_HELPER_DIR/signing.jks" \
+    -storepass temporary-only -keypass temporary-only -alias helper \
+    -keyalg RSA -keysize 2048 -validity 2 -dname "CN=Temporary Clipboard Helper"
+  "$BUILD_TOOLS/zipalign" -f 4 "$CLIP_HELPER_DIR/unsigned.apk" "$CLIP_HELPER_DIR/aligned.apk"
+  "$BUILD_TOOLS/apksigner" sign --ks "$CLIP_HELPER_DIR/signing.jks" \
+    --ks-pass pass:temporary-only --key-pass pass:temporary-only \
+    --out "$CLIP_HELPER_DIR/helper.apk" "$CLIP_HELPER_DIR/aligned.apk"
+  adb -s "$SERIAL" install -r "$CLIP_HELPER_DIR/helper.apk" > "$OUT_DIR/clipboard-helper-install.txt"
+  adb -s "$SERIAL" logcat -c
+  PROFILE_URI_B64="$(printf '%s' "$ENGINEB_PROFILE_URI" | base64 | tr -d '\r\n')"
+  adb -s "$SERIAL" shell am start -W -n org.engineb.clipboard/.ClipboardActivity \
+    --es uri_b64 "$PROFILE_URI_B64" > "$OUT_DIR/clipboard-helper-launch.txt" 2>&1
+  unset PROFILE_URI_B64
+  sleep 2
+  if ! adb -s "$SERIAL" logcat -d -s EngineBClipboardHelper:I 2>/dev/null \
+      | grep -Fq 'clipboard_set_exact=true'; then
+    echo "::error::Temporary Android clipboard helper could not verify the sensitive payload."
+    exit 26
+  fi
+  ui_snapshot import-link-dialog-after-clipboard
+  ui_tap edit "" import-link-dialog-after-clipboard
+  adb -s "$SERIAL" shell input keyevent 279
   sleep 1
   ui_snapshot profile-filled
   if ! grep -Fq 'profile_field_exact_match=true' "$OUT_DIR/profile-field-verification.txt"; then
-    echo "::error::Android EditText contents do not exactly match ENGINEB_PROFILE_URI."
+    echo "::error::Pasted EditText contents do not exactly match ENGINEB_PROFILE_URI."
     exit 23
   fi
+  adb -s "$SERIAL" uninstall org.engineb.clipboard > /dev/null 2>&1 || true
+  rm -rf "$CLIP_HELPER_DIR"
   echo "profile_field_exact_match=true" | tee -a "$OUT_DIR/profile-import-result.txt"
   adb -s "$SERIAL" shell input keyevent 4 || true
   sleep 1
