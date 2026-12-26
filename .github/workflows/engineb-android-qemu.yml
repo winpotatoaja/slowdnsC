@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   android-qemu:
-    name: Boot Android API 35 x86_64 QEMU and import native backup
+    name: Boot Android API 36 x86_64 QEMU and import native backup
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -40,7 +40,7 @@ jobs:
         env:
           ENGINEB_APK_URL: https://dev.1forcrkuota.com/downloads/1FTunnel-v0.7.26-build152.apk?v=518d5ff51d47
         with:
-          api-level: 35
+          api-level: 36
           target: google_apis
           arch: x86_64
           profile: pixel_5
