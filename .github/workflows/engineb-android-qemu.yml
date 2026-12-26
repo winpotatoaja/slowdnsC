@@ -47,30 +47,149 @@ jobs:
 
       - name: Record Apple Silicon runner storage before Android Emulator
         run: |
+          set -euo pipefail
           echo "== filesystem capacity =="
           df -h / "$RUNNER_TEMP" "$ANDROID_HOME" 2>/dev/null || true
           echo "== filesystem usage =="
           du -sh "$ANDROID_HOME" "$HOME/.android" "$RUNNER_TEMP" 2>/dev/null || true
-          echo "== emulator host executable =="
+          echo "== existing Android SDK launcher =="
           file "$ANDROID_HOME/emulator/emulator" 2>/dev/null || true
 
-      - name: Run Android Emulator (QEMU)
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d0 # v2.38.0
+      - name: Install Android Emulator Preview (QEMU 11) and API 37 ARM64 image
+        run: |
+          set -euo pipefail
+          EXISTING_SDK="$ANDROID_HOME"
+          NEW_SDK="$HOME/Library/Android/sdk-next"
+          AVD_HOME="$HOME/Library/Android/avd-next"
+          mkdir -p "$NEW_SDK" "$AVD_HOME"
+          if [ -d "$EXISTING_SDK/licenses" ]; then
+            cp -R "$EXISTING_SDK/licenses" "$NEW_SDK/"
+          fi
+          SDKMANAGER="$EXISTING_SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            echo "::error::Android SDK command-line tools sdkmanager is missing."
+            exit 3
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$NEW_SDK" --channel=3 \
+            "emulators;latest" \
+            "platform-tools" \
+            "system-images;android-37.0;default;arm64-v8a"
+          mkdir -p "$AVD_HOME/engineb_arm64.avd"
+          cat > "$AVD_HOME/engineb_arm64.ini" <<EOF
+          avd.ini.encoding=UTF-8
+          avd.ini.displayname=EngineB ARM64 API 37
+          path=$AVD_HOME/engineb_arm64.avd
+          path.rel=avd/engineb_arm64.avd
+          target=android-37
+          EOF
+          cat > "$AVD_HOME/engineb_arm64.avd/config.ini" <<'EOF'
+          AvdId=engineb_arm64
+          avd.ini.displayname=EngineB ARM64 API 37
+          image.sysdir.1=system-images/android-37.0/default/arm64-v8a/
+          target=android-37
+          tag.id=default
+          abi.type=arm64-v8a
+          hw.cpu.arch=arm64
+          hw.ramSize=3072
+          disk.dataPartition.size=6G
+          hw.lcd.width=720
+          hw.lcd.height=1600
+          hw.lcd.density=320
+          hw.gpu.enabled=yes
+          EOF
+          echo "ANDROID_HOME=$NEW_SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$NEW_SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_AVD_HOME=$AVD_HOME" >> "$GITHUB_ENV"
+          echo "$NEW_SDK/platform-tools" >> "$GITHUB_PATH"
+          echo "$NEW_SDK/emulators/latest" >> "$GITHUB_PATH"
+          {
+            echo "sdk_root=$NEW_SDK"
+            echo "avd_home=$AVD_HOME"
+            "$NEW_SDK/emulators/latest/emulator" -version
+            "$NEW_SDK/emulators/latest/bin/qemu-system-aarch64" --version
+            "$NEW_SDK/platform-tools/adb" version
+            "$NEW_SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$NEW_SDK" --list_installed
+          } > "$RUNNER_TEMP/engineb-android-sdk-preview.txt" 2>&1
+          cat "$RUNNER_TEMP/engineb-android-sdk-preview.txt"
+
+      - name: Boot Android Emulator Preview with QEMU 11 TCG and capture profile
         env:
           ENGINEB_APK_URL: https://dev.1forcrkuota.com/downloads/1FTunnel-v0.7.26-build152.apk?v=518d5ff51d47
-        with:
-          api-level: 36
-          target: google_apis
-          arch: arm64-v8a
-          profile: pixel_5
-          cores: 4
-          ram-size: 3072M
-          heap-size: 768M
-          disk-size: 6G
-          emulator-boot-timeout: 2400
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -no-snapshot-save -camera-back none -camera-front none -netspeed full -netdelay none
-          disable-animations: true
-          script: bash .github/scripts/run-engineb-android-configfile.sh
+          ANDROID_I_WANT_MY_TCG: "yes"
+        run: |
+          set -Eeuo pipefail
+          OUT_DIR="$RUNNER_TEMP/engineb-android-emulator"
+          mkdir -p "$OUT_DIR"
+          EMULATOR="$ANDROID_HOME/emulators/latest/emulator"
+          ADB="$ANDROID_HOME/platform-tools/adb"
+          if [ ! -x "$EMULATOR" ] || [ ! -x "$ADB" ]; then
+            echo "::error::Android Emulator Preview or platform-tools is missing."
+            exit 4
+          fi
+          echo "emulator_version:"
+          "$EMULATOR" -version
+          echo "qemu_version:"
+          "$ANDROID_HOME/emulators/latest/bin/qemu-system-aarch64" --version
+          echo "acceleration=TCG"
+          echo "gpu_backend=lavapipe"
+          "$EMULATOR" -avd engineb_arm64 \
+            -accel off \
+            -gpu lavapipe \
+            -no-window -no-audio -no-boot-anim \
+            -no-snapshot -no-snapshot-save \
+            -cores 4 -memory 3072 \
+            -port 5554 \
+            -verbose -show-kernel \
+            > "$OUT_DIR/emulator-startup.log" 2>&1 &
+          EMULATOR_PID=$!
+          echo "$EMULATOR_PID" > "$OUT_DIR/emulator.pid"
+          cleanup_emulator() {
+            kill "$EMULATOR_PID" 2>/dev/null || true
+            wait "$EMULATOR_PID" 2>/dev/null || true
+            "$ADB" devices -l > "$OUT_DIR/adb-devices-final.txt" 2>&1 || true
+          }
+          trap cleanup_emulator EXIT
+          "$ADB" start-server
+          DEVICE_SEEN=false
+          for attempt in $(seq 1 300); do
+            if "$ADB" devices | awk '$1 == "emulator-5554" && $2 == "device" { found=1 } END { exit !found }'; then
+              DEVICE_SEEN=true
+              break
+            fi
+            if ! kill -0 "$EMULATOR_PID" 2>/dev/null; then
+              echo "::error::Android Emulator Preview exited before ADB registered the device."
+              break
+            fi
+            sleep 2
+          done
+          "$ADB" devices -l > "$OUT_DIR/adb-devices-after-launch.txt" 2>&1 || true
+          if [ "$DEVICE_SEEN" != "true" ]; then
+            echo "emulator_process_alive=$(kill -0 "$EMULATOR_PID" 2>/dev/null && echo true || echo false)"
+            tail -n 250 "$OUT_DIR/emulator-startup.log" || true
+            echo "::error::ADB did not register emulator-5554; see emulator-startup.log."
+            exit 5
+          fi
+          BOOTED=false
+          for attempt in $(seq 1 240); do
+            if [ "$("$ADB" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+              BOOTED=true
+              break
+            fi
+            if ! kill -0 "$EMULATOR_PID" 2>/dev/null; then
+              echo "::error::Android Emulator Preview exited during guest boot."
+              break
+            fi
+            sleep 2
+          done
+          if [ "$BOOTED" != "true" ]; then
+            "$ADB" devices -l > "$OUT_DIR/adb-devices-boot-failure.txt" 2>&1 || true
+            tail -n 300 "$OUT_DIR/emulator-startup.log" || true
+            echo "::error::Android API 37 guest did not finish booting."
+            exit 6
+          fi
+          echo "android_guest_boot_completed=true"
+          "$ADB" -s emulator-5554 shell getprop ro.product.cpu.abilist | tee "$OUT_DIR/guest-abi-list.txt"
+          bash .github/scripts/run-engineb-android-configfile.sh
 
       - name: Upload Android QEMU logs and DNS capture
         if: always()
