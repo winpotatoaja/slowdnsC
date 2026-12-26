@@ -170,7 +170,7 @@ logcat_raw, app_raw, out_dir = sys.argv[1:]
 patterns = [
     (re.compile(r"""(?i)(ssh|slowdns)://[^\s"'<>]+"""), r"\1://[REDACTED]"),
     (re.compile(r"""(?i)([a-z][a-z0-9+.-]*://)[^/@\s:]+:[^/@\s]+@"""), r"\1[REDACTED]@"),
-    (re.compile(r"""(?i)(slowdnskey|password|passwd|username|user_name|private[_ -]?key|authorization|access[_ -]?token)(["']?\s*[:=]\s*["']?)[^\s,;}"']+"""), r"\1\2[REDACTED]"),
+    (re.compile(r"""(?i)(slowdnskey|password|passwd|username|user_name|private[_ -]?key|authorization|access[_ -]?token|secret|credential|api[_ -]?key|public[_ -]?key)(["']?\s*[:=]\s*["']?)[^\s,;}"']+"""), r"\1\2[REDACTED]"),
     (re.compile(r"""1FTnl\.[A-Za-z0-9_=.\-]+"""), '[REDACTED_1FTNL_BACKUP]'),
 ]
 def sanitize(text):
