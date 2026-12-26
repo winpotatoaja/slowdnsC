@@ -723,11 +723,29 @@ ui_tap id nav_config after-language-selection || ui_tap id nav_config first-laun
 }
 sleep 2
 ui_snapshot config-before-import || true
+
+# Config actions are collapsed by default on the Home/Config UI. Expand this
+# section before expecting the Import File control to be present in the tree.
 if ! grep -Fq 'importFileButton' "$OUT_DIR/config-before-import.xml" 2>/dev/null; then
-  echo "::error::Config tab does not expose the expected Import File control."
+  if grep -Fq 'configActionsToggleButton' "$OUT_DIR/config-before-import.xml" 2>/dev/null; then
+    ui_tap id configActionsToggleButton config-before-import || {
+      echo "::error::Could not expand Config actions."
+      exit 19
+    }
+    sleep 2
+    ui_snapshot config-actions-expanded || true
+  fi
+fi
+
+IMPORT_ACTIONS_TAG="config-actions-expanded"
+if [[ ! -f "$OUT_DIR/config-actions-expanded.xml" ]]; then
+  IMPORT_ACTIONS_TAG="config-before-import"
+fi
+if ! grep -Fq 'importFileButton' "$OUT_DIR/$IMPORT_ACTIONS_TAG.xml" 2>/dev/null; then
+  echo "::error::Import File control remains unavailable after expanding Config actions."
   exit 19
 fi
-ui_tap id importFileButton config-before-import || {
+ui_tap id importFileButton "$IMPORT_ACTIONS_TAG" || {
   echo "::error::Could not open the in-app Import File picker."
   exit 19
 }
