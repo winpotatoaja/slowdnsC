@@ -168,10 +168,10 @@ finalize_diagnostics() {
 import os, re, sys
 logcat_raw, app_raw, out_dir = sys.argv[1:]
 patterns = [
-    (re.compile(r'(?i)(ssh|slowdns)://[^\\s"\\'<>]+'), r'\\1://[REDACTED]'),
-    (re.compile(r'(?i)([a-z][a-z0-9+.-]*://)[^/@\\s:]+:[^/@\\s]+@'), r'\\1[REDACTED]@'),
-    (re.compile(r'(?i)(slowdnskey|password|passwd|username|user_name|private[_ -]?key|authorization|access[_ -]?token)(["\\']?\\s*[:=]\\s*["\\']?)[^\\s,;}"\\']+'), r'\\1\\2[REDACTED]'),
-    (re.compile(r'1FTnl\\.[A-Za-z0-9_=.\\-]+'), '[REDACTED_1FTNL_BACKUP]'),
+    (re.compile(r"""(?i)(ssh|slowdns)://[^\s"'<>]+"""), r"\1://[REDACTED]"),
+    (re.compile(r"""(?i)([a-z][a-z0-9+.-]*://)[^/@\s:]+:[^/@\s]+@"""), r"\1[REDACTED]@"),
+    (re.compile(r"""(?i)(slowdnskey|password|passwd|username|user_name|private[_ -]?key|authorization|access[_ -]?token)(["']?\s*[:=]\s*["']?)[^\s,;}"']+"""), r"\1\2[REDACTED]"),
+    (re.compile(r"""1FTnl\.[A-Za-z0-9_=.\-]+"""), '[REDACTED_1FTNL_BACKUP]'),
 ]
 def sanitize(text):
     for pattern, replacement in patterns:
@@ -186,19 +186,17 @@ for src, dst in ((logcat_raw, os.path.join(out_dir,"logcat-redacted.txt")),
 print("logcat_redacted=" + str(os.path.exists(os.path.join(out_dir,"logcat-redacted.txt"))).lower())
 print("app_internal_log_redacted=" + str(os.path.exists(os.path.join(out_dir,"app-internal-log-redacted.txt"))).lower())
 PY
-  {
-    adb -s "$SERIAL" shell dumpsys activity services com.oneftunnel.app 2>&1
-  } | python3 -c 'import re,sys; s=sys.stdin.read(); s=re.sub(r"(?i)(password|passwd|slowdnskey|authorization|access[_ -]?token)(\\s*[:=]\\s*)[^\\s,;]+",r"\\1\\2[REDACTED]",s); sys.stdout.write(s)' > "$OUT_DIR/app-services-redacted.txt" || true
+  adb -s "$SERIAL" shell dumpsys activity services com.oneftunnel.app 2>&1 |
+    python3 -c 'import re,sys; s=sys.stdin.read(); s=re.sub(r"(?i)(password|passwd|slowdnskey|authorization|access[_ -]?token)(\s*[:=]\s*)[^\s,;]+",r"\1\2[REDACTED]",s); sys.stdout.write(s)' > "$OUT_DIR/app-services-redacted.txt" || true
   adb -s "$SERIAL" shell dumpsys connectivity > "$RUNNER_TEMP/connectivity.raw" 2>&1 || true
   python3 - "$RUNNER_TEMP/connectivity.raw" "$OUT_DIR/connectivity-redacted.txt" <<'PY'
 import re,sys
 s=open(sys.argv[1],encoding="utf-8",errors="replace").read()
-s=re.sub(r'(?i)(password|passwd|slowdnskey|authorization|access[_ -]?token)(\\s*[:=]\\s*)[^\\s,;]+',r'\\1\\2[REDACTED]',s)
+s=re.sub(r'(?i)(password|passwd|slowdnskey|authorization|access[_ -]?token)(\s*[:=]\s*)[^\s,;]+',r'\1\2[REDACTED]',s)
 open(sys.argv[2],"w",encoding="utf-8").write(s)
 PY
   rm -f "$RUNNER_TEMP/connectivity.raw"
 }
-
 dismiss_android_anr() {
   for attempt in $(seq 1 8); do
     ui_snapshot anr-check || return 0
