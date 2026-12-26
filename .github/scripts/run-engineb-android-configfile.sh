@@ -195,49 +195,39 @@ capture_runtime_metadata() {
 }
 
 start_native_process_monitor() {
-  adb -s "$SERIAL" shell rm -f /data/local/tmp/engineb-native-monitor.stop >/dev/null 2>&1 || true
-  adb -s "$SERIAL" shell sh -c '
+  adb -s "$SERIAL" shell rm -f /data/local/tmp/engineb-native-monitor.stop /data/local/tmp/engineb-native-process-snapshot.txt >/dev/null 2>&1 || true
+  # Pass one shell script directly to adb. Avoid nested "sh -c", whose
+  # quoting was broken by adb shell and produced "requires an argument".
+  adb -s "$SERIAL" shell '
 i=0
 seen=" "
-inspect_pid() {
-  pid="$1"
-  d="/proc/$pid"
-  [ -r "$d/status" ] || return 0
-  name="$(awk '\''$1=="Name:" {print $2; exit}'\'' "$d/status" 2>/dev/null)"
-  [ -n "$name" ] || return 0
-  cmd="$(tr '\''\000'\'' '\'' '\'' < "$d/cmdline" 2>/dev/null || true)"
-  case "$name $cmd" in
-    *com.oneftunnel.app*|*libdnstt.so*|*ndk_translation*) ;;
-    *) return 0 ;;
-  esac
-  ppid="$(awk '\''$1=="PPid:" {print $2; exit}'\'' "$d/status" 2>/dev/null)"
-  uid="$(awk '\''$1=="Uid:" {print $2; exit}'\'' "$d/status" 2>/dev/null)"
-  context="$(cat "$d/attr/current" 2>/dev/null || true)"
-  exe="$(readlink "$d/exe" 2>/dev/null || true)"
-  printf "PROC pid=%s ppid=%s uid=%s name=%s context=%s exe=%s\n" "$pid" "$ppid" "$uid" "$name" "$context" "$exe"
-  case "$seen" in
-    *" $pid "*) ;;
-    *)
-      seen="$seen$pid "
-      echo "MAPS_BEGIN pid=$pid name=$name"
-      grep -E "libdnstt\\.so|ndk_translation|memfd:exec|linker64|libc\\.so|libdl\\.so|liblog\\.so" "$d/maps" 2>/dev/null | head -n 24 || true
-      echo "MAPS_END pid=$pid"
-      ;;
-  esac
-}
-while [ "$i" -lt 1400 ] && [ ! -e /data/local/tmp/engineb-native-monitor.stop ]; do
-  for app_pid in $(pidof com.oneftunnel.app 2>/dev/null); do
-    inspect_pid "$app_pid"
-    children_file="/proc/$app_pid/task/$app_pid/children"
-    if [ -r "$children_file" ]; then
-      for child_pid in $(cat "$children_file" 2>/dev/null); do
-        inspect_pid "$child_pid"
-      done
-    fi
-  done
-  sleep 0.05
+while [ "$i" -lt 700 ] && [ ! -e /data/local/tmp/engineb-native-monitor.stop ]; do
+  ps -A -o PID,PPID,UID,NAME 2>/dev/null |
+    grep -E "oneftunnel\\.app|libdnstt\\.so|ndk_translation" \
+    > /data/local/tmp/engineb-native-process-snapshot.txt || true
+  while read pid ppid uid name; do
+    [ -n "$pid" ] || continue
+    printf "PROC pid=%s ppid=%s uid=%s name=%s\n" "$pid" "$ppid" "$uid" "$name"
+    case "$seen" in
+      *" $pid "*) ;;
+      *)
+        seen="$seen$pid "
+        d="/proc/$pid"
+        echo "PROCESS_DETAILS_BEGIN pid=$pid"
+        grep -E "^(Name|Pid|PPid|Uid):" "$d/status" 2>/dev/null || true
+        cat "$d/attr/current" 2>/dev/null || true
+        readlink "$d/exe" 2>/dev/null || true
+        echo "MAPS_BEGIN pid=$pid"
+        grep -E "libdnstt\\.so|ndk_translation|memfd:exec|linker64|libc\\.so|libdl\\.so|liblog\\.so" "$d/maps" 2>/dev/null | head -n 32 || true
+        echo "MAPS_END pid=$pid"
+        echo "PROCESS_DETAILS_END pid=$pid"
+        ;;
+    esac
+  done < /data/local/tmp/engineb-native-process-snapshot.txt
+  sleep 0.1
   i=$((i + 1))
 done
+rm -f /data/local/tmp/engineb-native-process-snapshot.txt
 ' > "$OUT_DIR/native-process-monitor.txt" 2>&1 &
   PROCESS_MONITOR_PID=$!
   sleep 1
@@ -248,34 +238,46 @@ done
     echo "native_process_monitor=running" | tee "$OUT_DIR/native-process-monitor-status.txt"
   fi
 }
-
 collect_postmortem() {
   [[ "$POSTMORTEM_COLLECTED" == "true" ]] && return 0
   POSTMORTEM_COLLECTED=true
   local raw_dir="$RUNNER_TEMP/engineb-tombstones-raw"
   mkdir -p "$raw_dir"
 
+  adb -s "$SERIAL" wait-for-device >/dev/null 2>&1 || true
   adb -s "$SERIAL" shell dumpsys activity exit-info com.oneftunnel.app \
     > "$OUT_DIR/app-exit-info.raw.txt" 2>&1 || true
   adb -s "$SERIAL" shell ls -la /data/tombstones \
     > "$OUT_DIR/tombstones-list.txt" 2>&1 || true
-  adb -s "$SERIAL" shell sh -c 'ls -1t /data/tombstones/tombstone_* 2>/dev/null | head -n 12' \
-    > "$RUNNER_TEMP/engineb-tombstone-paths.txt" 2>/dev/null || true
+  adb -s "$SERIAL" shell 'ls -1t /data/tombstones/tombstone_[0-9]* 2>/dev/null | head -n 12' \
+    > "$RUNNER_TEMP/engineb-tombstone-paths.txt" 2> "$OUT_DIR/tombstone-list.stderr" || true
 
   while IFS= read -r remote_path; do
     [[ -n "$remote_path" ]] || continue
-    local base_name="$(basename "$remote_path")"
-    adb -s "$SERIAL" pull "$remote_path" "$raw_dir/$base_name" >/dev/null 2>&1 || true
+    local base_name="\${remote_path##*/}"
+    local local_path="$raw_dir/$base_name"
+    if adb -s "$SERIAL" exec-out cat "$remote_path" > "$local_path" 2> "$OUT_DIR/tombstone-pull.stderr"; then
+      echo "tombstone_capture=exec_out:$base_name" >> "$OUT_DIR/tombstone-capture-status.txt"
+    else
+      rm -f "$local_path"
+      if adb -s "$SERIAL" shell cat "$remote_path" > "$local_path" 2>> "$OUT_DIR/tombstone-pull.stderr"; then
+        echo "tombstone_capture=shell_cat:$base_name" >> "$OUT_DIR/tombstone-capture-status.txt"
+      else
+        rm -f "$local_path"
+        echo "tombstone_capture=failed:$base_name" >> "$OUT_DIR/tombstone-capture-status.txt"
+      fi
+    fi
   done < "$RUNNER_TEMP/engineb-tombstone-paths.txt"
 
   adb -s "$SERIAL" shell logcat -b crash -d -v threadtime \
-    > "$RUNNER_TEMP/engineb-crash-buffer.raw.txt" 2>&1 || true
+    > "$RUNNER_TEMP/engineb-crash-buffer.raw.txt" 2> "$OUT_DIR/crash-buffer.stderr" || true
 
-  python3 - "$OUT_DIR/app-exit-info.raw.txt" "$RUNNER_TEMP/engineb-crash-buffer.raw.txt" "$raw_dir" "$OUT_DIR" <<'PY'
+  python3 - "$OUT_DIR/app-exit-info.raw.txt" "$RUNNER_TEMP/engineb-crash-buffer.raw.txt" "$raw_dir" "$OUT_DIR" "$OUT_DIR/logcat-redacted.txt" <<'PY'
 import os, re, sys
-exit_src, crash_src, tomb_dir, out_dir = sys.argv[1:]
+exit_src, crash_src, tomb_dir, out_dir, logcat_src = sys.argv[1:]
 patterns = [
     (re.compile(r'(?i)(ssh|slowdns)://[^\s"<>]+'), '[REDACTED_URI]'),
+    (re.compile(r'(?i)(-pubkey\s+)\S+'), r'\1[REDACTED]'),
     (re.compile(r'(?i)(slowdnskey|password|passwd|username|user_name|private[_ -]?key|authorization|access[_ -]?token|secret|credential|api[_ -]?key|public[_ -]?key)(["\' ]?\s*[:=]\s*["\' ]?)[^\s,;}\"\']+'), r'\1\2[REDACTED]'),
     (re.compile(r'1FTnl\.[A-Za-z0-9_=.\\-]+'), '[REDACTED_1FTNL_BACKUP]'),
 ]
@@ -325,16 +327,24 @@ if os.path.isdir(tomb_dir):
             if re.search(r'libdnstt\.so|ndk_translation|memfd:exec|/system/bin/linker64|libc\.so|libdl\.so|liblog\.so', line, re.I) and re.match(r'^\s*[0-9a-f]+-[0-9a-f]+\s', line):
                 selected.append('MAP ' + line.strip())
         summaries.extend(sanitize(x) for x in selected)
+
+if not summaries and os.path.exists(logcat_src):
+    with open(logcat_src, encoding='utf-8', errors='replace') as f:
+        lines = f.read().splitlines()
+    for line in lines:
+        if re.search(r'libdnstt\.so|Fatal signal|SIGSEGV|SEGV_MAPERR|Cause: null pointer|F DEBUG|Tombstone written|avc:.*ro.debuggable', line, re.I):
+            summaries.append(sanitize(line))
+
 if not summaries:
-    summaries = ['No tombstone matching libdnstt.so, ndk_translation, or the app package was found.']
+    summaries = ['No matching native tombstone or crash signature was found.']
 with open(os.path.join(out_dir, 'tombstone-summary.txt'), 'w', encoding='utf-8') as f:
     f.write('\n'.join(summaries) + '\n')
 print('postmortem_tombstones=' + str(sum(1 for x in summaries if x.startswith('===== '))))
+print('native_crash_summary_lines=' + str(len(summaries)))
 PY
   rm -rf "$raw_dir" "$RUNNER_TEMP/engineb-tombstone-paths.txt"
   echo "postmortem_capture=completed"
 }
-
 finalize_diagnostics() {
   python3 - "$LOGCAT_RAW" "$APP_LOG_RAW" "$OUT_DIR" <<'PY'
 import os, re, sys
