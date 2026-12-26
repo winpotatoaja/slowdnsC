@@ -199,34 +199,43 @@ start_native_process_monitor() {
   adb -s "$SERIAL" shell sh -c '
 i=0
 seen=" "
-while [ "$i" -lt 360 ] && [ ! -e /data/local/tmp/engineb-native-monitor.stop ]; do
-  for d in /proc/[0-9]*; do
-    [ -r "$d/status" ] || continue
-    pid="$(basename "$d")"
-    name="$(awk '\''$1=="Name:" {print $2; exit}'\'' "$d/status" 2>/dev/null)"
-    [ -n "$name" ] || continue
-    [ "$name" = "sh" ] && continue
-    cmd="$(tr '\''\000'\'' '\'' '\'' < "$d/cmdline" 2>/dev/null || true)"
-    case "$name $cmd" in
-      *com.oneftunnel.app*|*libdnstt.so*|*ndk_translation*) ;;
-      *) continue ;;
-    esac
-    ppid="$(awk '\''$1=="PPid:" {print $2; exit}'\'' "$d/status" 2>/dev/null)"
-    uid="$(awk '\''$1=="Uid:" {print $2; exit}'\'' "$d/status" 2>/dev/null)"
-    context="$(cat "$d/attr/current" 2>/dev/null || true)"
-    exe="$(readlink "$d/exe" 2>/dev/null || true)"
-    printf "PROC pid=%s ppid=%s uid=%s name=%s context=%s exe=%s\n" "$pid" "$ppid" "$uid" "$name" "$context" "$exe"
-    case "$seen" in
-      *" $pid "*) ;;
-      *)
-        seen="$seen$pid "
-        echo "MAPS_BEGIN pid=$pid name=$name"
-        grep -E "libdnstt\\.so|ndk_translation|memfd:exec|linker64|libc\\.so|libdl\\.so|liblog\\.so" "$d/maps" 2>/dev/null | head -n 24 || true
-        echo "MAPS_END pid=$pid"
-        ;;
-    esac
+inspect_pid() {
+  pid="$1"
+  d="/proc/$pid"
+  [ -r "$d/status" ] || return 0
+  name="$(awk '\''$1=="Name:" {print $2; exit}'\'' "$d/status" 2>/dev/null)"
+  [ -n "$name" ] || return 0
+  cmd="$(tr '\''\000'\'' '\'' '\'' < "$d/cmdline" 2>/dev/null || true)"
+  case "$name $cmd" in
+    *com.oneftunnel.app*|*libdnstt.so*|*ndk_translation*) ;;
+    *) return 0 ;;
+  esac
+  ppid="$(awk '\''$1=="PPid:" {print $2; exit}'\'' "$d/status" 2>/dev/null)"
+  uid="$(awk '\''$1=="Uid:" {print $2; exit}'\'' "$d/status" 2>/dev/null)"
+  context="$(cat "$d/attr/current" 2>/dev/null || true)"
+  exe="$(readlink "$d/exe" 2>/dev/null || true)"
+  printf "PROC pid=%s ppid=%s uid=%s name=%s context=%s exe=%s\n" "$pid" "$ppid" "$uid" "$name" "$context" "$exe"
+  case "$seen" in
+    *" $pid "*) ;;
+    *)
+      seen="$seen$pid "
+      echo "MAPS_BEGIN pid=$pid name=$name"
+      grep -E "libdnstt\\.so|ndk_translation|memfd:exec|linker64|libc\\.so|libdl\\.so|liblog\\.so" "$d/maps" 2>/dev/null | head -n 24 || true
+      echo "MAPS_END pid=$pid"
+      ;;
+  esac
+}
+while [ "$i" -lt 1400 ] && [ ! -e /data/local/tmp/engineb-native-monitor.stop ]; do
+  for app_pid in $(pidof com.oneftunnel.app 2>/dev/null); do
+    inspect_pid "$app_pid"
+    children_file="/proc/$app_pid/task/$app_pid/children"
+    if [ -r "$children_file" ]; then
+      for child_pid in $(cat "$children_file" 2>/dev/null); do
+        inspect_pid "$child_pid"
+      done
+    fi
   done
-  sleep 0.2
+  sleep 0.05
   i=$((i + 1))
 done
 ' > "$OUT_DIR/native-process-monitor.txt" 2>&1 &
