@@ -2,6 +2,11 @@ name: Engine B native ARM64 Bionic check
 
 on:
   workflow_dispatch:
+  # Temporary one-time queue trigger; removed after queue confirmation.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/engineb-arm64-bionic-native-check.yml
 
 permissions:
   contents: read
@@ -318,6 +323,11 @@ jobs:
           name: android16-arm64-bionic-runtime
           path: ${{ runner.temp }}/bionic-artifact
 
+      - name: Install ARM64 ELF analysis tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq binutils-aarch64-linux-gnu
+
       - name: Install matching Go binary-analysis toolchain
         uses: actions/setup-go@v6
         with:
@@ -391,6 +401,12 @@ jobs:
             grep -aob -i -E '1FTunnel authorization failed|authorization failed|1FTunnel' "$BIN" |
               head -n 80 || true
           } > "$RUNNER_TEMP/native-static-analysis.txt"
+
+          # Disassemble the Go entry-point and device-tag functions identified
+          # by the exact ELF's .gopclntab. The APK binary SHA is checked first.
+          aarch64-linux-gnu-objdump -d -C \
+            --start-address=0x7121e0 --stop-address=0x713ad0 "$BIN" \
+            > "$RUNNER_TEMP/native-main-disassembly.txt" 2>&1 || true
       - name: Run ARM64 binary with Android 16 Bionic without NDK translation
         shell: bash
         run: |
@@ -469,6 +485,25 @@ jobs:
             -udp 127.0.0.1:53 -utls none -type 1F -reply-timeout 2s \
             -e2 -pubkey "$PUBKEY_HEX" ns-sgt.vipreem.my.id 127.0.0.1:0
 
+          # Diagnostic format-only test: the inspected Go helper accepts a
+          # three-byte hex device tag. Do not use a real device identity here.
+          TAG_RC=0
+          set +e
+          sudo env \
+            LD_LIBRARY_PATH=/system/lib64:/apex/com.android.runtime/lib64/bionic \
+            ANDROID_ROOT=/system \
+            ANDROID_DATA=/data \
+            ANDROID_RUNTIME_ROOT=/apex/com.android.runtime \
+            ANDROID_TZDATA_ROOT=/apex/com.android.tzdata \
+            SC_DEVICE_TAG=000000 \
+            timeout --signal=KILL 8s \
+            chroot "$ROOT" /system/bin/linker64 /data/local/tmp/libdnstt.so -h \
+            > "$RUNNER_TEMP/native-device-tag-shape.stdout.txt" \
+            2> "$RUNNER_TEMP/native-device-tag-shape.stderr.txt"
+          TAG_RC=$?
+          set -e
+          echo "native-device-tag-shape exit_code=$TAG_RC" | tee -a "$RUNNER_TEMP/native-probe-status.txt"
+
           {
             echo "native_cpu=$(uname -m)"
             echo "translation_bridge=not_present"
@@ -482,6 +517,12 @@ jobs:
             echo
             echo "== ARM64 binary static analysis =="
             cat "$RUNNER_TEMP/native-static-analysis.txt" || true
+            echo
+            echo "== main/device-tag disassembly =="
+            cat "$RUNNER_TEMP/native-main-disassembly.txt" || true
+            echo
+            echo "== device-tag shape probe stderr =="
+            cat "$RUNNER_TEMP/native-device-tag-shape.stderr.txt" || true
             echo
             echo "== Go pclntab function map diagnostics =="
             cat "$RUNNER_TEMP/native-go-functions.stderr" || true
@@ -505,6 +546,9 @@ jobs:
             echo
             echo "== Engine B startup stderr =="
             head -n 100 "$RUNNER_TEMP/native-engineb-startup.stderr.txt" || true
+            echo
+            echo "== device-tag shape probe stdout =="
+            head -n 100 "$RUNNER_TEMP/native-device-tag-shape.stdout.txt" || true
           } > "$RUNNER_TEMP/native-arm64-report.txt"
 
       - name: Upload native ARM64 result
@@ -515,6 +559,9 @@ jobs:
           path: |
             ${{ runner.temp }}/native-test-info.txt
             ${{ runner.temp }}/native-static-analysis.txt
+            ${{ runner.temp }}/native-main-disassembly.txt
+            ${{ runner.temp }}/native-device-tag-shape.stdout.txt
+            ${{ runner.temp }}/native-device-tag-shape.stderr.txt
             ${{ runner.temp }}/profile-pubkey-status.txt
             ${{ runner.temp }}/native-go-functions.txt
             ${{ runner.temp }}/native-go-functions.stderr
