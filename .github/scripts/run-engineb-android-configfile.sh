@@ -641,34 +641,111 @@ echo "official_apk_sha256_verified=true"
 # The native app's own sandbox guard accepts the app only from an adopted
 # private-storage path (/mnt/expand/...). Prepare that supported Android
 # storage mode instead of patching or bypassing the check.
-adb -s "$SERIAL" shell sm set-force-adoptable true > "$OUT_DIR/adoptable-storage-force.txt" 2>&1
-# Enabling adoptable mode only allows a disk to be adopted; it does not create
-# the emulator's virtual disk. Enable the supported StorageManager debug flag
-# so the emulator exposes a virtual block device for private adoption.
-adb -s "$SERIAL" shell sm set-virtual-disk true > "$OUT_DIR/adoptable-storage-virtual-disk.txt" 2>&1 || true
+if ! adb -s "$SERIAL" shell sm set-force-adoptable true > "$OUT_DIR/adoptable-storage-force.txt" 2>&1; then
+  echo "adoptable_storage_force_adoptable=command_failed"
+else
+  echo "adoptable_storage_force_adoptable=enabled"
+fi
+# StorageManager's set-virtual-disk operation sets persist.sys.virtual_disk and
+# queues a vold reset. vold then creates a 512 MiB image and attaches it as a
+# loop-backed adoptable disk. Keep both command output and the resulting property.
+if adb -s "$SERIAL" shell sm set-virtual-disk true > "$OUT_DIR/adoptable-storage-virtual-disk.txt" 2>&1; then
+  echo "adoptable_storage_virtual_disk_command=success"
+else
+  echo "adoptable_storage_virtual_disk_command=failed"
+fi
+echo "adoptable_storage_virtual_disk_property=$(adb -s "$SERIAL" shell getprop persist.sys.virtual_disk | tr -d '\r')"
+echo "adoptable_storage_adoptable_property=$(adb -s "$SERIAL" shell getprop persist.sys.adoptable | tr -d '\r')"
+
+find_adoptable_disk() {
+  local attempt="$1"
+  adb -s "$SERIAL" shell sm list-disks adoptable > "$OUT_DIR/adoptable-storage-disks-adoptable.txt" 2>&1 || true
+  ADOPT_DISK="$(tr -d '\r' < "$OUT_DIR/adoptable-storage-disks-adoptable.txt" |
+    awk '/^disk:/ { print $1; exit }')"
+  if [[ -n "$ADOPT_DISK" ]]; then
+    echo "adoptable_storage_disk_detected_at_attempt=$attempt"
+    return 0
+  fi
+  return 1
+}
 
 ADOPT_DISK=""
-for attempt in $(seq 1 30); do
-  adb -s "$SERIAL" shell sm list-disks > "$OUT_DIR/adoptable-storage-disks.txt" 2>&1 || true
-  ADOPT_DISK="$(tr -d '\r' < "$OUT_DIR/adoptable-storage-disks.txt" |
-    awk '/^disk:/ { print $1; exit }')"
-  [[ -n "$ADOPT_DISK" ]] && break
-  sleep 2
+for attempt in $(seq 1 60); do
+  find_adoptable_disk "$attempt" && break
+  sleep 1
 done
 
-{
-  echo "storage_has_adoptable=$(adb -s "$SERIAL" shell sm has-adoptable 2>&1 | tr -d '\r')"
-  echo "storage_virtual_disk_property=$(adb -s "$SERIAL" shell getprop persist.sys.virtual_disk | tr -d '\r')"
-  echo "storage_vold_has_adoptable=$(adb -s "$SERIAL" shell getprop vold.has_adoptable | tr -d '\r')"
-  echo "storage_virtual_disk_command:"
-  cat "$OUT_DIR/adoptable-storage-virtual-disk.txt" 2>/dev/null || true
-  echo "storage_disk_list:"
-  cat "$OUT_DIR/adoptable-storage-disks.txt" 2>/dev/null || true
-} > "$OUT_DIR/adoptable-storage-diagnostics.txt"
+# A failed first reset can leave vold with the property enabled but no loop
+# device. Toggle the framework flag off/on once to force a clean H_RESET, then
+# poll using the same command used by Android's AdoptableHostTest.
+if [[ -z "$ADOPT_DISK" ]]; then
+  echo "adoptable_storage_virtual_disk_reset_retry=true"
+  adb -s "$SERIAL" shell sm set-virtual-disk false > "$OUT_DIR/adoptable-storage-virtual-disk-disable.txt" 2>&1 || true
+  sleep 2
+  if adb -s "$SERIAL" shell sm set-virtual-disk true > "$OUT_DIR/adoptable-storage-virtual-disk-retry.txt" 2>&1; then
+    echo "adoptable_storage_virtual_disk_retry_command=success"
+  else
+    echo "adoptable_storage_virtual_disk_retry_command=failed"
+  fi
+  echo "adoptable_storage_virtual_disk_retry_property=$(adb -s "$SERIAL" shell getprop persist.sys.virtual_disk | tr -d '\r')"
+  for attempt in $(seq 1 50); do
+    find_adoptable_disk "retry-$attempt" && break
+    sleep 1
+  done
+fi
+
+collect_adoptable_disk_diagnostics() {
+  {
+    echo "== command results =="
+    for diagnostic_file in adoptable-storage-force.txt adoptable-storage-virtual-disk.txt adoptable-storage-virtual-disk-disable.txt adoptable-storage-virtual-disk-retry.txt; do
+      echo "--- $diagnostic_file ---"
+      cat "$OUT_DIR/$diagnostic_file" 2>/dev/null || true
+    done
+    echo
+    echo "== storage properties =="
+    for property in persist.sys.virtual_disk persist.sys.adoptable vold.has_adoptable ro.boot.qemu ro.kernel.qemu ro.hardware ro.product.cpu.abi; do
+      printf "%s=" "$property"
+      adb -s "$SERIAL" shell getprop "$property" 2>&1 | tr -d '\r' || true
+    done
+    echo
+    echo "== adoptable disk and volume lists =="
+    adb -s "$SERIAL" shell sm has-adoptable 2>&1 || true
+    adb -s "$SERIAL" shell sm list-disks 2>&1 || true
+    adb -s "$SERIAL" shell sm list-disks adoptable 2>&1 || true
+    adb -s "$SERIAL" shell sm list-disks all 2>&1 || true
+    adb -s "$SERIAL" shell sm list-volumes all 2>&1 || true
+    echo
+    echo "== vold virtual image and directory =="
+    adb -s "$SERIAL" shell ls -ld /data/misc/vold 2>&1 || true
+    adb -s "$SERIAL" shell ls -l /data/misc/vold/virtual_disk 2>&1 || true
+    adb -s "$SERIAL" shell stat /data/misc/vold/virtual_disk 2>&1 || true
+    echo
+    echo "== loop device nodes and kernel block support =="
+    adb -s "$SERIAL" shell ls -l /dev/block/loop* /dev/loop* 2>&1 || true
+    adb -s "$SERIAL" shell grep -iE '(^Block devices:| loop$| loop[0-9])' /proc/devices 2>&1 || true
+    adb -s "$SERIAL" shell cat /proc/partitions 2>&1 || true
+    adb -s "$SERIAL" shell df -k /data 2>&1 || true
+    echo
+    echo "== vold and mount service state =="
+    adb -s "$SERIAL" shell dumpsys vold 2>&1 || true
+    adb -s "$SERIAL" shell dumpsys mount 2>&1 || true
+    echo
+    echo "== kernel messages =="
+    adb -s "$SERIAL" shell dmesg 2>&1 |
+      grep -Ei 'loop|vold|block|device-mapper|dm-' | tail -n 250 || true
+    echo
+    echo "== Android storage and loop logs =="
+    adb -s "$SERIAL" shell logcat -b all -d -v threadtime 2>&1 |
+      grep -Ei 'VolumeManager|StorageManagerService|vold|virtual.disk|virtual_disk|Loop::|loop[0-9]|loop-control|Failed to create virtual disk|loop device|mount.*(fail|error)' |
+      tail -n 1000 || true
+  } > "$OUT_DIR/adoptable-storage-diagnostics.txt" 2>&1
+}
 
 if [[ -z "$ADOPT_DISK" ]]; then
+  collect_adoptable_disk_diagnostics
   echo "adoptable_storage_result=no_adoptable_disk"
-  echo "::error::The Android emulator still exposes no disk after enabling its virtual disk; see adoptable-storage-diagnostics.txt."
+  echo "adoptable_storage_diagnostics=$OUT_DIR/adoptable-storage-diagnostics.txt"
+  echo "::error::No adoptable virtual disk appeared after two StorageManager reset attempts; see adoptable-storage-diagnostics.txt."
   exit 17
 fi
 echo "adoptable_storage_disk_detected=true"
