@@ -71,10 +71,21 @@ jobs:
             echo "::error::Android SDK command-line tools sdkmanager is missing."
             exit 3
           fi
-          "$SDKMANAGER" --sdk_root="$NEW_SDK" --channel=3 \
+          # Feed a finite answer file. A live `yes` process gets SIGPIPE when
+          # sdkmanager closes stdin after accepting licenses, which can make
+          # the step fail under pipefail despite a successful package install.
+          ANSWERS="$RUNNER_TEMP/sdkmanager-license-answers.txt"
+          for _ in $(seq 1 100); do printf 'y\\n'; done > "$ANSWERS"
+          SDK_LOG="$RUNNER_TEMP/sdkmanager-preview-install.log"
+          if ! "$SDKMANAGER" --sdk_root="$NEW_SDK" --channel=3 \
             "emulators;latest" \
             "platform-tools" \
-            "system-images;android-37.0;default;arm64-v8a" < <(yes)
+            "system-images;android-37.0;default;arm64-v8a" < "$ANSWERS" > "$SDK_LOG" 2>&1; then
+            cat "$SDK_LOG"
+            echo "::error::Android SDK Preview package installation failed."
+            exit 3
+          fi
+          cat "$SDK_LOG"
           mkdir -p "$AVD_HOME/engineb_arm64.avd"
           cat > "$AVD_HOME/engineb_arm64.ini" <<EOF
           avd.ini.encoding=UTF-8
@@ -98,16 +109,36 @@ jobs:
           hw.lcd.density=320
           hw.gpu.enabled=yes
           EOF
+          # Resolve actual SDK package paths instead of assuming the archive
+          # directory layout. Android SDK packages may expose emulator under
+          # emulator/ or emulators/latest/ depending on package revision.
+          EMULATOR_BIN=""
+          for candidate in "$NEW_SDK/emulators/latest/emulator" "$NEW_SDK/emulator/emulator"; do
+            if [ -x "$candidate" ]; then EMULATOR_BIN="$candidate"; break; fi
+          done
+          if [ -z "$EMULATOR_BIN" ]; then
+            EMULATOR_BIN="$(find "$NEW_SDK" -type f -name emulator -perm -111 -print -quit)"
+          fi
+          QEMU_BIN="$(find "$NEW_SDK" -type f -name qemu-system-aarch64 -perm -111 -print -quit)"
+          if [ -z "$EMULATOR_BIN" ] || [ -z "$QEMU_BIN" ]; then
+            find "$NEW_SDK" -maxdepth 6 -type f \\( -name emulator -o -name qemu-system-aarch64 \\) -print || true
+            echo "::error::Could not resolve installed Android Emulator or QEMU AArch64 binaries."
+            exit 4
+          fi
           echo "ANDROID_HOME=$NEW_SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$NEW_SDK" >> "$GITHUB_ENV"
           echo "ANDROID_AVD_HOME=$AVD_HOME" >> "$GITHUB_ENV"
+          echo "EMULATOR_BIN=$EMULATOR_BIN" >> "$GITHUB_ENV"
+          echo "QEMU_BIN=$QEMU_BIN" >> "$GITHUB_ENV"
           echo "$NEW_SDK/platform-tools" >> "$GITHUB_PATH"
-          echo "$NEW_SDK/emulators/latest" >> "$GITHUB_PATH"
+          echo "$(dirname "$EMULATOR_BIN")" >> "$GITHUB_PATH"
           {
             echo "sdk_root=$NEW_SDK"
             echo "avd_home=$AVD_HOME"
-            "$NEW_SDK/emulators/latest/emulator" -version
-            "$NEW_SDK/emulators/latest/bin/qemu-system-aarch64" --version
+            echo "emulator_bin=$EMULATOR_BIN"
+            echo "qemu_bin=$QEMU_BIN"
+            "$EMULATOR_BIN" -version
+            "$QEMU_BIN" --version
             "$NEW_SDK/platform-tools/adb" version
             ls -la "$NEW_SDK/system-images/android-37.0/default/arm64-v8a"
           } > "$RUNNER_TEMP/engineb-android-sdk-preview.txt" 2>&1
@@ -121,16 +152,17 @@ jobs:
           set -Eeuo pipefail
           OUT_DIR="$RUNNER_TEMP/engineb-android-emulator"
           mkdir -p "$OUT_DIR"
-          EMULATOR="$ANDROID_HOME/emulators/latest/emulator"
+          EMULATOR="${EMULATOR_BIN:-$ANDROID_HOME/emulators/latest/emulator}"
+          QEMU="${QEMU_BIN:-$(find "$ANDROID_HOME" -type f -name qemu-system-aarch64 -perm -111 -print -quit)}"
           ADB="$ANDROID_HOME/platform-tools/adb"
-          if [ ! -x "$EMULATOR" ] || [ ! -x "$ADB" ]; then
-            echo "::error::Android Emulator Preview or platform-tools is missing."
+          if [ ! -x "$EMULATOR" ] || [ ! -x "$QEMU" ] || [ ! -x "$ADB" ]; then
+            echo "::error::Android Emulator Preview, QEMU AArch64, or platform-tools is missing."
             exit 4
           fi
           echo "emulator_version:"
           "$EMULATOR" -version
           echo "qemu_version:"
-          "$ANDROID_HOME/emulators/latest/bin/qemu-system-aarch64" --version
+          "$QEMU" --version
           echo "acceleration=TCG"
           echo "gpu_backend=lavapipe"
           "$EMULATOR" -avd engineb_arm64 \
