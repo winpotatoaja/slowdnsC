@@ -31,7 +31,7 @@ stop_capture() {
     adb -s "$SERIAL" shell rm -f "$ANDROID_CONFIG" >/dev/null 2>&1 || true
   fi
 }
-trap stop_capture EXIT
+trap 'stop_capture; if [[ -f "$LOGCAT_RAW" || -f "$APP_LOG_RAW" ]]; then finalize_diagnostics; fi' EXIT
 
 ui_snapshot() {
   local tag="$1" remote="/sdcard/engineb-ui-$1.xml" raw="$RUNNER_TEMP/engineb-ui-$1.raw.xml"
@@ -111,7 +111,7 @@ for node in root.iter("node"):
         value = node.attrib.get("text", "")
         if value.strip():
             with open(dst, "a", encoding="utf-8") as out:
-                out.write(f"===== {tag} =====\\n{value}\\n")
+                out.write(f"===== {tag} =====\n{value}\n")
         break
 PY
 }
@@ -133,7 +133,7 @@ for n in root.iter("node"):
     text=(a.get("text") or a.get("content-desc") or "").strip()
     if text:
         rows.append(f"{a.get('class','').split('.')[-1]}|{text}|checked={a.get('checked','')}|clickable={a.get('clickable','')}")
-open(sys.argv[2],"w",encoding="utf-8").write("\\n".join(rows)+"\\n")
+open(sys.argv[2],"w",encoding="utf-8").write("\n".join(rows)+"\n")
 PY
   selected="$(python3 - "$OUT_DIR/log-options-menu.xml" <<'PY'
 import sys, xml.etree.ElementTree as ET
