@@ -28,12 +28,36 @@ PROCESS_MONITOR_PID=""
 POSTMORTEM_COLLECTED=false
 mkdir -p "$OUT_DIR"
 
+adb_bounded() {
+  local seconds="$1"
+  shift
+  python3 -c '
+import subprocess, sys
+timeout = int(sys.argv[1])
+command = sys.argv[2:]
+try:
+    result = subprocess.run(command, timeout=timeout)
+except subprocess.TimeoutExpired:
+    print("adb_command_timeout={}s command={}".format(timeout, " ".join(command)), file=sys.stderr)
+    raise SystemExit(124)
+raise SystemExit(result.returncode)
+  ' "$seconds" adb -s "$SERIAL" "$@"
+}
+
 stop_process_monitor() {
   if [[ -n "$PROCESS_MONITOR_PID" ]]; then
-    adb -s "$SERIAL" shell touch /data/local/tmp/engineb-native-monitor.stop >/dev/null 2>&1 || true
+    adb_bounded 8 shell touch /data/local/tmp/engineb-native-monitor.stop >/dev/null 2>&1 || true
+    for attempt in $(seq 1 12); do
+      kill -0 "$PROCESS_MONITOR_PID" 2>/dev/null || break
+      sleep 1
+    done
+    if kill -0 "$PROCESS_MONITOR_PID" 2>/dev/null; then
+      echo "native_process_monitor_cleanup=timed_out"
+      kill -TERM "$PROCESS_MONITOR_PID" 2>/dev/null || true
+    fi
     wait "$PROCESS_MONITOR_PID" 2>/dev/null || true
     PROCESS_MONITOR_PID=""
-    adb -s "$SERIAL" shell rm -f /data/local/tmp/engineb-native-monitor.stop >/dev/null 2>&1 || true
+    adb_bounded 8 shell rm -f /data/local/tmp/engineb-native-monitor.stop >/dev/null 2>&1 || true
   fi
 }
 
@@ -45,18 +69,17 @@ stop_capture() {
     CAPTURE_PID=""
   fi
   if [[ -n "$SERIAL" ]]; then
-    # Dump the enlarged Android ring buffers after the connection attempt.
     if [[ "$LOGCAT_DUMPED" != "true" ]]; then
-      adb -s "$SERIAL" wait-for-device >/dev/null 2>&1 || true
-      if adb -s "$SERIAL" shell logcat -b all -d -v threadtime > "$LOGCAT_RAW" 2> "$OUT_DIR/logcat-dump.stderr"; then
+      adb_bounded 10 wait-for-device >/dev/null 2>&1 || true
+      if adb_bounded 25 shell logcat -b all -d -v threadtime > "$LOGCAT_RAW" 2> "$OUT_DIR/logcat-dump.stderr"; then
         echo "android_logcat_dump=success"
       else
-        echo "android_logcat_dump=failed"
+        echo "android_logcat_dump=failed_or_timed_out"
         cat "$OUT_DIR/logcat-dump.stderr" >&2 || true
       fi
       LOGCAT_DUMPED=true
     fi
-    adb -s "$SERIAL" shell rm -f "$ANDROID_CONFIG" >/dev/null 2>&1 || true
+    adb_bounded 8 shell rm -f "$ANDROID_CONFIG" >/dev/null 2>&1 || true
   fi
 }
 trap 'stop_capture; if [[ -f "$LOGCAT_RAW" || -f "$APP_LOG_RAW" ]]; then finalize_diagnostics; fi' EXIT
@@ -847,28 +870,28 @@ collect_adoptable_install_diagnostics() {
     done
     echo
     echo "== installed package path =="
-    adb -s "$SERIAL" shell pm path com.oneftunnel.app 2>&1 || true
+    adb_bounded 12 shell pm path com.oneftunnel.app 2>&1 || true
     echo
     echo "== package storage state =="
-    adb -s "$SERIAL" shell dumpsys package com.oneftunnel.app 2>&1 |
+    adb_bounded 12 shell dumpsys package com.oneftunnel.app 2>&1 |
       grep -E 'codePath=|resourcePath=|volumeUuid=|primaryCpuAbi=|secondaryCpuAbi=|nativeLibraryDir=|dataDir=|pkgFlags=|installSource=' || true
     echo
     echo "== adopted volumes =="
-    adb -s "$SERIAL" shell sm list-volumes all 2>&1 || true
+    adb_bounded 12 shell sm list-volumes all 2>&1 || true
     echo
     echo "== mount table and capacity =="
-    adb -s "$SERIAL" shell mount 2>&1 | grep -E '/mnt/expand|/data' || true
-    adb -s "$SERIAL" shell df -k "/mnt/expand/$ADOPT_UUID" 2>&1 || true
-    adb -s "$SERIAL" shell ls -la /mnt/expand 2>&1 || true
-    adb -s "$SERIAL" shell ls -la "/mnt/expand/$ADOPT_UUID" 2>&1 || true
+    adb_bounded 12 shell mount 2>&1 | grep -E '/mnt/expand|/data' || true
+    adb_bounded 12 shell df -k "/mnt/expand/$ADOPT_UUID" 2>&1 || true
+    adb_bounded 12 shell ls -la /mnt/expand 2>&1 || true
+    adb_bounded 12 shell ls -la "/mnt/expand/$ADOPT_UUID" 2>&1 || true
     echo
     echo "== PackageManager, installd and vold logs =="
-    adb -s "$SERIAL" shell logcat -b all -d -v threadtime 2>&1 |
+    adb_bounded 20 shell logcat -b all -d -v threadtime 2>&1 |
       grep -Ei 'PackageManager|PackageInstaller|installd|vold|StorageManager|oneftunnel|INSTALL_FAILED|Failure|volume|expand' |
       tail -n 800 || true
   } > "$OUT_DIR/apk-adoptable-install-diagnostics.txt" 2>&1
   rm -f "$OUT_DIR/Engine-B.apk"
-  adb -s "$SERIAL" shell rm -f "$DEVICE_APK" >/dev/null 2>&1 || true
+  adb_bounded 12 shell rm -f "$DEVICE_APK" >/dev/null 2>&1 || true
 }
 
 if ! INSTALL_CREATE_OUTPUT="$(adb -s "$SERIAL" shell cmd package install-create \
@@ -904,6 +927,11 @@ if ! adb -s "$SERIAL" shell cmd package install-commit "$INSTALL_SESSION_ID" \
     > "$OUT_DIR/apk-install-commit.txt" 2>&1; then
   echo "apk_install_session_commit=failed"
   collect_adoptable_install_diagnostics
+  echo "===== PackageManager install-commit rejection ====="
+  cat "$OUT_DIR/apk-install-commit.txt" 2>/dev/null || true
+  echo "===== Adoptable install diagnostic summary ====="
+  grep -Ei 'Failure|INSTALL_FAILED|Error|Exception|error:|failed|not found|denied|unsupported' "$OUT_DIR/apk-adoptable-install-diagnostics.txt" 2>/dev/null | tail -n 120 || true
+  echo "===== End install diagnostics ====="
   echo "::error::PackageManager rejected the adopted-volume install session; see apk-adoptable-install-diagnostics.txt."
   exit 18
 fi
