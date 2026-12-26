@@ -6,6 +6,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: engineb-android-qemu
+  cancel-in-progress: true
+
 jobs:
   android-qemu:
     name: Boot Android API 37 ARM64 with QEMU 11 TCG and adopted app storage
@@ -27,20 +31,24 @@ jobs:
           echo "android_emulator_acceleration=TCG"
           echo "android_emulator_guest_arch=arm64-v8a"
 
-      - name: Install packet-capture and AArch64 ELF analysis tools
+      - name: Prepare native macOS capture and optional LLVM tools
         run: |
           set -euo pipefail
-          brew install binutils coreutils
           TOOL_DIR="$RUNNER_TEMP/engineb-tools"
-          BINUTILS_DIR="$(brew --prefix binutils)/bin"
-          COREUTILS_DIR="$(brew --prefix coreutils)/bin"
           mkdir -p "$TOOL_DIR"
-          ln -sf "$BINUTILS_DIR/greadelf" "$TOOL_DIR/aarch64-linux-gnu-readelf"
-          ln -sf "$BINUTILS_DIR/gobjdump" "$TOOL_DIR/aarch64-linux-gnu-objdump"
-          ln -sf "$COREUTILS_DIR/gsha256sum" "$TOOL_DIR/sha256sum"
+          command -v tcpdump
+          command -v shasum
+          if LLVM_OBJDUMP="$(xcrun --find llvm-objdump 2>/dev/null)" && [ -x "$LLVM_OBJDUMP" ]; then
+            ln -sf "$LLVM_OBJDUMP" "$TOOL_DIR/llvm-objdump"
+          fi
+          if LLVM_READOBJ="$(xcrun --find llvm-readobj 2>/dev/null)" && [ -x "$LLVM_READOBJ" ]; then
+            ln -sf "$LLVM_READOBJ" "$TOOL_DIR/llvm-readobj"
+          fi
           echo "$TOOL_DIR" >> "$GITHUB_PATH"
           command -v tcpdump
-          command -v sha256sum
+          command -v shasum
+          command -v llvm-objdump || echo "optional_llvm_objdump=unavailable"
+          command -v llvm-readobj || echo "optional_llvm_readobj=unavailable"
 
       - name: Validate diagnostic script syntax
         run: bash -n .github/scripts/run-engineb-android-configfile.sh
