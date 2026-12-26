@@ -13,6 +13,12 @@ stop_capture() {
     wait "$CAPTURE_PID" 2>/dev/null || true
     CAPTURE_PID=""
   fi
+  # Remove credential-bearing temporary payloads even if the job exits early.
+  rm -f "$OUT_DIR/profile-uri.b64" "$OUT_DIR/android-logcat-raw.txt"
+  rm -f "$RUNNER_TEMP"/engineb-ui-*.raw.xml
+  if [[ -n "${SERIAL:-}" ]]; then
+    adb -s "$SERIAL" shell rm -f /data/local/tmp/engineb-profile-uri.b64 >/dev/null 2>&1 || true
+  fi
 }
 trap stop_capture EXIT
 
