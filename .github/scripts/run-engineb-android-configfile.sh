@@ -924,22 +924,52 @@ if grep -Eiq 'wants to set up a VPN connection|connection request|permintaan kon
   fi
 fi
 
-# Poll the live screen and app's own Log panel during the whole connection attempt.
+# Poll the app's actual header status and internal log. The Connect button
+# changes to "Putuskan"/"Disconnect" as soon as a VPN attempt starts; that is
+# NOT a connected indicator. Only the dedicated headerStatusText value counts.
 CONNECTED_SEEN=false
 for attempt in $(seq 1 12); do
   sleep 5
   capture_internal_log "connection-live-$attempt" || true
   dismiss_android_anr || true
-  if grep -Eiq 'Terhubung|Connected|Putuskan|Disconnect' "$OUT_DIR/connection-live-$attempt.xml" 2>/dev/null; then
-    CONNECTED_SEEN=true
-    break
+  HEADER_STATUS="$(python3 - "$OUT_DIR/connection-live-$attempt.xml" <<'PY'
+import sys, xml.etree.ElementTree as ET
+root = ET.parse(sys.argv[1]).getroot()
+for node in root.iter("node"):
+    if node.attrib.get("resource-id", "").endswith("/headerStatusText"):
+        print(node.attrib.get("text", "").strip())
+        raise SystemExit(0)
+raise SystemExit(1)
+PY
+)" || HEADER_STATUS=""
+  echo "connection_header_status_attempt_$attempt=$HEADER_STATUS"
+  if [[ "$HEADER_STATUS" == "Terhubung" || "$HEADER_STATUS" == "Connected" ]]; then
+    if ! grep -Eiq 'WARN SlowDNS engine exited before connecting|SlowDNS belum merespons' "$APP_LOG_RAW" 2>/dev/null; then
+      CONNECTED_SEEN=true
+      break
+    fi
   fi
 done
 capture_internal_log connection-state || true
+HEADER_STATUS="$(python3 - "$OUT_DIR/connection-state.xml" <<'PY'
+import sys, xml.etree.ElementTree as ET
+root = ET.parse(sys.argv[1]).getroot()
+for node in root.iter("node"):
+    if node.attrib.get("resource-id", "").endswith("/headerStatusText"):
+        print(node.attrib.get("text", "").strip())
+        raise SystemExit(0)
+raise SystemExit(1)
+PY
+)" || HEADER_STATUS=""
+echo "connection_header_status_final=$HEADER_STATUS" | tee -a "$OUT_DIR/profile-import-result.txt"
 if [[ "$CONNECTED_SEEN" == "true" ]]; then
-  echo "connection_state=connected-indicator-visible" | tee -a "$OUT_DIR/profile-import-result.txt"
+  echo "connection_state=connected-header-status-confirmed" | tee -a "$OUT_DIR/profile-import-result.txt"
+elif grep -Eiq 'WARN SlowDNS engine exited before connecting|SlowDNS belum merespons' "$APP_LOG_RAW" 2>/dev/null; then
+  echo "connection_state=slowdns-engine-failed-before-connect" | tee -a "$OUT_DIR/profile-import-result.txt"
+elif [[ "$HEADER_STATUS" == "Sambung Ulang" || "$HEADER_STATUS" == "Menghubungkan" || "$HEADER_STATUS" == "Connecting" ]]; then
+  echo "connection_state=reconnecting-or-still-connecting" | tee -a "$OUT_DIR/profile-import-result.txt"
 else
-  echo "connection_state=no-connected-indicator" | tee -a "$OUT_DIR/profile-import-result.txt"
+  echo "connection_state=no-connected-header-status" | tee -a "$OUT_DIR/profile-import-result.txt"
 fi
 
 adb -s "$SERIAL" shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity|ResumedActivity' > "$OUT_DIR/resumed-activity.txt" || true
@@ -960,6 +990,14 @@ else
 fi
 adb -s "$SERIAL" shell rm -f /data/local/tmp/engineb-native-pubkey.raw >/dev/null 2>&1 || true
 finalize_diagnostics
+if grep -Eiq 'CANNOT LINK EXECUTABLE.*libdnstt\.so|liblog\.so.*EM_X86_64.*EM_AARCH64' "$OUT_DIR/logcat-redacted.txt" 2>/dev/null; then
+  echo "native_exec_failure=wrong_abi_or_linker" | tee -a "$OUT_DIR/profile-import-result.txt"
+else
+  echo "native_exec_failure=not_detected_in_logcat" | tee -a "$OUT_DIR/profile-import-result.txt"
+fi
+if grep -Eiq 'WARN SlowDNS engine exited before connecting|SlowDNS belum merespons' "$APP_LOG_RAW" 2>/dev/null; then
+  echo "slowdns_engine_failure=confirmed_before_dns_carrier" | tee -a "$OUT_DIR/profile-import-result.txt"
+fi
 SLOWDNS_SEEN=false
 if [[ -f "$OUT_DIR/engineb-android-qemu-dns.pcap" ]]; then
   tcpdump -nn -r "$OUT_DIR/engineb-android-qemu-dns.pcap" > "$OUT_DIR/pcap-decoded.txt" 2>&1 || true
