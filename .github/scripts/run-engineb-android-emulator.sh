@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Engine B profile-import run trigger: 2026-12-26; ACTION_VIEW URI import
+# Engine B Android UI profile import: Config > Aksi config > Impor Link
 set -Eeuo pipefail
 
 OUT_DIR="${RUNNER_TEMP:-/tmp}/engineb-android-emulator"
@@ -351,9 +351,14 @@ PY
 
     if [[ "$PERSISTED" == "true" ]]; then
       # Return to Home. If no profile is selected, open the spinner and select this label.
-      ui_tap id nav_home after-relaunch-home || true
+      if grep -Fq "$EXPECTED_PROFILE_LABEL" "$OUT_DIR/after-relaunch-config.xml" 2>/dev/null; then
+        ui_tap id nav_home after-relaunch-config || true
+      else
+        ui_tap id nav_home after-relaunch-home || true
+      fi
       sleep 2
       ui_snapshot home-before-connect
+      SELECTED_SNAPSHOT="home-before-connect"
       if ! grep -Fq "$EXPECTED_PROFILE_LABEL" "$OUT_DIR/home-before-connect.xml"; then
         ui_tap id configSpinner home-before-connect
         sleep 1
@@ -361,12 +366,11 @@ PY
         ui_tap label "$EXPECTED_PROFILE_LABEL" profile-spinner
         sleep 2
         ui_snapshot home-profile-selected
+        SELECTED_SNAPSHOT="home-profile-selected"
       fi
-      if grep -Fq "$EXPECTED_PROFILE_LABEL" "$OUT_DIR/home-before-connect.xml" \
-        || grep -Fq "$EXPECTED_PROFILE_LABEL" "$OUT_DIR/home-profile-selected.xml" 2>/dev/null; then
+      if grep -Fq "$EXPECTED_PROFILE_LABEL" "$OUT_DIR/$SELECTED_SNAPSHOT.xml"; then
         echo "selected_profile=$EXPECTED_PROFILE_LABEL" | tee -a "$OUT_DIR/profile-import-result.txt"
-        ui_tap id connectButton home-profile-selected 2>/dev/null \
-          || ui_tap id connectButton home-before-connect
+        ui_tap id connectButton "$SELECTED_SNAPSHOT"
         sleep 4
         ui_snapshot vpn-consent-or-connecting
         if grep -Eiq 'wants to set up a VPN connection|connection request|permintaan koneksi' \
