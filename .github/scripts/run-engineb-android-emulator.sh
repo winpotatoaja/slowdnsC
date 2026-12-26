@@ -137,7 +137,7 @@ if [[ -n "${ENGINEB_APK_URL:-}" ]]; then
   adb -s "$SERIAL" push "$OUT_DIR/profile-uri.b64" /data/local/tmp/engineb-profile-uri.b64 \
     > "$OUT_DIR/profile-transfer.txt" 2>&1
   rm -f "$OUT_DIR/profile-uri.b64"
-  adb -s "$SERIAL" shell "am start -W -n com.oneftunnel.app/com.oneftunnel.app.MainActivity -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT \"$(base64 -d /data/local/tmp/engineb-profile-uri.b64)\"" \
+  adb -s "$SERIAL" shell "am start -W -n com.oneftunnel.app/com.oneftunnel.app.MainActivity -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT \"\$(base64 -d /data/local/tmp/engineb-profile-uri.b64)\"" \
     > "$OUT_DIR/profile-import.txt" 2>&1
   adb -s "$SERIAL" shell rm -f /data/local/tmp/engineb-profile-uri.b64
   sleep 8
@@ -145,7 +145,7 @@ if [[ -n "${ENGINEB_APK_URL:-}" ]]; then
     > "$OUT_DIR/uiautomator-dump.txt" 2>&1 || true
   adb -s "$SERIAL" pull /sdcard/engineb-window.xml "$OUT_DIR/profile-import-window.xml" \
     >> "$OUT_DIR/uiautomator-dump.txt" 2>&1 || true
-  if [[ -f "$OUT_DIR/profile-import-window.xml" ]] && grep -Fq 'bansos5' "$OUT_DIR/profile-import-window.xml"; then
+  if [[ -f "$OUT_DIR/profile-import-window.xml" ]] && grep -Fq "$EXPECTED_PROFILE_LABEL" "$OUT_DIR/profile-import-window.xml"; then
     echo "profile_label_visible=bansos5" | tee "$OUT_DIR/profile-import-result.txt"
   else
     echo "profile_label_visible=not-detected; inspect screenshot and UI dump" | tee "$OUT_DIR/profile-import-result.txt"
