@@ -225,7 +225,7 @@ capture_runtime_metadata() {
 }
 
 start_native_process_monitor() {
-  adb -s "$SERIAL" shell rm -f /data/local/tmp/engineb-native-monitor.stop /data/local/tmp/engineb-native-process-snapshot.txt >/dev/null 2>&1 || true
+  adb -s "$SERIAL" shell rm -f /data/local/tmp/engineb-native-monitor.stop /data/local/tmp/engineb-native-process-snapshot.txt /data/local/tmp/engineb-native-pubkey.raw >/dev/null 2>&1 || true
   # Pass one shell script directly to adb. Avoid nested "sh -c", whose
   # quoting was broken by adb shell and produced "requires an argument".
   adb -s "$SERIAL" shell '
@@ -250,6 +250,13 @@ while [ "$i" -lt 700 ] && [ ! -e /data/local/tmp/engineb-native-monitor.stop ]; 
         # Record only argument option names and executable basename. All
         # positional values and option values (which may include keys,
         # credentials, domains or tokens) are deliberately redacted.
+        # Capture the actual -pubkey argument for an in-workflow ARM64 probe.
+        # The raw value stays in private runner temp storage and is never uploaded/logged.
+        if [ "$name" = "libdnstt.so" ] && [ ! -s /data/local/tmp/engineb-native-pubkey.raw ] && [ -r "$d/cmdline" ]; then
+          tr "\\000" "\\n" < "$d/cmdline" 2>/dev/null |
+            sed -n "/^-pubkey$/ { n; p; q; }" > /data/local/tmp/engineb-native-pubkey.raw
+          chmod 600 /data/local/tmp/engineb-native-pubkey.raw 2>/dev/null || true
+        fi
         echo "ARGV_BEGIN pid=$pid"
         if [ -r "$d/cmdline" ]; then
           tr "\000" "\n" < "$d/cmdline" 2>/dev/null |
@@ -727,6 +734,20 @@ fi
 adb -s "$SERIAL" shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity|ResumedActivity' > "$OUT_DIR/resumed-activity.txt" || true
 sleep 3
 stop_capture
+# Pull the exact pubkey to a private runner-temp file for the native ARM64 job.
+# It is intentionally outside OUT_DIR, so upload-artifact cannot expose it.
+if adb -s "$SERIAL" shell test -s /data/local/tmp/engineb-native-pubkey.raw >/dev/null 2>&1; then
+  if adb -s "$SERIAL" exec-out cat /data/local/tmp/engineb-native-pubkey.raw > "$RUNNER_TEMP/engineb-native-pubkey.txt" 2> "$OUT_DIR/native-pubkey-capture.stderr"; then
+    chmod 600 "$RUNNER_TEMP/engineb-native-pubkey.txt"
+    echo "native_pubkey_capture=success" | tee "$OUT_DIR/native-pubkey-capture-status.txt"
+  else
+    rm -f "$RUNNER_TEMP/engineb-native-pubkey.txt"
+    echo "native_pubkey_capture=failed" | tee "$OUT_DIR/native-pubkey-capture-status.txt"
+  fi
+else
+  echo "native_pubkey_capture=not_found" | tee "$OUT_DIR/native-pubkey-capture-status.txt"
+fi
+adb -s "$SERIAL" shell rm -f /data/local/tmp/engineb-native-pubkey.raw >/dev/null 2>&1 || true
 finalize_diagnostics
 SLOWDNS_SEEN=false
 if [[ -f "$OUT_DIR/engineb-android-qemu-dns.pcap" ]]; then
