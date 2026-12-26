@@ -224,7 +224,7 @@ jobs:
           adb_timeout() {
             local seconds="$1"
             shift
-                      python3 -c '
+            python3 -c '
           import subprocess, sys
           timeout = int(sys.argv[1])
           command = sys.argv[2:]
@@ -234,17 +234,7 @@ jobs:
               print(f"adb_command_timeout={timeout}s command={chr(32).join(command)}", file=sys.stderr)
               raise SystemExit(124)
           raise SystemExit(result.returncode)
-          ' "$seconds" "$ADB" "$@"
-import subprocess, sys
-timeout = int(sys.argv[1])
-command = sys.argv[2:]
-try:
-    result = subprocess.run(command, timeout=timeout)
-except subprocess.TimeoutExpired:
-    print(f"adb_command_timeout={timeout}s command={' '.join(command)}", file=sys.stderr)
-    raise SystemExit(124)
-raise SystemExit(result.returncode)
-PYADB
+            ' "$seconds" "$ADB" "$@"
           }
           echo "adb_server_start=begin"
           adb_timeout 30 start-server || {
