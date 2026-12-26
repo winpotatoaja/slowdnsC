@@ -596,7 +596,18 @@ adb -s "$SERIAL" shell settings put global window_animation_scale 0
 adb -s "$SERIAL" shell settings put global transition_animation_scale 0
 adb -s "$SERIAL" shell settings put global animator_duration_scale 0
 
-sudo tcpdump -ni any -s0 -B 4096 -U -w "$OUT_DIR/engineb-android-qemu-dns.pcap" '(udp port 53 or tcp port 53)' > "$OUT_DIR/tcpdump.log" 2>&1 &
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  CAPTURE_INTERFACE="$(route -n get default 2>/dev/null | awk '/interface:/{print $2; exit}')"
+  if [[ -z "$CAPTURE_INTERFACE" ]]; then
+    echo "::error::Could not resolve the Apple Silicon runner's default network interface."
+    exit 6
+  fi
+  echo "packet_capture_backend=macos_host_interface:$CAPTURE_INTERFACE"
+else
+  CAPTURE_INTERFACE="any"
+  echo "packet_capture_backend=linux_any"
+fi
+sudo tcpdump -ni "$CAPTURE_INTERFACE" -s0 -B 4096 -U -w "$OUT_DIR/engineb-android-qemu-dns.pcap" '(udp port 53 or tcp port 53)' > "$OUT_DIR/tcpdump.log" 2>&1 &
 CAPTURE_PID=$!
 sleep 2
 if ! kill -0 "$CAPTURE_PID" 2>/dev/null; then cat "$OUT_DIR/tcpdump.log"; echo "::error::tcpdump did not start."; exit 6; fi
