@@ -574,6 +574,24 @@ if [[ "$BOOTED" != "1" ]]; then echo "::error::Android emulator did not finish b
   echo "device=$(adb -s "$SERIAL" shell getprop ro.product.device | tr -d '\r')"
 } | tee "$OUT_DIR/emulator-info.txt"
 
+# Do not proceed on an x86_64 guest with an ARM translation layer. The
+# Engine B child is a standalone AArch64 ELF; its Bionic linker must match.
+GUEST_ABIS="$(adb -s "$SERIAL" shell getprop ro.product.cpu.abilist | tr -d '\r')"
+GUEST_NATIVE_BRIDGE="$(adb -s "$SERIAL" shell getprop ro.dalvik.vm.native.bridge | tr -d '\r')"
+{
+  echo "guest_abi_list=$GUEST_ABIS"
+  echo "guest_native_bridge=$GUEST_NATIVE_BRIDGE"
+} | tee "$OUT_DIR/guest-abi-check.txt"
+if [[ "$GUEST_ABIS" != *arm64-v8a* || "$GUEST_ABIS" == *x86_64* ]]; then
+  echo "::error::The Android guest is not a native ARM64 system image."
+  exit 21
+fi
+if [[ -n "$GUEST_NATIVE_BRIDGE" && "$GUEST_NATIVE_BRIDGE" != "0" ]]; then
+  echo "::error::Unexpected Android native bridge in the ARM64 guest: $GUEST_NATIVE_BRIDGE"
+  exit 21
+fi
+echo "native_arm64_guest_verified=true"
+
 adb -s "$SERIAL" shell settings put global window_animation_scale 0
 adb -s "$SERIAL" shell settings put global transition_animation_scale 0
 adb -s "$SERIAL" shell settings put global animator_duration_scale 0
