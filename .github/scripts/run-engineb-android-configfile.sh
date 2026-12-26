@@ -185,12 +185,42 @@ capture_runtime_metadata() {
   } > "$OUT_DIR/native-runtime-info.txt" 2>&1
 
   NATIVE_LIB_DIR="$(adb -s "$SERIAL" shell dumpsys package com.oneftunnel.app 2>/dev/null |
-    sed -n 's/.*nativeLibraryDir=//p' | head -n 1 | tr -d '\r')"
+    sed -n -E 's/.*(nativeLibraryDir|legacyNativeLibraryDir)=([^ ]+).*/\2/p' | head -n 1 | tr -d '\r')"
   if [[ -n "$NATIVE_LIB_DIR" ]]; then
     {
       echo "native_library_dir=$NATIVE_LIB_DIR"
       adb -s "$SERIAL" shell ls -la "$NATIVE_LIB_DIR" 2>&1 | tr -d '\r'
     } >> "$OUT_DIR/native-runtime-info.txt" || true
+
+    # Keep the exact ARM64 payload selected by PackageManager. This is necessary
+    # to map the translated PC back to a libdnstt.so instruction and symbol.
+    NATIVE_LIB_PATH="$(adb -s "$SERIAL" shell find "$NATIVE_LIB_DIR" -type f -name libdnstt.so -print -quit 2>/dev/null | tr -d '\r')"
+    if [[ -n "$NATIVE_LIB_PATH" ]]; then
+      if adb -s "$SERIAL" pull "$NATIVE_LIB_PATH" "$OUT_DIR/libdnstt-arm64.so" > "$OUT_DIR/libdnstt-pull.txt" 2>&1; then
+        {
+          echo "native_libdnstt_path=$NATIVE_LIB_PATH"
+          echo "native_libdnstt_capture=success"
+          sha256sum "$OUT_DIR/libdnstt-arm64.so"
+        } >> "$OUT_DIR/native-runtime-info.txt"
+      else
+        echo "native_libdnstt_capture=failed" >> "$OUT_DIR/native-runtime-info.txt"
+      fi
+    else
+      echo "native_libdnstt_capture=not_found_under_nativeLibraryDir" >> "$OUT_DIR/native-runtime-info.txt"
+    fi
+  else
+    echo "native_library_dir=not_resolved" >> "$OUT_DIR/native-runtime-info.txt"
+  fi
+
+  if [[ -s "$OUT_DIR/libdnstt-arm64.so" ]]; then
+    aarch64-linux-gnu-readelf -hW "$OUT_DIR/libdnstt-arm64.so" > "$OUT_DIR/libdnstt-elf-header.txt" 2>&1 || true
+    aarch64-linux-gnu-readelf -Ws "$OUT_DIR/libdnstt-arm64.so" > "$OUT_DIR/libdnstt-symbols.txt" 2>&1 || true
+    {
+      echo "=== file/VMA neighborhood 0x477a00 ==="
+      aarch64-linux-gnu-objdump -d -C --start-address=0x477a00 --stop-address=0x477b30 "$OUT_DIR/libdnstt-arm64.so" 2>&1 || true
+      echo "=== load-bias-adjusted neighborhood 0x47ba00 ==="
+      aarch64-linux-gnu-objdump -d -C --start-address=0x47ba00 --stop-address=0x47bb30 "$OUT_DIR/libdnstt-arm64.so" 2>&1 || true
+    } > "$OUT_DIR/libdnstt-fault-disassembly.txt"
   fi
 }
 
@@ -314,6 +344,7 @@ if os.path.isdir(tomb_dir):
             full = whole
             full_patterns = [
                 (re.compile(r'(?i)(ssh|slowdns)://[^\s"<>]+'), '[REDACTED_URI]'),
+                (re.compile(r'(?i)(-pubkey\s+)\S+'), r'\1[REDACTED]'),
                 (re.compile(r'(?i)([a-z][a-z0-9+.-]*://)[^/@\s:]+:[^/@\s]+@'), r'\1[REDACTED]@'),
                 (re.compile(r'(?i)(slowdnskey|password|passwd|username|user_name|private[_ -]?key|authorization|access[_ -]?token|secret|credential|api[_ -]?key|public[_ -]?key)(["\' ]?\s*[:=]\s*["\' ]?)[^\s,;}"\']+'), r'\1\2[REDACTED]'),
                 (re.compile(r'1FTnl\.[A-Za-z0-9_=.\\-]+'), '[REDACTED_1FTNL_BACKUP]'),
