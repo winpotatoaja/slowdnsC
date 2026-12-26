@@ -1,8 +1,10 @@
-# Engine B Android live-session packet capture
+# Engine B Android handshake packet capture
 
-This capture is the next evidence gate for the native C XQ investigation. It must come from one successful connection made by the official Android app using the profile that currently works on the device.
+This capture is the next M2 evidence gate for the native C XQ investigation. Its purpose is to observe how the official Android app performs DNS AUTO, the first XQ packets, and the Noise handshake.
 
-Do not change the profile, resolver, or network between the Android session and the comparison. Do not share the SSH password, private keys, or account credentials.
+**A successful SSH login or a CONNECTED indicator is not required.** The existing test profile may have expired SSH credentials. That is still useful: capture one connection attempt and preserve the packets up to the point where the app reports an authentication/expiry error or disconnects. SSH authentication occurs after the DNS/XQ/Noise/smux layers; do not use SSH login success as the M2 handshake gate.
+
+Do not change the profile, resolver, or network between the Android attempt and the C-side comparison. Do not share SSH passwords, private keys, or account credentials.
 
 ## Capture point
 
@@ -23,38 +25,45 @@ Capture on the OpenWrt router/gateway that carries the Android phone's Wi-Fi tra
    tcpdump -D
    ```
 
-   Use the bridge that actually carries the phone's traffic. If this router uses a different bridge name, substitute that interface below.
-4. Start a short DNS-only capture, replacing `PHONE_IP` with the confirmed address:
+   Use the bridge that actually carries the phone's traffic. If this router uses a different bridge name, substitute it below.
+4. Start a short capture, replacing `PHONE_IP` with the confirmed address:
 
    ```sh
    tcpdump -ni br-lan -s0 -B 4096 -U \
      -w /tmp/engineb-android-session.pcap \
-     "host PHONE_IP and udp port 53"
+     "host PHONE_IP and (udp port 53 or tcp port 53 or tcp port 853)"
    ```
 
-   Leave this running while performing exactly one connection attempt in the official Engine B Android app with the profile that is known to work. Wait until the app reports connected and leave it connected for a few seconds so the first XQ exchange and follow-up packets are captured. Stop tcpdump with Ctrl-C.
+   While it is running, make exactly one connection attempt in the official Engine B Android app using the same profile under investigation. **Do not wait for CONNECTED.** Keep capturing until the app reports failure/expiry/disconnect, then leave the capture running for another 3–5 seconds and stop tcpdump with Ctrl-C. A failure after the Noise/smux stages is expected to be useful evidence.
 5. Check that the capture is non-empty:
 
    ```sh
    ls -lh /tmp/engineb-android-session.pcap
-   tcpdump -nn -r /tmp/engineb-android-session.pcap | head -40
+   tcpdump -nn -r /tmp/engineb-android-session.pcap | head -60
    ```
 
 6. Copy the PCAP from the router to a trusted computer using SCP, then attach the PCAP file here. Delete the temporary router copy after confirming the transfer.
 
-If there are no packets, first verify that the phone is using this router and that the selected interface sees its traffic. Do not broaden the capture to all devices as the first reaction. If the working app uses a non-UDP/53 resolver transport, report that fact before changing the capture filter.
+If there are no DNS packets, first verify that the phone is using this router and that the selected interface sees its traffic. Do not broaden the capture to all devices as the first reaction. The filter includes DNS over TLS on TCP/853 but not DNS-over-HTTPS on TCP/443; if the app uses DoH or another resolver transport, note that and preserve the app log instead of treating an empty UDP/53 capture as proof that the DNS carrier did not run.
 
 ## What the comparison will extract
 
 The comparison is about protocol behavior, not account credentials. The PCAP will be decoded for:
 
 - source/destination IP and port, resolver/authoritative destination, packet direction and timing;
-- DNS transaction ID, QNAME labels (including the AUTO and `0` carrier-label distinction), QTYPE, QCLASS, RD, EDNS UDP size and response RCODE/answer data;
+- DNS transaction ID, QNAME labels (including the AUTO and normal carrier-label `0` distinction), QTYPE, QCLASS, RD, EDNS UDP size and response RCODE/answer data;
 - decoded Base32 carrier envelope, ClientID, mask seed and XQ packet flags/counter/ACK/SACK/DATA sequence;
-- the sequence of Android requests, retries, acknowledgements and server responses before and after the first Noise length-prefix/body writes.
+- the order of Android requests, retries, acknowledgements and server responses around the two-byte Noise length-prefix write and the separate Noise message-body write.
 
-The existing C-side reference is the single-flight capture from [Run #51821465397](https://github.com/winpotatoaja/slowdnsC/actions/runs/51821465397), artifact `engineb-xq-singleflight-51821465397`. The decisive comparison is whether Android sends the same first XQ sequence and whether it receives a response for the Noise body where C observed a retry followed by REJECT.
+The existing C-side reference is the single-flight capture from [Run #51821465397](https://github.com/winpotatoaja/slowdnsC/actions/runs/51821465397), artifact `engineb-xq-singleflight-51821465397`. The decisive comparison is whether Android sends the same first XQ sequence and how the server responds after the 48-byte Noise message 1 body.
+
+Interpret results by layer:
+
+- If AUTO succeeds and XQ exchanges begin, the expired SSH credential does not prevent us from analyzing the M2 handshake.
+- If XQ sequence 0/1 and a Noise reply are observed, analyze the reply and test whether C authenticates it.
+- If the app fails before any XQ DATA/Noise exchange, record the exact app log and DNS evidence; that attempt does not establish a successful handshake.
+- If the app proceeds to smux/SSH and only then reports expired credentials, that is sufficient for M2 even though SSH authentication fails.
 
 ## Privacy and handling
 
-The filter records only DNS UDP packets from/to the selected phone IP, not the phone's SSH/TCP payloads. DNS tunnel QNAMEs contain encoded protocol payloads and should still be treated as private diagnostic material. Capture only one short session and review the file before sharing it. Never include profile exports, passwords, client private keys, or GitHub secret values.
+The capture filter records only DNS/DoT traffic from/to the selected phone IP, not the phone's SSH/TCP payloads. DNS tunnel QNAMEs contain encoded protocol payloads and should still be treated as private diagnostic material. Capture only one short attempt and review the file before sharing it. Never include profile exports, passwords, client private keys, or GitHub secret values.
