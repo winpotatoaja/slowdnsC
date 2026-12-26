@@ -8,8 +8,7 @@ CONFIG_PATH="$GITHUB_WORKSPACE/$CONFIG_REL"
 CONFIG_NAME="bansos5.1ftnl"
 CONFIG_LABEL="bansos5"
 SLOWDNS_NS="ns-sgt.vipreem.my.id"
-ANDROID_CONFIG="/data/user/0/com.oneftunnel.app/files/import/$CONFIG_NAME"
-OUT_CONFIG_URI="file://$ANDROID_CONFIG"
+ANDROID_CONFIG="/sdcard/Download/1FTunnel/$CONFIG_NAME"
 CAPTURE_PID=""
 LOGCAT_RAW="$RUNNER_TEMP/engineb-logcat.raw"
 LOGCAT_DUMPED=false
@@ -685,15 +684,16 @@ APP_UID="$(adb -s "$SERIAL" shell cmd package list packages -U | awk '$1 == "pac
 if [[ -z "$APP_UID" ]]; then echo "::error::Could not resolve 1FTunnel application UID."; exit 10; fi
 capture_runtime_metadata
 echo "android_package_runtime_metadata=captured"
+# 1FTunnel's APK resources reference Download/1FTunnel as its backup/import folder.
+# Put the .1ftnl backup there, then import it through the app's Config UI.
 adb -s "$SERIAL" shell mkdir -p "$(dirname "$ANDROID_CONFIG")"
 adb -s "$SERIAL" push "$CONFIG_PATH" "$ANDROID_CONFIG" > "$OUT_DIR/config-push.txt"
-adb -s "$SERIAL" shell chown "$APP_UID:$APP_UID" "$ANDROID_CONFIG"
-adb -s "$SERIAL" shell chmod 600 "$ANDROID_CONFIG"
+adb -s "$SERIAL" shell chmod 644 "$ANDROID_CONFIG"
 LOCAL_CONFIG_SHA="$(sha256sum "$CONFIG_PATH" | awk '{print $1}')"
 REMOTE_CONFIG_SHA="$(adb -s "$SERIAL" shell sha256sum "$ANDROID_CONFIG" | awk '{print $1}' | tr -d '\r')"
-if [[ "$LOCAL_CONFIG_SHA" != "$REMOTE_CONFIG_SHA" ]]; then echo "::error::Private staging file checksum mismatch."; exit 10; fi
-echo "native_backup_staged_in_app_private_storage=true"
-echo "native_backup_private_file_sha256_verified=true"
+if [[ "$LOCAL_CONFIG_SHA" != "$REMOTE_CONFIG_SHA" ]]; then echo "::error::Download staging file checksum mismatch."; exit 10; fi
+echo "native_backup_staged_in_download_1ftunnel=true"
+echo "native_backup_download_file_sha256_verified=true"
 
 # Configure and clear Android ring buffers after adb root has restarted adbd.
 # Dump them only after the connect attempt, avoiding a long-lived adb/logcat pipe.
@@ -714,27 +714,77 @@ LOGCAT_DUMPED=false
 echo "android_logcat_capture=all_buffers_ringbuffer_16m"
 adb -s "$SERIAL" shell pidof com.oneftunnel.app > "$OUT_DIR/engineb-app-pid.txt" 2>/dev/null || true
 
-# Open the native backup with the official MIME type and also provide EXTRA_STREAM.
-# No SSH URI is constructed, pasted, logged, or passed through the workflow.
-adb -s "$SERIAL" shell am start -W -n com.oneftunnel.app/.MainActivity \
-  -a android.intent.action.VIEW -d "$OUT_CONFIG_URI" -t application/x-1ftunnel-config \
-  --eu android.intent.extra.STREAM "$OUT_CONFIG_URI" \
-  > "$OUT_DIR/native-backup-import-intent.txt" 2>&1 || { echo "::error::1FTunnel rejected the native backup import intent."; exit 11; }
-echo "native_backup_view_intent_sent=true"
-sleep 8
+# Import through the supported in-app path: Config > Import File.
+# The prior explicit MainActivity VIEW intent only returned to Home and never
+# populated the config list.
+ui_tap id nav_config after-language-selection || ui_tap id nav_config first-launch-window || {
+  echo "::error::Could not open the Config tab."
+  exit 19
+}
+sleep 2
+ui_snapshot config-before-import || true
+if ! grep -Fq 'importFileButton' "$OUT_DIR/config-before-import.xml" 2>/dev/null; then
+  echo "::error::Config tab does not expose the expected Import File control."
+  exit 19
+fi
+ui_tap id importFileButton config-before-import || {
+  echo "::error::Could not open the in-app Import File picker."
+  exit 19
+}
+sleep 3
+ui_snapshot import-file-picker || true
+PICKER_TAG="import-file-picker"
+
+# DocumentsUI may start in Recent or open its roots list directly.
+if ui_tap label "Downloads" "$PICKER_TAG" || ui_tap label "Download" "$PICKER_TAG"; then
+  sleep 2
+  ui_snapshot import-downloads || true
+  PICKER_TAG="import-downloads"
+elif ui_tap label "Browse" "$PICKER_TAG" || ui_tap label "Jelajahi" "$PICKER_TAG"; then
+  sleep 2
+  ui_snapshot import-picker-browse || true
+  PICKER_TAG="import-picker-browse"
+  if ui_tap label "Downloads" "$PICKER_TAG" || ui_tap label "Download" "$PICKER_TAG"; then
+    sleep 2
+    ui_snapshot import-downloads || true
+    PICKER_TAG="import-downloads"
+  fi
+fi
+
+# Open the app-specific backup folder where the native .1ftnl file was staged.
+if ui_tap label "1FTunnel" "$PICKER_TAG"; then
+  sleep 2
+  ui_snapshot import-download-1ftunnel || true
+  PICKER_TAG="import-download-1ftunnel"
+fi
+if ! ui_tap contains "$CONFIG_NAME" "$PICKER_TAG"; then
+  echo "config_import_state=backup_not_selectable_in_document_picker" | tee "$OUT_DIR/profile-import-result.txt"
+  echo "::error::The in-app document picker did not expose the staged .1ftnl backup."
+  exit 20
+fi
+sleep 5
+ui_snapshot import-file-selected || true
+
+# A provider may require a separate Open/Choose confirmation after row selection.
+if ui_tap label "Open" import-file-selected || ui_tap label "Buka" import-file-selected || ui_tap label "Pilih" import-file-selected; then
+  sleep 6
+  ui_snapshot native-backup-import-result || true
+else
+  cp "$OUT_DIR/import-file-selected.xml" "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null || true
+fi
+
 dismiss_android_anr
-ui_snapshot native-backup-import-result || true
-if grep -Eiq 'Import password is required|password required|kata sandi|masukkan password' "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null; then
+if grep -Eiq 'Import password is required|password required|kata sandi|masukkan password|kata sandi impor' "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null; then
   echo "config_import_state=password_required" | tee "$OUT_DIR/profile-import-result.txt"
   echo "::error::The native backup requires an import password."
   exit 12
 fi
 
-# Complete a native import/restore confirmation when the app presents one.
+# Confirm an app-level Import/Restore dialog, if the app presents one.
 for action_label in Import Impor Restore Pulihkan; do
   if ! grep -Fq "$CONFIG_LABEL" "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null; then
     if ui_tap contains "$action_label" native-backup-import-result; then
-      sleep 3
+      sleep 4
       ui_snapshot native-backup-import-result || true
     fi
   fi
@@ -744,15 +794,26 @@ PROFILE_READY_TAG=""
 if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null; then
   PROFILE_READY_TAG="native-backup-import-result"
 else
-  # Profiles may be persisted but only displayed inside the home-screen selector.
-  if ui_tap id configSpinner native-backup-import-result; then
+  ui_snapshot config-after-import || true
+  if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/config-after-import.xml" 2>/dev/null; then
+    PROFILE_READY_TAG="config-after-import"
+  else
+    ui_tap id nav_home config-after-import || true
     sleep 2
-    ui_snapshot config-spinner || true
-    if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/config-spinner.xml" 2>/dev/null; then
-      ui_tap contains "$CONFIG_LABEL" config-spinner
-      sleep 2
-      ui_snapshot home-profile-selected || true
-      PROFILE_READY_TAG="home-profile-selected"
+    ui_snapshot home-after-import || true
+    if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/home-after-import.xml" 2>/dev/null; then
+      PROFILE_READY_TAG="home-after-import"
+    else
+      if ui_tap id configSpinner home-after-import; then
+        sleep 2
+        ui_snapshot config-spinner || true
+        if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/config-spinner.xml" 2>/dev/null; then
+          ui_tap contains "$CONFIG_LABEL" config-spinner
+          sleep 2
+          ui_snapshot home-profile-selected || true
+          PROFILE_READY_TAG="home-profile-selected"
+        fi
+      fi
     fi
   fi
 fi
