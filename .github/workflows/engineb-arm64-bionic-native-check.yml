@@ -418,7 +418,7 @@ jobs:
           offset = blob.find(needle)
           if offset < 0:
               raise SystemExit("authorization error string was not found")
-          if blob[:4] != b"\\x7fELF" or blob[4] != 2 or blob[5] != 1:
+          if blob[:4] != b"\x7fELF" or blob[4] != 2 or blob[5] != 1:
               raise SystemExit("expected 64-bit little-endian ELF")
           phoff = struct.unpack_from("<Q", blob, 32)[0]
           phentsize = struct.unpack_from("<H", blob, 54)[0]
