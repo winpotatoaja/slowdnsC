@@ -718,7 +718,7 @@ for attempt in $(seq 1 90); do
   else
     DISK_QUERY_FAILURES=0
   fi
-  if (( DISK_QUERY_FAILURES >= 3 )); then
+  if (( DISK_QUERY_FAILURES >= 8 )); then
     echo "adoptable_storage_disk_query_consecutive_failures=$DISK_QUERY_FAILURES"
     break
   fi
@@ -881,7 +881,7 @@ for attempt in $(seq 1 180); do
     VOLUME_QUERY_FAILURES=$((VOLUME_QUERY_FAILURES + 1))
     MOUNTED_STREAK=0
     LAST_MOUNTED_VOLUME=""
-    if (( VOLUME_QUERY_FAILURES >= 3 )); then
+    if (( VOLUME_QUERY_FAILURES >= 8 )); then
       echo "adoptable_storage_volume_query_consecutive_failures=$VOLUME_QUERY_FAILURES"
       break
     fi
