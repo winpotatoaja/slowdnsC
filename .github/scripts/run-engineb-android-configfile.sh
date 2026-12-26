@@ -7,7 +7,7 @@ CONFIG_PATH="$GITHUB_WORKSPACE/$CONFIG_REL"
 CONFIG_NAME="bansos5.1ftnl"
 CONFIG_LABEL="bansos5"
 SLOWDNS_NS="ns-sgt.vipreem.my.id"
-ANDROID_CONFIG="/sdcard/Download/$CONFIG_NAME"
+ANDROID_CONFIG="/data/user/0/com.oneftunnel.app/files/import/$CONFIG_NAME"
 OUT_CONFIG_URI="file://$ANDROID_CONFIG"
 CAPTURE_PID=""
 SERIAL=""
@@ -172,12 +172,29 @@ if grep -Fq 'languageIndonesianButton' "$OUT_DIR/first-launch-window.xml" 2>/dev
   ui_snapshot after-language-selection || true
 fi
 
-# The APK's native backup MIME type is application/x-1ftunnel-backup.
-adb -s "$SERIAL" shell mkdir -p /sdcard/Download
+# Stage the native backup inside 1FTunnel's private app sandbox, not shared Downloads.
+# This is only an import staging file; 1FTunnel must parse it and persist the profile itself.
+adb -s "$SERIAL" root > "$OUT_DIR/adb-root.txt" 2>&1 || { echo "::error::Android emulator does not allow root staging."; exit 10; }
+adb -s "$SERIAL" wait-for-device
+ROOT_UID="$(adb -s "$SERIAL" shell id -u | tr -d '\r')"
+if [[ "$ROOT_UID" != "0" ]]; then echo "::error::Could not access the app-private import directory."; exit 10; fi
+APP_UID="$(adb -s "$SERIAL" shell cmd package list packages -U | sed -n 's/^package:com\\.oneftunnel\\.app uid:\\([0-9][0-9]*\\)$/\\1/p' | head -n1 | tr -d '\r')"
+if [[ -z "$APP_UID" ]]; then echo "::error::Could not resolve 1FTunnel application UID."; exit 10; fi
+adb -s "$SERIAL" shell mkdir -p "$(dirname "$ANDROID_CONFIG")"
 adb -s "$SERIAL" push "$CONFIG_PATH" "$ANDROID_CONFIG" > "$OUT_DIR/config-push.txt"
+adb -s "$SERIAL" shell chown "$APP_UID:$APP_UID" "$ANDROID_CONFIG"
+adb -s "$SERIAL" shell chmod 600 "$ANDROID_CONFIG"
+LOCAL_CONFIG_SHA="$(sha256sum "$CONFIG_PATH" | awk '{print $1}')"
+REMOTE_CONFIG_SHA="$(adb -s "$SERIAL" shell sha256sum "$ANDROID_CONFIG" | awk '{print $1}' | tr -d '\r')"
+if [[ "$LOCAL_CONFIG_SHA" != "$REMOTE_CONFIG_SHA" ]]; then echo "::error::Private staging file checksum mismatch."; exit 10; fi
+echo "native_backup_staged_in_app_private_storage=true"
+echo "native_backup_private_file_sha256_verified=true"
+# Open the native backup with the official MIME type and also provide EXTRA_STREAM.
+# No SSH URI is constructed, pasted, logged, or passed through the workflow.
 adb -s "$SERIAL" shell am start -W -n com.oneftunnel.app/.MainActivity \
   -a android.intent.action.VIEW -d "$OUT_CONFIG_URI" -t application/x-1ftunnel-backup \
-  > "$OUT_DIR/native-backup-import-intent.txt" 2>&1 || { echo "::error::1FTunnel rejected the native backup VIEW intent."; exit 10; }
+  --eu android.intent.extra.STREAM "$OUT_CONFIG_URI" \
+  > "$OUT_DIR/native-backup-import-intent.txt" 2>&1 || { echo "::error::1FTunnel rejected the native backup import intent."; exit 11; }
 echo "native_backup_view_intent_sent=true"
 sleep 8
 dismiss_android_anr
