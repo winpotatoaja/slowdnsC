@@ -2,12 +2,6 @@ name: Engine B Android QEMU emulator capture
 
 on:
   workflow_dispatch:
-    inputs:
-      apk_url:
-        description: "Optional direct HTTPS URL for the exact Engine B v0.7.26 build 152 APK (SHA-256 is checked before install)"
-        required: false
-        type: string
-        default: "https://dev.1forcrkuota.com/downloads/1FTunnel-v0.7.26-build152.apk?v=518d5ff51d47"
 
 permissions:
   contents: read
@@ -42,7 +36,8 @@ jobs:
       - name: Run Android Emulator (QEMU)
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d0 # v2.38.0
         env:
-          ENGINEB_APK_URL: ${{ github.event.inputs.apk_url || 'https://dev.1forcrkuota.com/downloads/1FTunnel-v0.7.26-build152.apk?v=518d5ff51d47' }}
+          ENGINEB_APK_URL: https://dev.1forcrkuota.com/downloads/1FTunnel-v0.7.26-build152.apk?v=518d5ff51d47
+          ENGINEB_PROFILE_URI: ${{ secrets.ENGINEB_PROFILE_URI }}
         with:
           api-level: 35
           target: google_apis
