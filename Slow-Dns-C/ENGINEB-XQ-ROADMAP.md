@@ -582,3 +582,14 @@ The Android capture guide now explicitly:
 The Android QEMU capture script now returns a completed capture result when it records the profile's SlowDNS traffic even if no CONNECTED indicator appears. If no SlowDNS name is observed, it still preserves and uploads the diagnostic artifact, but labels the result as no carrier name observed rather than claiming tunnel success.
 
 **Next action:** use the existing native ARM64 Android emulator workflow with the checked-in APK URL and the same `bansos5.1ftnl` profile. Review its PCAP and redacted app logs for the first XQ and Noise messages. Do not change C packet bytes, Noise defaults, QTYPE behavior, or the SSH layer until those Android bytes and responses have been compared with [Run #51821465397](https://github.com/winpotatoaja/slowdnsC/actions/runs/51821465397).
+
+### Native ARM64 Android-emulator runner limitation — 2026-12-26
+
+[Run #51921397885](https://github.com/winpotatoaja/slowdnsC/actions/runs/51921397885) failed before Android Emulator setup completed. The ubuntu-24.04-arm runner reported host_arch=aarch64 but no /dev/kvm. During reactivecircus/android-emulator-runner configuration, sdkmanager --install emulator returned "Failed to find package 'emulator'"; the action then failed while trying to invoke its undefined Android SDK platform-tools path.
+
+The upload artifact (340 bytes) contains only host-kvm-info.txt. The Android diagnostic script never ran: no Android guest boot, APK installation, profile import, app launch, DNS capture, or XQ/Noise packet was produced. This run is an infrastructure/package-availability failure, **not** a protocol or account result.
+
+Do not retry the same ubuntu-24.04-arm + Android Emulator Runner combination. The runner action's current documentation supports selecting an arm64-v8a system image, but that does not imply the Android Emulator host executable is available for Linux ARM64; the upstream action discussion explicitly notes Linux ARM runners lack the emulator package. See [ReactiveCircus/android-emulator-runner issue #458](https://github.com/ReactiveCircus/android-emulator-runner/issues/458).
+
+**Revised immediate next action:** capture one attempt from the actual Android device on the OpenWrt gateway using [ENGINEB-ANDROID-SESSION-CAPTURE.md](ENGINEB-ANDROID-SESSION-CAPTURE.md). This avoids both the x86_64 ARM translation crash observed previously and the unavailable Linux ARM64 emulator host package. Use the already-updated handshake-only rule: SSH login/CONNECTED is not required; retain the first DNS/XQ/Noise traffic up to the app's expiry/failure outcome. Until that PCAP is available, do not change the C XQ, DNS, or Noise wire behavior.
+
