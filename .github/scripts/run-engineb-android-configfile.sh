@@ -254,7 +254,7 @@ collect_postmortem() {
 
   while IFS= read -r remote_path; do
     [[ -n "$remote_path" ]] || continue
-    local base_name="\${remote_path##*/}"
+    local base_name="$(basename "$remote_path")"
     local local_path="$raw_dir/$base_name"
     if adb -s "$SERIAL" exec-out cat "$remote_path" > "$local_path" 2> "$OUT_DIR/tombstone-pull.stderr"; then
       echo "tombstone_capture=exec_out:$base_name" >> "$OUT_DIR/tombstone-capture-status.txt"
