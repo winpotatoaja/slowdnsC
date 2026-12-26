@@ -728,3 +728,11 @@ No C source, XQ framing, QTYPE, Noise implementation/default, app authorization 
 The next workflow change is to use an ARM64 Android 16 Google APIs system image on the x86_64 host with software TCG emulation. ReactiveCircus' action supports the `arm64-v8a` image setting (see its [action definition](https://github.com/ReactiveCircus/android-emulator-runner/blob/a421e43855164a8197daf9d8d40fe71c6996bb0d/action.yml)); Android documents software acceleration mode `-accel off` as very slow and gated by `ANDROID_I_WANT_MY_TCG=yes` ([Android Emulator command-line docs](https://developer.android.com/studio/run/emulator-commandline#accel)). The updated workflow uses this mode and extends its timeout to accommodate slow guest boot. Verify `ro.product.cpu.abilist` and `ro.dalvik.vm.native.bridge` before interpreting its native-process or packet capture.
 
 No C source, DNS QTYPE, XQ framing, Noise default, server public key, SSH credentials, app signer check or app-private identity was changed. Run #28 generated no Engine B DNS/XQ/Noise traffic.
+
+
+Follow-up implementation commits for the next ARM64-guest attempt:
+- Workflow switches to `arch: arm64-v8a`, uses `disable-linux-hw-accel: "true"` (the action appends `-accel off`), sets `ANDROID_I_WANT_MY_TCG=yes`, and extends the run/boot timeouts: `82a44cd679f98776f273a71d40ac2c83f9e7d01e`.
+- Script now validates `ro.product.cpu.abilist` includes `arm64-v8a`, excludes `x86_64`, and `ro.dalvik.vm.native.bridge` is empty/0 before continuing: `42264efcbf01f1e56d6678ef24c3da9db8e4d897`.
+- The connection-state parser no longer treats the Connect button's `Putuskan` label as connected: `e3f3c09120ca912edc44d59528507f514e2b96a3`.
+
+The next run is an end-to-end environment attempt, not a unit test. If TCG cannot boot in the hosted runner timeout, record that infrastructure limitation and do not interpret it as failure of the Engine B protocol.
