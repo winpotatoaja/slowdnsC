@@ -253,23 +253,23 @@ while [ "$i" -lt 700 ] && [ ! -e /data/local/tmp/engineb-native-monitor.stop ]; 
         echo "ARGV_BEGIN pid=$pid"
         if [ -r "$d/cmdline" ]; then
           tr "\000" "\n" < "$d/cmdline" 2>/dev/null |
-          awk '
+          awk "
             NR == 1 {
-              n=$0
-              sub(/^.*\//, "", n)
-              printf "ARGV_EXEC=%s\n", n
+              n=\$0
+              sub(/^.*\//, \"\", n)
+              printf \"ARGV_EXEC=%s\n\", n
               next
             }
             /^-/ {
-              option=$0
-              sub(/=.*/, "", option)
-              printf "ARGV_OPTION=%s\n", option
+              option=\$0
+              sub(/=.*/, \"\", option)
+              printf \"ARGV_OPTION=%s\n\", option
               next
             }
             {
-              printf "ARGV_VALUE=<REDACTED> length=%d\n", length($0)
+              printf \"ARGV_VALUE=<REDACTED> length=%d\n\", length(\$0)
             }
-          ' || true
+          " || true
         else
           echo "ARGV_CAPTURE=unavailable"
         fi
