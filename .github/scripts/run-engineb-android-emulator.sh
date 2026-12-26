@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Engine B profile-import run trigger: 2026-12-26; rerun after onboarding fix
+# Engine B profile-import run trigger: 2026-12-26; ACTION_VIEW URI import
 set -Eeuo pipefail
 
 OUT_DIR="${RUNNER_TEMP:-/tmp}/engineb-android-emulator"
