@@ -1,6 +1,12 @@
 name: Engine B Android QEMU emulator capture
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/scripts/run-engineb-android-configfile.sh'
+      - '.github/workflows/engineb-android-qemu.yml'
+      - 'Slow-Dns-C/bansos5.1ftnl'
   workflow_dispatch:
 
 permissions:
