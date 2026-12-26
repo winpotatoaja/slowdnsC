@@ -37,7 +37,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends tcpdump binutils-aarch64-linux-gnu mesa-vulkan-drivers file
+          sudo apt-get install -y --no-install-recommends tcpdump binutils-aarch64-linux-gnu mesa-vulkan-drivers file libpulse0 libnss3 libx11-6 libxcb1 libxcomposite1 libxcursor1 libxi6 libxtst6 libxrender1 libxrandr2 libxfixes3 libxdamage1 libxext6 libxkbcommon0 libasound2t64 libfontconfig1 libglib2.0-0t64 libdbus-1-3 libdrm2 libgbm1 libegl1 libgl1
           command -v tcpdump
           command -v sha256sum
           command -v aarch64-linux-gnu-readelf
@@ -134,17 +134,46 @@ jobs:
           echo "QEMU_BIN=$QEMU_BIN" >> "$GITHUB_ENV"
           echo "$NEW_SDK/platform-tools" >> "$GITHUB_PATH"
           echo "$(dirname "$EMULATOR_BIN")" >> "$GITHUB_PATH"
+          SDK_DIAG="$RUNNER_TEMP/engineb-android-sdk-preview.txt"
+          : > "$SDK_DIAG"
           {
             echo "sdk_root=$NEW_SDK"
             echo "avd_home=$AVD_HOME"
             echo "emulator_bin=$EMULATOR_BIN"
             echo "qemu_bin=$QEMU_BIN"
+            echo "== executable file types =="
+            file "$EMULATOR_BIN" "$QEMU_BIN" "$NEW_SDK/platform-tools/adb"
+            echo "== dynamic dependencies: emulator launcher =="
+            ldd "$EMULATOR_BIN"
+            echo "== dynamic dependencies: QEMU ARM64 engine =="
+            ldd "$QEMU_BIN"
+            echo "== dynamic dependencies: adb =="
+            ldd "$NEW_SDK/platform-tools/adb"
+          } >> "$SDK_DIAG" 2>&1 || {
+            cat "$SDK_DIAG"
+            echo "::error::Could not inspect Android Emulator runtime dependencies."
+            exit 5
+          }
+          if grep -q "not found" "$SDK_DIAG"; then
+            cat "$SDK_DIAG"
+            echo "::error::Android Emulator has unresolved shared-library dependencies."
+            exit 5
+          fi
+          if ! {
+            echo "== emulator launcher version =="
             "$EMULATOR_BIN" -version
+            echo "== QEMU ARM64 engine version =="
             "$QEMU_BIN" --version
+            echo "== ADB version =="
             "$NEW_SDK/platform-tools/adb" version
+            echo "== Android ARM64 system image =="
             ls -la "$NEW_SDK/system-images/android-37.0/default/arm64-v8a"
-          } > "$RUNNER_TEMP/engineb-android-sdk-preview.txt" 2>&1
-          cat "$RUNNER_TEMP/engineb-android-sdk-preview.txt"
+          } >> "$SDK_DIAG" 2>&1; then
+            cat "$SDK_DIAG"
+            echo "::error::An Android SDK executable failed its version or payload check."
+            exit 5
+          fi
+          cat "$SDK_DIAG"
 
       - name: Boot Android Emulator Preview with QEMU 11 TCG and capture profile
         env:
