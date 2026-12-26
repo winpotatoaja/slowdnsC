@@ -44,7 +44,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	functions := table.Funcs()
+	functions := table.Funcs
 	sort.Slice(functions, func(i, j int) bool {
 		return functions[i].Entry < functions[j].Entry
 	})
