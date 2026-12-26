@@ -131,6 +131,35 @@ if [[ -n "${ENGINEB_APK_URL:-}" ]]; then
     *) echo "::error::ENGINEB_PROFILE_URI must start with ssh://."; exit 8 ;;
   esac
   EXPECTED_PROFILE_LABEL="$(printf '%s' "$ENGINEB_PROFILE_URI" | sed 's/.*#//')"
+
+  # Complete the app's first-run language gate before delivering ACTION_SEND.
+  adb -s "$SERIAL" shell monkey -p com.oneftunnel.app -c android.intent.category.LAUNCHER 1 \
+    > "$OUT_DIR/app-first-launch.txt" 2>&1 || true
+  sleep 5
+  adb -s "$SERIAL" shell uiautomator dump /sdcard/engineb-onboarding.xml \
+    > "$OUT_DIR/onboarding-dump.txt" 2>&1 || true
+  adb -s "$SERIAL" pull /sdcard/engineb-onboarding.xml "$OUT_DIR/onboarding-window.xml" \
+    >> "$OUT_DIR/onboarding-dump.txt" 2>&1 || true
+  if [[ -f "$OUT_DIR/onboarding-window.xml" ]] && grep -Fq 'languageIndonesianButton' "$OUT_DIR/onboarding-window.xml"; then
+    read -r TAP_X TAP_Y < <(python3 - "$OUT_DIR/onboarding-window.xml" <<'PY'
+import sys, xml.etree.ElementTree as ET
+root = ET.parse(sys.argv[1]).getroot()
+for node in root.iter("node"):
+    if node.attrib.get("resource-id", "").endswith(":id/languageIndonesianButton"):
+        left, top, right, bottom = map(int, node.attrib["bounds"].strip("[]").replace("][", ",").split(","))
+        print((left + right) // 2, (top + bottom) // 2)
+        break
+else:
+    raise SystemExit("Indonesian language button not found")
+PY
+)
+    adb -s "$SERIAL" shell input tap "$TAP_X" "$TAP_Y"
+    echo "first_run_language=Bahasa Indonesia" | tee "$OUT_DIR/onboarding-result.txt"
+    sleep 8
+  else
+    echo "first_run_language=picker-not-present" | tee "$OUT_DIR/onboarding-result.txt"
+  fi
+
   echo "Sending SSH SlowDNS profile to 1FTunnel via Android share intent (profile content redacted)."
   # Transfer via a private temporary file and base64 decode on-device so shell
   # metacharacters such as '&' and '#' never enter the adb command line.
