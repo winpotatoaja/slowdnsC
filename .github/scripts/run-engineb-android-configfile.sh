@@ -76,7 +76,12 @@ found = []
 for n in nodes:
     a = n.attrib
     if mode == "id":
-        ok = a.get("resource-id", "").endswith(needle)
+        resource_id = a.get("resource-id", "")
+        # Compare the exact final Android resource-id segment. endswith()
+        # incorrectly matched reconnectButton when asked for connectButton.
+        wanted_id = needle.rsplit("/", 1)[-1]
+        actual_id = resource_id.rsplit("/", 1)[-1]
+        ok = actual_id == wanted_id
     elif mode == "label":
         ok = a.get("text", "").strip().casefold() == want or a.get("content-desc", "").strip().casefold() == want
     elif mode == "contains":
@@ -85,9 +90,10 @@ for n in nodes:
         ok = False
     if not ok: continue
     target = n
-    while target is not None and target.attrib.get("clickable") != "true":
+    while target is not None and (target.attrib.get("clickable") != "true" or target.attrib.get("enabled") != "true"):
         target = parents.get(target)
-    if target is None: target = n
+    if target is None:
+        continue
     q = list(map(int, re.findall(r"\d+", target.attrib.get("bounds", ""))))
     if len(q) == 4 and q[2] > q[0] and q[3] > q[1]:
         found.append(((q[2]-q[0])*(q[3]-q[1]), (q[0]+q[2])//2, (q[1]+q[3])//2))
