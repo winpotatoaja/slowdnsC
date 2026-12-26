@@ -555,8 +555,72 @@ ACTUAL_SHA256="$(sha256sum "$OUT_DIR/Engine-B.apk" | awk '{print $1}')"
 EXPECTED_SHA256="518d5ff51d47542d7cb7f44f6ba9426aafcddcfb858ebb7954eec5c227214819"
 if [[ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]]; then echo "::error::APK SHA-256 mismatch."; exit 8; fi
 echo "official_apk_sha256_verified=true"
-adb -s "$SERIAL" install -r "$OUT_DIR/Engine-B.apk" | tee "$OUT_DIR/apk-install.txt"
+
+# The native app's own sandbox guard accepts the app only from an adopted
+# private-storage path (/mnt/expand/...). Prepare that supported Android
+# storage mode instead of patching or bypassing the check.
+adb -s "$SERIAL" shell sm set-force-adoptable true > "$OUT_DIR/adoptable-storage-force.txt" 2>&1
+ADOPT_DISK="$(adb -s "$SERIAL" shell sm list-disks 2>/dev/null | tr -d '\r' | awk '/^disk:/ { print $1; exit }')"
+if [[ -z "$ADOPT_DISK" ]]; then
+  echo "adoptable_storage_result=no_adoptable_disk"
+  adb -s "$SERIAL" shell sm list-disks > "$OUT_DIR/adoptable-storage-disks.txt" 2>&1 || true
+  echo "::error::The Android emulator exposes no adoptable storage disk; cannot satisfy the app's normal /mnt/expand installation context."
+  exit 17
+fi
+echo "adoptable_storage_disk_detected=true"
+echo "$ADOPT_DISK" > "$OUT_DIR/adoptable-storage-disk-id.txt"
+
+adb -s "$SERIAL" shell sm partition "$ADOPT_DISK" private > "$OUT_DIR/adoptable-storage-partition.txt" 2>&1 || {
+  cat "$OUT_DIR/adoptable-storage-partition.txt" >&2 || true
+  echo "::error::Could not partition the emulator's virtual storage as private adoptable storage."
+  exit 17
+}
+
+ADOPT_UUID=""
+for attempt in $(seq 1 45); do
+  adb -s "$SERIAL" shell sm list-volumes all > "$OUT_DIR/adoptable-storage-volumes.txt" 2>&1 || true
+  ADOPT_UUID="$(tr -d '\r' < "$OUT_DIR/adoptable-storage-volumes.txt" |
+    awk '$1 == "private" && $2 == "mounted" && $3 != "" && $3 != "null" { print $3; exit }')"
+  [[ -n "$ADOPT_UUID" ]] && break
+  sleep 2
+done
+if [[ -z "$ADOPT_UUID" ]]; then
+  echo "adoptable_storage_result=private_volume_not_mounted"
+  echo "::error::The private adopted volume did not reach the mounted state."
+  exit 17
+fi
+echo "adoptable_storage_private_volume_mounted=true"
+
+# Prefer installation directly to adopted storage. If adb install -s is not
+# honored by this Package Manager build, install normally and request the
+# supported PackageManager move operation.
+if ! adb -s "$SERIAL" install -r -s "$OUT_DIR/Engine-B.apk" > "$OUT_DIR/apk-install-adoptable.txt" 2>&1; then
+  echo "apk_install_to_adoptable=direct_install_failed"
+  adb -s "$SERIAL" install -r "$OUT_DIR/Engine-B.apk" > "$OUT_DIR/apk-install.txt" 2>&1 || {
+    cat "$OUT_DIR/apk-install.txt" >&2 || true
+    echo "::error::Official APK installation failed."
+    exit 18
+  }
+  adb -s "$SERIAL" shell pm move-package com.oneftunnel.app "$ADOPT_UUID"     > "$OUT_DIR/apk-move-to-adoptable.txt" 2>&1 || {
+      cat "$OUT_DIR/apk-move-to-adoptable.txt" >&2 || true
+      echo "::error::Package Manager could not move the official app to adopted private storage."
+      exit 18
+    }
+else
+  echo "apk_install_to_adoptable=direct_install_succeeded"
+fi
 rm -f "$OUT_DIR/Engine-B.apk"
+
+PACKAGE_APK_PATH="$(adb -s "$SERIAL" shell pm path com.oneftunnel.app |
+  tr -d '\r' | sed -n 's/^package://p' | head -n 1)"
+if [[ "$PACKAGE_APK_PATH" != /mnt/expand/* ]]; then
+  echo "apk_adoptable_path_verified=false"
+  printf 'reported_package_path=%s\n' "$PACKAGE_APK_PATH" > "$OUT_DIR/apk-package-path.txt"
+  echo "::error::Package Manager did not install the official app under /mnt/expand; stopping before app launch."
+  exit 18
+fi
+printf 'reported_package_path=%s\n' "$PACKAGE_APK_PATH" > "$OUT_DIR/apk-package-path.txt"
+echo "apk_adoptable_path_verified=true"
 
 : > "$OUT_DIR/android-permissions.txt"
 for permission in android.permission.POST_NOTIFICATIONS android.permission.CAMERA; do
