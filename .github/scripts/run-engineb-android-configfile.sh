@@ -177,8 +177,10 @@ def sanitize(text):
     for pattern, replacement in patterns:
         text = pattern.sub(replacement, text)
     return text
+anr_raw = os.path.join(out_dir,"android-last-anr.raw.txt")
 for src, dst in ((logcat_raw, os.path.join(out_dir,"logcat-redacted.txt")),
-                 (app_raw, os.path.join(out_dir,"app-internal-log-redacted.txt"))):
+                 (app_raw, os.path.join(out_dir,"app-internal-log-redacted.txt")),
+                 (anr_raw, os.path.join(out_dir,"android-last-anr-redacted.txt"))):
     if os.path.exists(src):
         with open(src,"r",encoding="utf-8",errors="replace") as f: content=f.read()
         with open(dst,"w",encoding="utf-8") as f: f.write(sanitize(content))
@@ -197,19 +199,45 @@ open(sys.argv[2],"w",encoding="utf-8").write(s)
 PY
   rm -f "$RUNNER_TEMP/connectivity.raw"
 }
+ANR_RECOVERY_COUNT=0
 dismiss_android_anr() {
-  for attempt in $(seq 1 8); do
-    ui_snapshot anr-check || return 0
-    if grep -Fq 'android:id/aerr_wait' "$OUT_DIR/anr-check.xml"; then
-      ui_tap id 'android:id/aerr_wait' anr-check || true
-      sleep 5
-    elif grep -Fq 'android:id/aerr_close' "$OUT_DIR/anr-check.xml"; then
-      ui_tap id 'android:id/aerr_close' anr-check || true
-      sleep 3
-    else
-      return 0
-    fi
-  done
+  ui_snapshot anr-check || return 0
+  if ! grep -Eq 'android:id/aerr_(wait|close)' "$OUT_DIR/anr-check.xml"; then
+    return 0
+  fi
+
+  ANR_RECOVERY_COUNT=$((ANR_RECOVERY_COUNT + 1))
+  echo "android_anr_dialog_detected=true"
+  echo "android_anr_recovery_attempt=$ANR_RECOVERY_COUNT"
+  adb -s "$SERIAL" shell dumpsys window windows 2>&1 |
+    grep -E 'mCurrentFocus|mFocusedApp|Window #[0-9]+' > "$OUT_DIR/anr-window-focus.txt" || true
+  adb -s "$SERIAL" shell dumpsys activity lastanr > "$OUT_DIR/android-last-anr.raw.txt" 2>&1 || true
+
+  # Never press "Wait": it leaves the ANR dialog over the app and stalls UI capture.
+  if grep -Fq 'android:id/aerr_close' "$OUT_DIR/anr-check.xml"; then
+    ui_tap id 'android:id/aerr_close' anr-check || {
+      adb -s "$SERIAL" shell input keyevent 4 >/dev/null 2>&1 || true
+    }
+  else
+    adb -s "$SERIAL" shell input keyevent 4 >/dev/null 2>&1 || true
+  fi
+  sleep 3
+
+  if [[ "$ANR_RECOVERY_COUNT" -gt 2 ]]; then
+    echo "::error::Android ANR dialog reappeared more than twice; stop blind retries and preserve diagnostics."
+    return 1
+  fi
+
+  # Close may have terminated the unresponsive app or launcher; relaunch the
+  # app under test explicitly and let logcat retain the ANR/crash evidence.
+  adb -s "$SERIAL" shell am force-stop com.google.android.apps.nexuslauncher >/dev/null 2>&1 || true
+  adb -s "$SERIAL" shell am start -W -n com.oneftunnel.app/.MainActivity > "$OUT_DIR/app-after-anr-recovery.txt" 2>&1 || {
+    echo "::error::1FTunnel could not relaunch after closing the Android ANR dialog."
+    return 1
+  }
+  sleep 5
+  ui_snapshot after-anr-recovery || true
+  echo "android_anr_dialog_closed=true"
 }
 
 # Use only the checked-out repository copy. Never print or upload backup bytes.
