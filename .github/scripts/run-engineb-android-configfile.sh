@@ -247,6 +247,43 @@ while [ "$i" -lt 700 ] && [ ! -e /data/local/tmp/engineb-native-monitor.stop ]; 
         grep -E "^(Name|Pid|PPid|Uid):" "$d/status" 2>/dev/null || true
         cat "$d/attr/current" 2>/dev/null || true
         readlink "$d/exe" 2>/dev/null || true
+        # Record only argument option names and executable basename. All
+        # positional values and option values (which may include keys,
+        # credentials, domains or tokens) are deliberately redacted.
+        echo "ARGV_BEGIN pid=$pid"
+        if [ -r "$d/cmdline" ]; then
+          tr "\000" "\n" < "$d/cmdline" 2>/dev/null |
+          awk '
+            NR == 1 {
+              n=$0
+              sub(/^.*\//, "", n)
+              printf "ARGV_EXEC=%s\n", n
+              next
+            }
+            /^-/ {
+              option=$0
+              sub(/=.*/, "", option)
+              printf "ARGV_OPTION=%s\n", option
+              next
+            }
+            {
+              printf "ARGV_VALUE=<REDACTED> length=%d\n", length($0)
+            }
+          ' || true
+        else
+          echo "ARGV_CAPTURE=unavailable"
+        fi
+        echo "ARGV_END pid=$pid"
+        # Environment variable names can reveal which runtime context is
+        # active; never capture any environment values.
+        echo "ENV_KEYS_BEGIN pid=$pid"
+        if [ -r "$d/environ" ]; then
+          tr "\000" "\n" < "$d/environ" 2>/dev/null |
+            sed "s/=.*//" | sort -u || true
+        else
+          echo "ENV_KEYS_CAPTURE=unavailable"
+        fi
+        echo "ENV_KEYS_END pid=$pid"
         echo "MAPS_BEGIN pid=$pid"
         grep -E "libdnstt\\.so|ndk_translation|memfd:exec|linker64|libc\\.so|libdl\\.so|liblog\\.so" "$d/maps" 2>/dev/null | head -n 32 || true
         echo "MAPS_END pid=$pid"
