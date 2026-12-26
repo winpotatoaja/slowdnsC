@@ -1,9 +1,6 @@
 name: Engine B Android QEMU emulator capture
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
