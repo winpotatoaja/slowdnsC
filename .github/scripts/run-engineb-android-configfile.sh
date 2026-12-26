@@ -178,7 +178,7 @@ adb -s "$SERIAL" root > "$OUT_DIR/adb-root.txt" 2>&1 || { echo "::error::Android
 adb -s "$SERIAL" wait-for-device
 ROOT_UID="$(adb -s "$SERIAL" shell id -u | tr -d '\r')"
 if [[ "$ROOT_UID" != "0" ]]; then echo "::error::Could not access the app-private import directory."; exit 10; fi
-APP_UID="$(adb -s "$SERIAL" shell cmd package list packages -U | sed -n 's/^package:com\\.oneftunnel\\.app uid:\\([0-9][0-9]*\\)$/\\1/p' | head -n1 | tr -d '\r')"
+APP_UID="$(adb -s "$SERIAL" shell cmd package list packages -U | awk '$1 == "package:com.oneftunnel.app" { sub(/^uid:/, "", $2); print $2; exit }' | tr -d '\r')"
 if [[ -z "$APP_UID" ]]; then echo "::error::Could not resolve 1FTunnel application UID."; exit 10; fi
 adb -s "$SERIAL" shell mkdir -p "$(dirname "$ANDROID_CONFIG")"
 adb -s "$SERIAL" push "$CONFIG_PATH" "$ANDROID_CONFIG" > "$OUT_DIR/config-push.txt"
