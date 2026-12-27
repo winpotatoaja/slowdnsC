@@ -923,3 +923,14 @@ A targeted GitHub source search found a public companion implementation and depl
 **Interpretation:** these sources make NK fallback the documented default for that companion implementation, while strict KK is an explicit opt-in. They are not authenticated access to the deployed server's environment, systemd unit, running binary, or logs, and the repositories have not been proven to be the exact source/build/configuration serving the test suffix. Therefore they do **not** establish that the live endpoint accepts NK, nor do they explain the C XQ REJECT. The leading app-lock hypothesis remains plausible but unconfirmed.
 
 **Next discriminating action:** obtain one server-side confirmation from the operator for the active endpoint: whether `SLOWDNS_APP_LOCK` is enabled and whether the running binary has the matching app public key. If the operator confirms it is disabled (or reports the server is running without app-lock keys), investigate the seq=1 transaction/retry/server XQ logs rather than switching blindly to KK. If strict mode is enabled, use only a separately provisioned authorized client identity. No live probe is justified until this policy is confirmed or an authorized KK identity is provided.
+
+## Raw DNS receive observability for the seq=1 gap — 2026-12-28
+
+The Run #6 live trace showed no correlated response for the initial DATA seq=1 DNS transaction, followed by an XQ REJECT on the later tail-probe/retransmission transaction. Before this change, the per-path UDP reader enqueued raw datagrams without recording socket-level arrival metadata; the log could not distinguish no datagram arriving from a datagram arriving but later being dropped or failing correlation/decoding.
+
+Commit [12cd996](https://github.com/winpotatoaja/slowdnsC/commit/12cd99652a179afd3a017e54dc3ba00081c17534) adds two trace-only events in `src/xq_tunnel.c` when `SC_XQ_TRACE=1`:
+
+- `XQTRACE RX_UDP`: emitted immediately after a UDP datagram is read, before queueing/correlation; records monotonic time, path, DNS ID, length, DNS flags, RCODE, answer count, and queue result. It deliberately omits the carrier QNAME and ClientID.
+- `XQTRACE DNS_EXPIRE`: emitted when an outstanding DNS correlation reaches its deadline; records DNS ID, whether it carried DATA, sequence, and age.
+
+No DNS/QTYPE/XQ/Noise wire bytes, retry policy, path selection or request lifetime behavior were changed. The scoped push-triggered source-integrated workflow was automatically queued for commit `12cd996`; its result is pending. Once that build passes, one instrumented live C attempt can determine whether the first seq=1 response is absent at the UDP socket, received but not correlated, or received and rejected by DNS/XQ decoding. This improves diagnosis but does not itself resolve the live server's NK/KK policy or pass M2.
