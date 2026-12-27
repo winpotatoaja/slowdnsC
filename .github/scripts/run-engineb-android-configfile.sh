@@ -28,6 +28,7 @@ APP_LOG_RAW="$RUNNER_TEMP/engineb-app-internal.raw"
 SERIAL=""
 PROCESS_MONITOR_PID=""
 POSTMORTEM_COLLECTED=false
+SSH_AUTH_FAILURE_AFTER_TRANSPORT=false
 mkdir -p "$OUT_DIR"
 
 adb_bounded() {
@@ -601,9 +602,14 @@ for src, dst in ((logcat_raw, os.path.join(out_dir,"logcat-redacted.txt")),
 print("logcat_redacted=" + str(os.path.exists(os.path.join(out_dir,"logcat-redacted.txt"))).lower())
 print("app_internal_log_redacted=" + str(os.path.exists(os.path.join(out_dir,"app-internal-log-redacted.txt"))).lower())
 PY
-  adb -s "$SERIAL" shell dumpsys activity services com.oneftunnel.app 2>&1 |
-    python3 -c 'import re,sys; s=sys.stdin.read(); s=re.sub(r"(?i)(password|passwd|slowdnskey|authorization|access[_ -]?token)(\s*[:=]\s*)[^\s,;]+",r"\1\2[REDACTED]",s); sys.stdout.write(s)' > "$OUT_DIR/app-services-redacted.txt" || true
-  adb -s "$SERIAL" shell dumpsys connectivity > "$RUNNER_TEMP/connectivity.raw" 2>&1 || true
+  if [[ "$SSH_AUTH_FAILURE_AFTER_TRANSPORT" == "true" ]]; then
+    echo "app_services_capture=skipped_after_ssh_authentication"
+    echo "connectivity_capture=skipped_after_ssh_authentication"
+  else
+    adb_bounded 12 shell dumpsys activity services com.oneftunnel.app 2>&1 |
+      python3 -c 'import re,sys; s=sys.stdin.read(); s=re.sub(r"(?i)(password|passwd|slowdnskey|authorization|access[_ -]?token)(\s*[:=]\s*)[^\s,;]+",r"\1\2[REDACTED]",s); sys.stdout.write(s)' > "$OUT_DIR/app-services-redacted.txt" || true
+    adb_bounded 12 shell dumpsys connectivity > "$RUNNER_TEMP/connectivity.raw" 2>&1 || true
+  fi
   python3 - "$RUNNER_TEMP/connectivity.raw" "$OUT_DIR/connectivity-redacted.txt" <<'PY'
 import re,sys
 s=open(sys.argv[1],encoding="utf-8",errors="replace").read()
@@ -611,7 +617,11 @@ s=re.sub(r'(?i)(password|passwd|slowdnskey|authorization|access[_ -]?token)(\s*[
 open(sys.argv[2],"w",encoding="utf-8").write(s)
 PY
   rm -f "$RUNNER_TEMP/connectivity.raw"
-  collect_postmortem
+  if [[ "$SSH_AUTH_FAILURE_AFTER_TRANSPORT" == "true" ]]; then
+    echo "postmortem_capture=skipped_after_ssh_authentication"
+  else
+    collect_postmortem
+  fi
 }
 collect_import_ui_diagnostics() {
   {
@@ -1994,13 +2004,12 @@ else
   echo "connection_state=no-connected-header-status" | tee -a "$OUT_DIR/profile-import-result.txt"
 fi
 
-adb -s "$SERIAL" shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity|ResumedActivity' > "$OUT_DIR/resumed-activity.txt" || true
-sleep 3
-stop_capture
-# Pull the exact pubkey to a private runner-temp file for the native ARM64 job.
-# It is intentionally outside OUT_DIR, so upload-artifact cannot expose it.
-if adb -s "$SERIAL" shell test -s /data/local/tmp/engineb-native-pubkey.raw >/dev/null 2>&1; then
-  if adb -s "$SERIAL" exec-out cat /data/local/tmp/engineb-native-pubkey.raw > "$RUNNER_TEMP/engineb-native-pubkey.txt" 2> "$OUT_DIR/native-pubkey-capture.stderr"; then
+# Stop the process monitor and transfer the exact public key immediately.
+# Keep it outside OUT_DIR: upload-artifact must never include the key material.
+stop_process_monitor
+if adb_bounded 8 shell test -s /data/local/tmp/engineb-native-pubkey.raw >/dev/null 2>&1; then
+  if adb_bounded 18 exec-out cat /data/local/tmp/engineb-native-pubkey.raw > "$RUNNER_TEMP/engineb-native-pubkey.txt" 2> "$OUT_DIR/native-pubkey-capture.stderr" &&
+     [[ -s "$RUNNER_TEMP/engineb-native-pubkey.txt" ]]; then
     chmod 600 "$RUNNER_TEMP/engineb-native-pubkey.txt"
     echo "native_pubkey_capture=success" | tee "$OUT_DIR/native-pubkey-capture-status.txt"
   else
@@ -2010,7 +2019,13 @@ if adb -s "$SERIAL" shell test -s /data/local/tmp/engineb-native-pubkey.raw >/de
 else
   echo "native_pubkey_capture=not_found" | tee "$OUT_DIR/native-pubkey-capture-status.txt"
 fi
-adb -s "$SERIAL" shell rm -f /data/local/tmp/engineb-native-pubkey.raw >/dev/null 2>&1 || true
+adb_bounded 8 shell rm -f /data/local/tmp/engineb-native-pubkey.raw >/dev/null 2>&1 || true
+
+# This activity dump is optional post-connect context; never let it block key capture.
+adb_bounded 12 shell dumpsys activity activities 2>&1 |
+  grep -E 'mResumedActivity|topResumedActivity|ResumedActivity' > "$OUT_DIR/resumed-activity.txt" || true
+sleep 2
+stop_capture
 finalize_diagnostics
 if grep -Eiq 'CANNOT LINK EXECUTABLE.*libdnstt\.so|liblog\.so.*EM_X86_64.*EM_AARCH64' "$OUT_DIR/logcat-redacted.txt" 2>/dev/null; then
   echo "native_exec_failure=wrong_abi_or_linker" | tee -a "$OUT_DIR/profile-import-result.txt"
