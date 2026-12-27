@@ -235,6 +235,8 @@ Classify its output in order: SVCB DNS response decoding → XQ ACK/DATA → Noi
 
 | Date | Milestone | Result |
 |---|---|---|
+| 2026-12-27 | M2 Android session capture | Run #70 confirmed the official app's `1F` / QTYPE64 SVCB carrier, XQ ACK for the 2-byte Noise prefix, a 48-byte server Noise response after the 48-byte client body, and progression to SSH authentication. Android evidence gate satisfied; C live gate remains open. |
+| 2026-12-27 | M2 C live workflow alignment | Commit `c69a173610f74f123904f208651935c42332439e` changes the manual C live workflow default from AUTO to Android-confirmed `1F` / QTYPE64, while retaining AUTO as an alternate. No live C result yet. |
 | 2026-12-25 | M0 | Confirmed Engine B protocol facts and evidence boundaries consolidated in this roadmap. |
 | 2026-12-25 | Pre-M1 baseline | C NK/KK reference interoperability, Python reference checks, smux keepalive, XQ runtime stress and runtime compile passed. Real Engine B authenticated handshake and SSH remain unverified. |
 | 2026-12-25 | M1 | Source parity audit completed. Prefix/body writes and persistent UDP pool match; runnable probe's NK-only selection, missing handshake cancellation, silent DNS/XQ decode failures, and experimental-only build wiring are recorded in [ENGINEB-XQ-SOURCE-PARITY-AUDIT.md](ENGINEB-XQ-SOURCE-PARITY-AUDIT.md). M2 is now active. |
