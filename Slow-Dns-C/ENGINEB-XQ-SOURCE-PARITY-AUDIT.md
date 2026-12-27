@@ -222,3 +222,21 @@ The current C `sd_xq_decode_svcb_rdata()` checks the same structural fields:
 This is a source-to-capture field-layout match, not yet proof that C accepts every Run #70 response end-to-end. The decoder must not be rewritten speculatively. The next integrated live C test must use the same suffix, matching server public key, and `1F` selector. Its runtime counters and XQ trace will identify whether any mismatch occurs in SVCB extraction, carrier unmasking, XQ parsing, ACK/sequence handling, or Noise authentication.
 
 Run #70 also confirms that the server accepted the official app's separate 2-byte prefix and 48-byte Noise body as XQ seq=0 and seq=1, respectively, and sent a 48-byte second Noise flight. The old C REJECT trace used an earlier endpoint/AUTO path and should not be compared as though it were captured against the same active-profile vector.
+
+
+## Run #6 live C result — initial XQ sequence accepted, Noise body rejected (2026-12-27)
+
+[Run #6](https://github.com/winpotatoaja/slowdnsC/actions/runs/52141846186) used commit `950b7a8beeb274b7aa0584b191eb346da57e17a3`, QTYPE 64/SVCB, resolver `1.1.1.1`, and one persistent UDP path.
+
+The trace now confirms the control-first correction on the wire:
+
+- C sent COUNTER-only control, counter 1 / flags `0x10`; the server returned a valid control response and C opened the gate.
+- C sent DATA seq=0, counter 2, payload `00 30`; the server returned ACK=1.
+- C sent DATA seq=1, counter 3, with a 48-byte Noise message body.
+- No response correlated to the first seq=1 DNS transaction appears in the workflow log. Its retry/tail probe (counter 4, same seq=1) received a successful DNS/SVCB response whose XQ packet carried REJECT `0x04`.
+
+The resulting failure is terminal XQ REJECT while the Noise client waits for its responder message. Noise authentication, smux, and SSH were not reached. Build and preflight succeeded. The prior initial DATA seq=0 ordering defect is therefore no longer the active blocker.
+
+The APK identity audit in [ENGINEB-XQ-NOISE-APPLOCK-FINDINGS.md](ENGINEB-XQ-NOISE-APPLOCK-FINDINGS.md) establishes that the inspected v0.7.26 build enables app-lock on its normal XQ path and selects KK when the baked client identity is present. The C probe used NK and does not have that separate client identity. This is the leading explanation for the server rejecting the Noise body, but the generic XQ REJECT does not identify its cause and the missing first transaction response leaves retry/endpoint behavior as another possible factor. The deployed server's strict-app-lock/fallback setting is not visible from this client trace.
+
+No QTYPE, SVCB decoder, DNS envelope, XQ counter, retry, or Noise framing change is justified by this result alone. The next parity gate is to establish from authorized server-side diagnostics whether anonymous NK fallback is enabled; otherwise a KK test requires a matching client identity obtained through legitimate provisioning. Never substitute the server public key or extract/reconstruct the APK identity.
