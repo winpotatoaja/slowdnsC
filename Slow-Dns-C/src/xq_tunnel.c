@@ -435,7 +435,7 @@ static void *sd_xq_udp_path_reader_main(void *context) {
                                          (unsigned int)response[7])
                         : 0u;
                     fprintf(stderr,
-                            "XQTRACE RX_UDP mono_ns=%llu path=%zu dns_id=%u dns_len=%zd dns_flags=0x%04x rcode=%u an=%u enqueue=%d\\n",
+                            "XQTRACE RX_UDP mono_ns=%llu path=%zu dns_id=%u dns_len=%zd dns_flags=0x%04x rcode=%u an=%u enqueue=%d\n",
                             (unsigned long long)received_at_ns, path->index,
                             response_id, received, dns_flags,
                             dns_flags & 0x0fu, answer_count, enqueue_result);
@@ -1496,11 +1496,10 @@ static size_t sd_xq_pipeline_refresh(
                 uint64_t age_ns = now_ns >= request->sent_at_ns
                                       ? now_ns - request->sent_at_ns : 0u;
                 fprintf(stderr,
-                        "XQTRACE DNS_EXPIRE mono_ns=%llu dns_id=%u has_data=%d seq=%u age_ms=%llu path_mask=0x%04x\\n",
+                        "XQTRACE DNS_EXPIRE mono_ns=%llu dns_id=%u has_data=%d seq=%u age_ms=%llu\n",
                         (unsigned long long)now_ns,
                         (unsigned int)request->dns_id, request->has_data,
                         (unsigned int)request->sequence,
-                        (unsigned long long)(age_ns / UINT64_C(1000000)),
                         (unsigned long long)(age_ns / UINT64_C(1000000)));
             }
             sd_xq_tunnel_add_pending_send_work(t, 1u);
