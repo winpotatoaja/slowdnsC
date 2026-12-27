@@ -93,6 +93,21 @@ ui_snapshot() {
     echo "ui_snapshot_dump_failed tag=$tag"
     return 1
   fi
+  # A successful adb exit does not mean that UiAutomation produced a hierarchy.
+  # On this ARM64 TCG guest, a System UI ANR returned exit 0 with:
+  # "ERROR: null root node returned by UiTestAutomationBridge."
+  # Detect that condition before trying pull/exec-out so it is not mislabeled
+  # as an ADB transport failure.
+  if grep -Fq 'ERROR: null root node returned by UiTestAutomationBridge.' "$OUT_DIR/$tag-dump.txt"; then
+    echo "ui_snapshot_hierarchy_unavailable=ui_test_automation_null_root tag=$tag"
+    return 1
+  fi
+  if ! adb_bounded 10 shell test -s "$remote" > "$OUT_DIR/$tag-remote-file-check.txt" 2>&1; then
+    echo "ui_snapshot_remote_xml_missing tag=$tag"
+    cat "$OUT_DIR/$tag-dump.txt" 2>/dev/null || true
+    adb_bounded 10 shell ls -l "$remote" > "$OUT_DIR/$tag-remote-file.txt" 2>&1 || true
+    return 1
+  fi
   if ! adb_bounded 30 pull "$remote" "$raw" > "$OUT_DIR/$tag-pull.txt" 2>&1; then
     echo "ui_snapshot_pull_failed tag=$tag"
     rm -f "$raw"
@@ -638,35 +653,61 @@ dismiss_android_anr() {
   ANR_RECOVERY_COUNT=$((ANR_RECOVERY_COUNT + 1))
   echo "android_anr_dialog_detected=true"
   echo "android_anr_recovery_attempt=$ANR_RECOVERY_COUNT"
+  ANR_TITLE="$(python3 - "$OUT_DIR/anr-check.xml" <<'PY'
+import sys, xml.etree.ElementTree as ET
+root = ET.parse(sys.argv[1]).getroot()
+for node in root.iter("node"):
+    if node.attrib.get("resource-id") == "android:id/alertTitle":
+        print(node.attrib.get("text", "").strip())
+        break
+PY
+)"
+  echo "android_anr_dialog_title=${ANR_TITLE:-unknown}"
   adb -s "$SERIAL" shell dumpsys window windows 2>&1 |
     grep -E 'mCurrentFocus|mFocusedApp|Window #[0-9]+' > "$OUT_DIR/anr-window-focus.txt" || true
   adb -s "$SERIAL" shell dumpsys activity lastanr > "$OUT_DIR/android-last-anr.raw.txt" 2>&1 || true
 
-  # Never press "Wait": it leaves the ANR dialog over the app and stalls UI capture.
-  if grep -Fq 'android:id/aerr_close' "$OUT_DIR/anr-check.xml"; then
-    ui_tap id 'android:id/aerr_close' anr-check || {
-      adb -s "$SERIAL" shell input keyevent 4 >/dev/null 2>&1 || true
-    }
-  else
-    adb -s "$SERIAL" shell input keyevent 4 >/dev/null 2>&1 || true
-  fi
-  sleep 3
-
-  if [[ "$ANR_RECOVERY_COUNT" -gt 2 ]]; then
-    echo "::error::Android ANR dialog reappeared more than twice; stop blind retries and preserve diagnostics."
+  # The dialog can belong to System UI, the launcher, or 1FTunnel. Never tap
+  # "Close app" by a generic resource ID: that can kill a critical Android
+  # process and create a restart/ANR loop. Wait preserves the unidentified
+  # process and lets it recover; if Wait is unavailable, stop safely.
+  if ! grep -Fq 'android:id/aerr_wait' "$OUT_DIR/anr-check.xml"; then
+    collect_import_ui_diagnostics
+    echo "::error::Android ANR dialog has no safe Wait action; refusing to close an unidentified process."
     return 1
   fi
-
-  # Close may have terminated the unresponsive app or launcher; relaunch the
-  # app under test explicitly and let logcat retain the ANR/crash evidence.
-  adb -s "$SERIAL" shell am force-stop com.google.android.apps.nexuslauncher >/dev/null 2>&1 || true
-  adb -s "$SERIAL" shell am start -W -n com.oneftunnel.app/.MainActivity > "$OUT_DIR/app-after-anr-recovery.txt" 2>&1 || {
-    echo "::error::1FTunnel could not relaunch after closing the Android ANR dialog."
+  if ! ui_tap id 'android:id/aerr_wait' anr-check; then
+    collect_import_ui_diagnostics
+    echo "::error::Could not select Wait on the Android ANR dialog; refusing to close an unidentified process."
     return 1
-  }
-  sleep 5
-  ui_snapshot after-anr-recovery || true
-  echo "android_anr_dialog_closed=true"
+  fi
+  echo "android_anr_recovery_action=wait"
+
+  # Give the stalled process time to recover, then verify that UiAutomation
+  # can again inspect the foreground window. Retry Wait only if the same ANR
+  # dialog is still visible; never force-stop or relaunch another package.
+  for attempt in $(seq 1 3); do
+    sleep 5
+    local retry_tag="after-anr-wait-$attempt"
+    if ! ui_snapshot "$retry_tag"; then
+      echo "android_anr_ui_snapshot_retry=$attempt"
+      continue
+    fi
+    if grep -Eq 'android:id/aerr_(wait|close)' "$OUT_DIR/$retry_tag.xml"; then
+      if grep -Fq 'android:id/aerr_wait' "$OUT_DIR/$retry_tag.xml"; then
+        ui_tap id 'android:id/aerr_wait' "$retry_tag" || break
+        echo "android_anr_recovery_action=wait_retry"
+        continue
+      fi
+      break
+    fi
+    echo "android_anr_ui_recovered=true"
+    return 0
+  done
+
+  collect_import_ui_diagnostics
+  echo "::error::Android ANR did not recover after bounded Wait attempts; preserving the app and system state."
+  return 1
 }
 
 # Use only the checked-out repository copy. Never print or upload backup bytes.
