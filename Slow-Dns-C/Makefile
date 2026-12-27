@@ -168,7 +168,7 @@ build/engineb-xq-probe-test: src/engineb_xq_probe.c src/engineb_xq_session.c src
 
 # Explicit opt-in end-to-end loopback test; intentionally excluded from all/test.
 test-engineb-xq-integration: build/engineb-xq-probe-test
-	./tests/run_engineb_xq_dns_smux_interop.sh
+	sh ./tests/run_engineb_xq_dns_smux_interop.sh
 
 clean:
 	rm -rf build
