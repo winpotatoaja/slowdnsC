@@ -171,7 +171,7 @@ jobs:
             echo "== ADB version =="
             "$NEW_SDK/platform-tools/adb" version
             echo "== Android ARM64 system image =="
-            ls -la "$NEW_SDK/system-images/android-35.0/default/arm64-v8a"
+            ls -la "$NEW_SDK/system-images/android-35/default/arm64-v8a"
           } >> "$SDK_DIAG" 2>&1; then
             cat "$SDK_DIAG"
             echo "::error::An Android SDK executable failed its version or payload check."
