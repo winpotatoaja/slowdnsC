@@ -1411,3 +1411,19 @@ A focused source read of the companion AppLock control flow and the current C ca
 **Implementation decision:** no speculative change to `noise.c`, XQ framing, or the existing KK key loader is justified. Do not extract/reconstruct the official app private identity or repeat random live KK probes.
 
 **Next useful validation:** build one integrated local/reference XQ responder that is configured with the public half of a test-only C keypair, then run the production C XQ → Noise_KK → smux handoff against it. This would close the local integration gap, but not the real-server authorization gate. Real-server KK still requires a client identity explicitly accepted by the server operator, or confirmed NK fallback.
+
+## Local integrated DNS/XQ/Noise/smux harness — 2026-12-28
+
+**Status: HARNESS ADDED; execution result not yet verified.**
+
+A manual-only local integration harness has been added to test the actual C XQ runtime through an independent responder, without contacting the production Engine B endpoint:
+
+- \`tests/engineb_xq_dns_smux_server.go\` is a loopback UDP DNS responder. It parses the C client's DNS QNAME, joins the Base32 labels, reverses the XQ carrier mask, parses XQ packets, and returns QTYPE 64/SVCB answers carrying private SvcParam key 65280.
+- The responder uses the independent \`github.com/flynn/noise\` NK implementation to authenticate the C Noise M1 and produce M2.
+- It then decrypts the Noise transport record, parses smux v2, and returns a synthetic \`SSH-2.0-EngineB-Local-Test\` banner on the client stream. It verifies the probe's SSH identification but does not perform SSH authentication.
+- The test-only probe is compiled with \`SD_XQ_TESTING\` so the real C runtime can use \`SD_XQ_TEST_DNS_PORT=15353\`; the production binary and default UDP port remain unchanged.
+- The runner asserts that the responder receives DATA seq=1 as a 48-byte Noise message split into DNS QNAME labels \`63+40\`, authenticates NK, emits M2, receives smux stream 1 and sees the SSH identification.
+- Run manually from the repository root with \`make -C Slow-Dns-C test-engineb-xq-integration\`, or start the manual workflow [Engine B local XQ DNS Noise smux integration](https://github.com/winpotatoaja/slowdnsC/actions/workflows/engineb-xq-local-integration.yml).
+
+This harness is a diagnostic integration gate for the C carrier/stream/Noise/smux composition. It is **not** evidence of compatibility with the live Engine B server, does not establish the production server's AppLock policy, and does not replace M5's real-server acceptance gate. The workflow is intentionally \`workflow_dispatch\` only and is not included in the default \`make test\` target.
+
