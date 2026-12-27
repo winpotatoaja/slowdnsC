@@ -608,6 +608,20 @@ for attempt in $(seq 1 90); do
   sleep 2
 done
 if [[ "$BOOTED" != "1" ]]; then echo "::error::Android emulator did not finish booting."; exit 5; fi
+# Fallback for a slow settings-provider startup; workflow writes this as soon as
+# ADB appears so the setting is stored before the first system_server Watchdog.
+WATCHDOG_TIMEOUT_MS=300000
+WATCHDOG_TIMEOUT_VALUE="$(adb_bounded 15 shell settings get global system_server_watchdog_timeout_ms 2>/dev/null | tr -d '\r' || true)"
+if [[ "$WATCHDOG_TIMEOUT_VALUE" != "$WATCHDOG_TIMEOUT_MS" ]]; then
+  adb_bounded 15 shell settings put global system_server_watchdog_timeout_ms "$WATCHDOG_TIMEOUT_MS" > "$OUT_DIR/watchdog-timeout-setting-script.txt" 2>&1 || true
+  WATCHDOG_TIMEOUT_VALUE="$(adb_bounded 15 shell settings get global system_server_watchdog_timeout_ms 2>/dev/null | tr -d '\r' || true)"
+fi
+echo "android_watchdog_timeout_ms=$WATCHDOG_TIMEOUT_VALUE"
+if [[ "$WATCHDOG_TIMEOUT_VALUE" == "$WATCHDOG_TIMEOUT_MS" ]]; then
+  echo "android_watchdog_timeout_setting_verified=true"
+else
+  echo "::warning::Could not verify the extended system-server Watchdog timeout from the capture script."
+fi
 {
   echo "serial=$SERIAL"
   echo "android_release=$(adb -s "$SERIAL" shell getprop ro.build.version.release | tr -d '\r')"
