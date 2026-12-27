@@ -7,6 +7,14 @@ on:
         description: "Exact slowdns nameserver suffix from the active Engine B profile (without trailing dot)"
         required: true
         type: string
+      record_type:
+        description: "Engine B record selector observed in the official Android session (1F = QTYPE 64/SVCB); AUTO is TXT then NULL discovery"
+        required: true
+        type: choice
+        options:
+          - "1F"
+          - "AUTO"
+        default: "1F"
       # SERVER_PUBKEY is read from the existing repository Actions secret.
       resolvers:
         description: "Comma-separated DNS resolver IPs"
@@ -31,8 +39,13 @@ jobs:
           SLOWDNS_SUFFIX: ${{ inputs.slowdns_suffix }}
           SERVER_PUBKEY: ${{ secrets.SERVER_PUBKEY }}
           RESOLVERS: ${{ inputs.resolvers }}
+          RECORD_TYPE: ${{ inputs.record_type }}
         run: |
           set -euo pipefail
+          case "${RECORD_TYPE}" in
+            1F|AUTO) ;;
+            *) echo "::error::Unsupported Engine B record selector."; exit 2 ;;
+          esac
           python3 - "${SLOWDNS_SUFFIX}" "${SERVER_PUBKEY}" <<'PY'
           import re
           import sys
@@ -57,6 +70,12 @@ jobs:
             echo "::error::At least one DNS resolver is required."
             exit 2
           fi
+          echo "Engine B record selector: ${RECORD_TYPE}"
+          if [ "${RECORD_TYPE}" = "1F" ]; then
+            echo "Carrier mapping: 1F = QTYPE 64/SVCB (confirmed by official Android Run #70)."
+          else
+            echo "Carrier mapping: AUTO = sequential TXT then NULL discovery."
+          fi
           echo "Noise mode: nk (profile-only; no client private key required)"
           echo "Resolvers: ${RESOLVERS}"
           echo "The public key value is intentionally not printed."
@@ -67,6 +86,7 @@ jobs:
       - name: Inspect supplied Engine B DNS suffix and gate live session
         env:
           SLOWDNS_SUFFIX: ${{ inputs.slowdns_suffix }}
+          RECORD_TYPE: ${{ inputs.record_type }}
           RESOLVERS: ${{ inputs.resolvers }}
         run: |
           set -euo pipefail
@@ -81,8 +101,25 @@ jobs:
           echo "===== Delegation trace ====="
           dig +trace "${suffix}" NS +time=3 +tries=1 || true
 
-          carrier_found=0
-          for resolver in "${resolver_list[@]}"; do
+          if [ "${RECORD_TYPE}" = "1F" ]; then
+            # Run #70 captured the official Android app using the ordinary
+            # XQ carrier label "0", QTYPE 64/SVCB, and private SvcParam 65280.
+            # AUTO's random TXT/NULL discovery QNAME has no carrier label "0"
+            # and is not a valid preflight for this explicit record selector.
+            echo "Android-confirmed carrier selected: 1F / QTYPE 64 / SVCB."
+            echo "AUTO TXT/NULL preflight intentionally skipped for 1F."
+            for resolver in "${resolver_list[@]}"; do
+              resolver="$(printf '%s' "${resolver}" | xargs)"
+              [ -n "${resolver}" ] || continue
+              echo "===== Resolver ${resolver}: suffix NS/A/SOA (diagnostic only) ====="
+              for rr_type in NS A SOA; do
+                dig @"${resolver}" "${suffix}" "${rr_type}" \
+                  +time=3 +tries=1 +bufsize=4096 +noall +comments +answer +authority +additional || true
+              done
+            done
+          else
+            carrier_found=0
+            for resolver in "${resolver_list[@]}"; do
             resolver="$(printf '%s' "${resolver}" | xargs)"
             [ -n "${resolver}" ] || continue
             echo "===== Resolver ${resolver}: suffix NS/A/SOA ====="
@@ -123,12 +160,14 @@ jobs:
             echo "::error::No exact one-answer NOERROR carrier response was found for AUTO TXT or NULL. The native Noise/smux probe is intentionally skipped."
             exit 20
           fi
-          echo "DNS preflight found a candidate carrier response; starting the native C session is permitted."
+            echo "DNS preflight found a candidate AUTO carrier response; starting the native C session is permitted."
+          fi
 
       - name: Run one live Engine B C session
         env:
           SERVER_PUBKEY: ${{ secrets.SERVER_PUBKEY }}
           SLOWDNS_SUFFIX: ${{ inputs.slowdns_suffix }}
+          RECORD_TYPE: ${{ inputs.record_type }}
           RESOLVERS: ${{ inputs.resolvers }}
         run: |
           set -euo pipefail
@@ -137,7 +176,7 @@ jobs:
             "${RESOLVERS}"
             "${suffix}"
             "${SERVER_PUBKEY}"
-            "AUTO"
+            "${RECORD_TYPE}"
             --noise-mode nk
             --noise-timeout-ms 60000
           )
