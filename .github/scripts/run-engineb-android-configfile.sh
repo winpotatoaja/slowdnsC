@@ -710,6 +710,38 @@ if [[ "$MOUNT_SERVICE_READY" != "true" ]]; then
 fi
 echo "adoptable_storage_mount_service_ready=true"
 
+# The remaining storage checks inspect /sys/block/dm-* and may need to read
+# SELinux labels that Android 17 denies to the regular adb shell UID (2000).
+# This userdebug emulator already requires adb root later to stage the backup
+# inside the app sandbox, so enable it once before touching adoptable storage.
+if ! adb_bounded 30 root > "$OUT_DIR/adb-root-adoptable.txt" 2>&1; then
+  cat "$OUT_DIR/adb-root-adoptable.txt" >&2 || true
+  echo "::error::Android emulator does not allow adb root for adopted-storage verification."
+  exit 17
+fi
+cat "$OUT_DIR/adb-root-adoptable.txt"
+if ! adb_bounded 60 wait-for-device > "$OUT_DIR/adb-root-adoptable-wait.txt" 2>&1; then
+  cat "$OUT_DIR/adb-root-adoptable-wait.txt" >&2 || true
+  echo "::error::ADB did not reconnect after restarting adbd as root."
+  exit 17
+fi
+ROOT_UID=""
+ADB_ROOT_READY=false
+for attempt in $(seq 1 30); do
+  ROOT_UID="$(adb_bounded 10 shell id -u 2>/dev/null | tr -d '\r' || true)"
+  if [[ "$ROOT_UID" == "0" ]]; then
+    ADB_ROOT_READY=true
+    break
+  fi
+  sleep 1
+done
+if [[ "$ADB_ROOT_READY" != "true" ]]; then
+  echo "adb_root_uid=\${ROOT_UID:-unavailable}"
+  echo "::error::adbd restarted but adb shell did not become uid 0 before storage verification."
+  exit 17
+fi
+echo "android_adb_root_ready=true"
+
 # Set virtual disk once. The framework queues its vold reset asynchronously;
 # do not issue set-virtual-disk false or another storage debug-flag reset.
 # A timed-out ADB client is not proof the framework operation did not run:
@@ -764,7 +796,7 @@ find_adoptable_disk() {
   if ! adb_bounded 20 shell sm list-disks adoptable > "$OUT_DIR/adoptable-storage-disks-adoptable.txt" 2>&1; then
     return 1
   fi
-  if ! adb_bounded 25 shell dumpsys mount > "$OUT_DIR/adoptable-storage-framework-disk-info.txt" 2>&1; then
+  if ! adb_bounded 25 shell dumpsys mount 2>&1 | tr -d '\r' > "$OUT_DIR/adoptable-storage-framework-disk-info.txt"; then
     return 1
   fi
 
@@ -1005,7 +1037,7 @@ if [[ "$VOLUME_READY" != "true" ]]; then
     echo "storage_device_mapper:"
     adb_bounded 15 shell dmsetup ls --tree 2>&1 || true
     echo "storage_dm_sysfs_holders:"
-    adb_bounded 15 shell 'for d in /sys/block/dm-*; do
+    adb_bounded 45 shell 'for d in /sys/block/dm-*; do
       [ -e "$d" ] || continue
       echo "DEVICE=$d"
       cat "$d/dm/name" 2>/dev/null || true
@@ -1013,7 +1045,7 @@ if [[ "$VOLUME_READY" != "true" ]]; then
       for s in "$d"/slaves/*; do [ -e "$s" ] && echo "SLAVE=$s"; done
     done' 2>&1 || true
     echo "storage_loop_sysfs_holders:"
-    adb_bounded 15 shell 'for d in /sys/block/loop*; do
+    adb_bounded 45 shell 'for d in /sys/block/loop*; do
       [ -e "$d" ] || continue
       echo "DEVICE=$d"
       cat "$d/loop/backing_file" 2>/dev/null || true
@@ -1225,10 +1257,13 @@ fi
 
 # Stage the native backup inside 1FTunnel's private app sandbox, not shared Downloads.
 # This is only an import staging file; 1FTunnel must parse it and persist the profile itself.
-adb -s "$SERIAL" root > "$OUT_DIR/adb-root.txt" 2>&1 || { echo "::error::Android emulator does not allow root staging."; exit 10; }
-adb -s "$SERIAL" wait-for-device
-ROOT_UID="$(adb -s "$SERIAL" shell id -u | tr -d '\r')"
-if [[ "$ROOT_UID" != "0" ]]; then echo "::error::Could not access the app-private import directory."; exit 10; fi
+ROOT_UID="$(adb_bounded 10 shell id -u 2>/dev/null | tr -d '\r' || true)"
+if [[ "$ROOT_UID" != "0" ]]; then
+  echo "app_import_adb_root_uid=\${ROOT_UID:-unavailable}"
+  echo "::error::ADB root was lost before staging the backup inside the app-private directory."
+  exit 10
+fi
+echo "android_adb_root_reused_for_profile_import=true"
 APP_UID="$(adb -s "$SERIAL" shell cmd package list packages -U | awk '$1 == "package:com.oneftunnel.app" { sub(/^uid:/, "", $2); print $2; exit }' | tr -d '\r')"
 if [[ -z "$APP_UID" ]]; then echo "::error::Could not resolve 1FTunnel application UID."; exit 10; fi
 capture_runtime_metadata
