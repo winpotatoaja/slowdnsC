@@ -232,3 +232,24 @@ The companion server's [AppLock policy](https://github.com/BeatricKiersten/slow/
 Do not extract or reconstruct the official APK's private identity, attempt to bypass the signer/sandbox restrictions, or send an arbitrary client key. Do not repeat the identical NK probe or alter XQ/Noise framing without new server-side or packet-level evidence. No production C code was modified.
 
 The user has confirmed that the SSH account in the test profile is expired. Stop SSH credential testing; keep the investigation at the DNS/XQ/Noise transport layer.
+
+
+## C live NK via Cloudflare recursive resolver — same XQ REJECT boundary — 2026-12-28
+
+[Run #1 / 52182939462](https://github.com/winpotatoaja/slowdnsC/actions/runs/52182939462) rebuilt the native C probe successfully and repeated the profile-key Noise_NK session using Cloudflare recursive DNS `1.1.1.1:53`, QTYPE 64/SVCB (`1F`), suffix `ns-sgt.vipreem.my.id`, one path, and the same supplied profile server public-key fixture. No SSH credentials or client static key were used.
+
+Observed sequence:
+1. Recursive DNS returned a valid NOERROR SVCB response for the XQ control query; XQ gate opened.
+2. Client DATA seq=0 containing the two-byte Noise length prefix `00 30` received cumulative ACK=1.
+3. Client DATA seq=1 containing the 48-byte Noise_NK first flight was retransmitted.
+4. The corresponding recursive-DNS SVCB response decoded to XQ flags `0x04` (REJECT). C then failed while waiting for the responder Noise message. No smux or SSH banner was reached.
+
+### Interpretation
+
+The direct-authority C NK run and this Cloudflare-recursive C NK run reach the same boundary: control succeeds, seq=0 is ACKed, and seq=1 is rejected. This makes the choice between direct authoritative DNS and the tested recursive resolver an unlikely explanation for the observed rejection. The recursive resolver successfully transported ordinary Engine B SVCB/XQ responses, so the failure is not simply inability to query the zone through a recursive resolver.
+
+This still does **not** prove that the deployed server has strict `SLOWDNS_APP_LOCK` enabled. The XQ REJECT is a generic protocol-level response with no policy reason. Strict AppLock rejecting anonymous NK remains consistent with the official-client identity findings, but server-side runtime configuration or an authorized KK session is needed to establish that cause. No KK packet was sent because no authorized C client identity is provisioned.
+
+No production C protocol/framing code was modified. Do not repeat the same NK probe against another ordinary resolver or alter XQ/Noise framing without new distinguishing evidence. Next gate remains external: operator confirmation of server AppLock/NK fallback policy, or an operator-provisioned C static identity whose public key is accepted by the server. Keep the work focused on DNS/XQ/Noise; the SSH account is confirmed expired and does not need further authentication tests.
+
+The temporary push trigger for this diagnostic workflow was removed immediately after the run started; `.github/workflows/engineb-c-live-recursive-resolver.yml` is now manual-only (`workflow_dispatch`).
