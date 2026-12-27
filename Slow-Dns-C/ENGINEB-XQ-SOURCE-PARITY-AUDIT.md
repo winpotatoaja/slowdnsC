@@ -1,6 +1,6 @@
 # Engine B XQ Source Parity Audit — M1
 
-**Audit date:** 2026-12-25  
+**Audit date:** 2026-12-27  
 **Repository / branch:** `winpotatoaja/slowdnsC` / `main`  
 **Scope:** native C Engine B XQ path only. This is a source audit, not a live interoperability result.
 
@@ -38,6 +38,7 @@ Status meanings:
 | Noise IK support | **NOT REQUIRED / NOT IMPLEMENTED** | `src/noise.c`, `include/noise.h`, Engine B app-lock findings | The inspected build's conditional pattern is KK, not IK. Do not spend work implementing IK based on the earlier mistaken label. The target pattern to support is NK plus conditional KK. |
 | Noise handshake deadline/cancellation | **IMPLEMENTED — CI PASS (Run #24)** | `src/engineb_xq_session.c`; `src/xq_tunnel.c`: `sd_xq_tunnel_shutdown()`, `sd_xq_tunnel_read_bytes()` | Handshake runs in a worker with a 60-second default deadline (maximum 10 minutes). Timeout shuts down XQ, broadcasts the read/write conditions, joins the worker, then releases transport and key copies. The worker remains owned until `pthread_join` succeeds. Integrated compile/runtime validation passed in [Run #24](https://github.com/winpotatoaja/slowdnsC/actions/runs/51798284064). |
 | DNS response failure classification | **IMPLEMENTED — CI PASS (Run #24)** | `src/xq_tunnel.c`: `sd_xq_process_answer()`, `sd_xq_log_response_diagnostics()` | Correlated responses now increment bounded counters for RCODE, TC, decoder rejection, empty carrier, invalid XQ packet and REJECT, summarized on close. Invalid replies remain unaccepted and pending requests keep existing retry/expiry behavior. Decoder rejection includes name/owner/type/RDATA/envelope issues; QCLASS is intentionally not checked by the native-compatible decoder. CI validation passed in [Run #24](https://github.com/winpotatoaja/slowdnsC/actions/runs/51798284064). |
+| SVCB/HTTPS answer extraction for QTYPE 64/65 | **MATCH at observed field-layout level; C live path pending** | `src/xq_dns_response.c`: `sd_xq_decode_svcb_rdata()`, QTYPE 64/65 branch | The C decoder expects an SVCB RDATA with root target name and private SvcParam key 65280, then extracts that parameter's exact value bytes. Run #70's official Android PCAP shows QTYPE64 responses with that same SvcParam key and XQ bytes. This supports the source-level decoder contract; the next C live `1F` run must still prove that the full C response→XQ dispatcher accepts the active server's vectors. |
 | AUTO discovery diagnostics | **IMPLEMENTED — INTEGRATED VALIDATION PENDING** | `src/xq_tunnel.c`: `sd_xq_select_auto_qtype()`, `sd_xq_auto_send_probe()`, `sd_xq_log_auto_probe_summary()` | AUTO now reports per-candidate UDP send success/failure, response datagrams and paths, matching/unmatched DNS IDs, RCODE, TC, DNS section counts and decoder rejection. This closes the observability gap where AUTO timed out before the normal XQ receive counters were active. Query bytes and acceptance behavior are unchanged. |
 | smux handoff after Noise authentication | **MATCH at composition level** | `src/engineb_xq_session.c`: `sd_engineb_xq_session_open_internal()`; `src/smux_session.c` | The session creates smux only after the Noise handshake succeeds and transports smux frames through the Noise adapter over XQ. The integrated real-server path has not passed. |
 | Full local TCP forwarder / production CLI | **NOT IMPLEMENTED** | `src/engineb_xq_probe.c`; `Makefile` | Current executable is an SSH-banner probe: it opens one smux stream, sends a client SSH identification string and checks the returned server identification. It is not a persistent local TCP listener/forwarder carrying a complete SSH client session. Implement the actual service runtime after transport gates. |
@@ -195,3 +196,19 @@ The C AUTO builder now emits 28 characters, sets the DNS label-length octet to 2
 The exact C decoder accepts TXT RDATA `00` as a valid zero-length TXT character-string and returns a successful zero-byte decoded result. The AUTO selector checks only successful DNS decoding and therefore correctly treats this as discovery success; the RDATA is not parsed as an XQ packet.
 
 A regression test now verifies the exact 28-character label, QNAME length, first-two-byte transaction ID, TXT and NULL QTYPEs, IN class, and EDNS 1232 envelope. Integrated validation includes this test before the XQ stress and smux interoperability steps.
+
+
+## Run #70 Android vector comparison — SVCB decoder contract (2026-12-27)
+
+The official Android ARM64 capture in [Run #70](https://github.com/winpotatoaja/slowdnsC/actions/runs/52122773462) provides the first active-profile SVCB vector. The app selected alias `1F` (QTYPE 64). The PCAP contains 78 Engine B QTYPE64 responses, each NOERROR with one SVCB answer. The captured SVCB RDATA uses a root target and private SvcParam key 65280 (`0xff00`) to carry the XQ packet bytes.
+
+The current C `sd_xq_decode_svcb_rdata()` checks the same structural fields:
+- RDATA has at least seven bytes;
+- the target name is the root octet at offset 2;
+- the parameter key at offset 3 is 65280;
+- the two-byte parameter length at offset 5 exactly matches the remaining RDATA;
+- the value bytes are returned unchanged for XQ packet parsing.
+
+This is a source-to-capture field-layout match, not yet proof that C accepts every Run #70 response end-to-end. The decoder must not be rewritten speculatively. The next integrated live C test must use the same suffix, matching server public key, and `1F` selector. Its runtime counters and XQ trace will identify whether any mismatch occurs in SVCB extraction, carrier unmasking, XQ parsing, ACK/sequence handling, or Noise authentication.
+
+Run #70 also confirms that the server accepted the official app's separate 2-byte prefix and 48-byte Noise body as XQ seq=0 and seq=1, respectively, and sent a 48-byte second Noise flight. The old C REJECT trace used an earlier endpoint/AUTO path and should not be compared as though it were captured against the same active-profile vector.
