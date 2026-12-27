@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   android-qemu:
-    name: Boot Android API 37 ARM64 with QEMU 11 TCG and adopted app storage
+    name: Boot Android API 35 ARM64 with QEMU 11 TCG and adopted app storage
     runs-on: macos-26
     timeout-minutes: 180
     steps:
@@ -61,7 +61,7 @@ jobs:
           echo "== existing Android SDK launcher =="
           file "$ANDROID_HOME/emulator/emulator" 2>/dev/null || true
 
-      - name: Install Android Emulator Preview (QEMU 11) and API 37 ARM64 image
+      - name: Install Android Emulator Preview (QEMU 11) and API 35 ARM64 image
         run: |
           set -euo pipefail
           OUT_DIR="$RUNNER_TEMP/engineb-android-emulator"
@@ -87,7 +87,7 @@ jobs:
           if ! "$SDKMANAGER" --sdk_root="$NEW_SDK" --channel=3 \
             "emulators;latest" \
             "platform-tools" \
-            "system-images;android-37.0;default;arm64-v8a" < "$ANSWERS" > "$SDK_LOG" 2>&1; then
+            "system-images;android-35;default;arm64-v8a" < "$ANSWERS" > "$SDK_LOG" 2>&1; then
             cat "$SDK_LOG"
             echo "::error::Android SDK Preview package installation failed."
             exit 3
@@ -96,16 +96,16 @@ jobs:
           mkdir -p "$AVD_HOME/engineb_arm64.avd"
           cat > "$AVD_HOME/engineb_arm64.ini" <<EOF
           avd.ini.encoding=UTF-8
-          avd.ini.displayname=EngineB ARM64 API 37
+          avd.ini.displayname=EngineB ARM64 API 35
           path=$AVD_HOME/engineb_arm64.avd
           path.rel=avd/engineb_arm64.avd
-          target=android-37
+          target=android-35
           EOF
           cat > "$AVD_HOME/engineb_arm64.avd/config.ini" <<'EOF'
           AvdId=engineb_arm64
-          avd.ini.displayname=EngineB ARM64 API 37
-          image.sysdir.1=system-images/android-37.0/default/arm64-v8a/
-          target=android-37
+          avd.ini.displayname=EngineB ARM64 API 35
+          image.sysdir.1=system-images/android-35/default/arm64-v8a/
+          target=android-35
           tag.id=default
           abi.type=arm64-v8a
           hw.cpu.arch=arm64
@@ -171,7 +171,7 @@ jobs:
             echo "== ADB version =="
             "$NEW_SDK/platform-tools/adb" version
             echo "== Android ARM64 system image =="
-            ls -la "$NEW_SDK/system-images/android-37.0/default/arm64-v8a"
+            ls -la "$NEW_SDK/system-images/android-35.0/default/arm64-v8a"
           } >> "$SDK_DIAG" 2>&1; then
             cat "$SDK_DIAG"
             echo "::error::An Android SDK executable failed its version or payload check."
@@ -284,7 +284,7 @@ jobs:
             exit 5
           fi
           # Set the framework Watchdog timeout as soon as ADB is available.
-          # The API 37 Watchdog observes Settings.Global.system_server_watchdog_timeout_ms;
+          # The Android Watchdog observes Settings.Global.system_server_watchdog_timeout_ms;
           # write it before boot completes so an early TCG stall cannot kill system_server.
           WATCHDOG_TIMEOUT_MS=300000
           WATCHDOG_SETTING_APPLIED=false
@@ -346,7 +346,7 @@ jobs:
           if [ "$BOOTED" != "true" ]; then
             "$ADB" devices -l > "$OUT_DIR/adb-devices-boot-failure.txt" 2>&1 || true
             tail -n 300 "$OUT_DIR/emulator-startup.log" || true
-            echo "::error::Android API 37 guest did not finish booting."
+            echo "::error::Android API 35 guest did not finish booting."
             exit 6
           fi
           echo "android_guest_boot_completed=true"
