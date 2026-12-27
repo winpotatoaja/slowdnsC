@@ -827,4 +827,19 @@ The Run #5 workflow used the probe's default 8 sockets per resolver and two reso
 
 The next C diagnostic is deliberately limited to one resolver and one persistent UDP path, matching the Android single-path shape as closely as the hosted runner allows. `SC_XQ_TRACE=1` will record the session, initial control packet, DATA prefix, correlated DNS headers and parsed XQ replies; the transient ClientID is redacted from trace output. The workflow default resolver is now `1.1.1.1`, and the live probe passes `--paths 1`.
 
-**No protocol behavior has been changed.** M2 remains open until C receives the expected ACK for DATA seq=0, sends Noise message 1 as seq=1, authenticates the server's 48-byte Noise response, and then establishes smux/SSH. Do not switch NK/KK, rewrite the SVCB decoder, alter QNAME casing, or change XQ framing based on Run #5 alone.
+At the time of Run #5, no protocol behavior had been changed. The later source correction based on the Android packet-order evidence is recorded below. M2 remains open until the corrected C client receives the control response, gets the expected ACK for DATA seq=0, sends Noise message 1 as seq=1, authenticates the server's 48-byte Noise response, and then establishes smux/SSH. Do not switch NK/KK, rewrite the SVCB decoder, or alter QNAME casing based on Run #5 alone.
+
+### Source-level startup-order mismatch and correction — 2026-12-27
+
+Detailed source comparison found a concrete ordering mismatch. Before the correction, `sd_xq_tunnel_pump_main()` could call `sd_xq_pipeline_fill_outbound()` first; the later control-only branch was considered only after the sender's active-request check. With the Noise stream prefix already queued, C could therefore send DATA sequence 0 as its first XQ transaction. The Android PCAP instead proves that the first transaction is control-only, and the server ACKs that control exchange before the prefix DATA.
+
+The correction is in [`src/xq_tunnel.c`](https://github.com/winpotatoaja/slowdnsC/blob/main/Slow-Dns-C/src/xq_tunnel.c), commit [`2ff00bc6`](https://github.com/winpotatoaja/slowdnsC/commit/2ff00bc6de5e6aea4b33871c8dac9870c3e43dc8):
+
+- While `gate_open` is false and the first stream bytes are queued, send a COUNTER-only XQ control packet before any DATA.
+- Require `gate_open` for both the normal DATA pump and the lower-watermark DATA pass.
+- Open the gate only after a valid DNS/SVCB/XQ response is parsed; wake the sender on that transition.
+- Preserve the Noise prefix/body FIFO chunk boundary and keep the existing NK profile-only mode unchanged.
+
+The earlier instrumentation and one-path workflow remain active: resolver default `1.1.1.1`, `--paths 1`, `SC_XQ_TRACE=1`, with the transient ClientID redacted. The next run must show `XQTRACE TX_CONTROL` (counter 1, no DATA), a valid `XQTRACE RX_XQ` control response, `XQTRACE GATE_OPEN`, then DATA seq=0 carrying `00 30` (counter 2). Only after that should the body appear as DATA seq=1 (counter 3).
+
+**Validation status:** source and workflow changes are committed to `main`; no build or live-server run has yet exercised this correction. The next integrated one-resolver/one-path probe is the M2 C gate. Do not proceed to OpenWrt/Passwall integration until the live Noise, smux and SSH-banner gates pass.
