@@ -798,3 +798,33 @@ The live C workflow was updated in commit `c69a173610f74f123904f208651935c423324
 - retains AUTO and its existing sequential TXT→NULL preflight as an explicit alternate.
 
 No C protocol bytes, SVCB decoder behavior, Noise default, SSH credentials, APK, or private identity were changed. The next step is a single C live probe using the same suffix and matching server public key, with selector `1F`. Do not trigger Passwall/OpenWrt integration or repeat the Android emulator capture before that result is analyzed.
+
+
+## Run #52138592402 — C receives XQ REJECT at DATA sequence 0 (2026-12-27)
+
+[Run #52138592402](https://github.com/winpotatoaja/slowdnsC/actions/runs/52138592402), workflow commit `e7dea9141de2ba7fd9717b85d41045187a1096c7`, built the native C runtime successfully and passed profile input validation. It used suffix `ns-sgt.vipreem.my.id`, selector `1F` / QTYPE 64, and resolvers `1.1.1.1,8.8.8.8`.
+
+**Observed failure boundary:**
+
+- The native C session started the QTYPE64 path. Its correlated DNS diagnostics counted 16 responses with RCODE=2 (SERVFAIL).
+- A separate response was successfully decoded through the SVCB/XQ path as an XQ packet with REJECT flag `0x04`, associated with outgoing DATA sequence 0 at peer `1.1.1.1:53` (`dns_id=1`, `counter=0`, `ack=0`, no response DATA).
+- The Noise client then failed while waiting for the responder's Noise message because the XQ tunnel had already stopped on REJECT. This run did **not** authenticate Noise, open smux, or reach SSH. It is not an SSH-account-expiry result and does not establish that the profile's SSH credentials or server public key are wrong.
+- The suffix-apex NS/A/SOA diagnostic queries returned NXDOMAIN through the two recursive resolvers. For selector `1F`, these were informational checks only; they did not test the dynamic normal-carrier QNAME and did not gate the C session. Do not interpret those apex results as proof that the active SVCB carrier is unavailable.
+
+### Android packet-order detail from Run #70
+
+A second decode of the private Run #70 PCAP confirms that the official app sends a control-only XQ packet before its first DATA packet:
+
+1. Initial control packet: flags `0x10` (COUNTER only), counter 1, cumulative ACK 0; the server replies with a control response at ACK 0.
+2. First DATA: flags `0x11` (COUNTER|DATA), counter 2, sequence 0, payload `00 30` (the separate Noise message-length prefix); the server replies with cumulative ACK 1.
+3. Second DATA: flags `0x11`, counter 3, sequence 1, carrying the 48-byte Noise message 1. The server returns DATA beginning with its own two-byte length prefix, then the 48-byte responder flight in the subsequent exchange.
+
+The same Android PCAP confirms the normal carrier label `0`, QTYPE 64 and EDNS UDP payload size 4096 already used by the C DNS query builder. The ClientID device-tag stamp also matches the C-side derivation; no new evidence supports changing the carrier mask, QTYPE, SVCB key, or packet codec.
+
+### Controlled follow-up
+
+The Run #5 workflow used the probe's default 8 sockets per resolver and two resolver IPs (16 persistent paths), while the Android app log reported one device DNS path. The XQ failure is correlated with DATA sequence 0, but the run had no packet trace to show the control exchange ordering, exact C DATA prefix, or each DNS response's envelope. The path-count difference is therefore a concrete confounder, not yet a proven root cause.
+
+The next C diagnostic is deliberately limited to one resolver and one persistent UDP path, matching the Android single-path shape as closely as the hosted runner allows. `SC_XQ_TRACE=1` will record the session, initial control packet, DATA prefix, correlated DNS headers and parsed XQ replies; the transient ClientID is redacted from trace output. The workflow default resolver is now `1.1.1.1`, and the live probe passes `--paths 1`.
+
+**No protocol behavior has been changed.** M2 remains open until C receives the expected ACK for DATA seq=0, sends Noise message 1 as seq=1, authenticates the server's 48-byte Noise response, and then establishes smux/SSH. Do not switch NK/KK, rewrite the SVCB decoder, alter QNAME casing, or change XQ framing based on Run #5 alone.
