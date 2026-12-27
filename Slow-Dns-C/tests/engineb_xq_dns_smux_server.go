@@ -51,6 +51,7 @@ type noiseCipher interface {
 }
 
 type responder struct {
+	noiseMode       string
 	handshake       *noise.HandshakeState
 	recvState       noiseCipher
 	sendState       noiseCipher
@@ -338,8 +339,8 @@ func (s *responder) consumeStream() ([]byte, error) {
 		s.recvState = recvState
 		s.sendState = sendState
 		s.handshakeDone = true
-		fmt.Println("NOISE_NK_M1_AUTHENTICATED bytes=48")
-		fmt.Println("NOISE_NK_M2_SENT bytes=48")
+		fmt.Printf("NOISE_%s_M1_AUTHENTICATED bytes=48\n", strings.ToUpper(s.noiseMode))
+		fmt.Printf("NOISE_%s_M2_SENT bytes=48\n", strings.ToUpper(s.noiseMode))
 		return frameNoiseMessage(message2)
 	}
 
@@ -438,19 +439,67 @@ func buildSVCBResponse(query *parsedDNSQuery, xqValue []byte) ([]byte, error) {
 	return wire, nil
 }
 
-func run(address string) error {
+func writeTestClientKey(path string, key []byte) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return fmt.Errorf("create temporary KK client key file: %w", err)
+	}
+	written, writeErr := file.Write(key)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if written != len(key) {
+		return errors.New("short write while saving temporary KK client key")
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		return fmt.Errorf("set temporary KK client key mode: %w", err)
+	}
+	return nil
+}
+
+func run(address string, mode string, clientKeyPath string) error {
+	if mode != "nk" && mode != "kk" {
+		return fmt.Errorf("unsupported local Noise mode %q", mode)
+	}
 	serverStatic, err := noise.DH25519.GenerateKeypair(rand.Reader)
 	if err != nil {
 		return fmt.Errorf("generate Noise responder keypair: %w", err)
 	}
-	handshake, err := noise.NewHandshakeState(noise.Config{
+
+	pattern := noise.HandshakeNK
+	clientPublicHex := "-"
+	var clientStatic noise.DHKey
+	if mode == "kk" {
+		if clientKeyPath == "" {
+			return errors.New("KK mode requires a temporary client key file path")
+		}
+		clientStatic, err = noise.DH25519.GenerateKeypair(rand.Reader)
+		if err != nil {
+			return fmt.Errorf("generate temporary KK client identity: %w", err)
+		}
+		if err := writeTestClientKey(clientKeyPath, clientStatic.Private); err != nil {
+			return err
+		}
+		pattern = noise.HandshakeKK
+		clientPublicHex = fmt.Sprintf("%x", clientStatic.Public)
+	}
+
+	config := noise.Config{
 		CipherSuite: noise.NewCipherSuite(
 			noise.DH25519, noise.CipherChaChaPoly, noise.HashBLAKE2s),
-		Pattern:       noise.HandshakeNK,
+		Pattern:       pattern,
 		Initiator:     false,
 		Prologue:      []byte(noisePrologue),
 		StaticKeypair: serverStatic,
-	})
+	}
+	if mode == "kk" {
+		config.PeerStatic = clientStatic.Public
+	}
+	handshake, err := noise.NewHandshakeState(config)
 	if err != nil {
 		return fmt.Errorf("create Noise NK responder: %w", err)
 	}
@@ -466,10 +515,11 @@ func run(address string) error {
 	defer conn.Close()
 
 	state := &responder{
+		noiseMode: mode,
 		handshake: handshake,
 		pending:   make(map[uint16][]byte),
 	}
-	fmt.Printf("READY %s %x\n", conn.LocalAddr(), serverStatic.Public)
+	fmt.Printf("READY %s %x %s\n", conn.LocalAddr(), serverStatic.Public, clientPublicHex)
 
 	buffer := make([]byte, 4096)
 	success := false
@@ -533,10 +583,18 @@ func run(address string) error {
 
 func main() {
 	address := "127.0.0.1:15353"
+	mode := "nk"
+	clientKeyPath := ""
 	if len(os.Args) > 1 {
 		address = os.Args[1]
 	}
-	if err := run(address); err != nil {
+	if len(os.Args) > 2 {
+		mode = os.Args[2]
+	}
+	if len(os.Args) > 3 {
+		clientKeyPath = os.Args[3]
+	}
+	if err := run(address, mode, clientKeyPath); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
