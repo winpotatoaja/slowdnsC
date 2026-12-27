@@ -178,3 +178,21 @@ Current evidence state:
 - The C KK live path was not exercised because the server-authorized client identity is absent.
 
 Do not repeat the same C NK probe, send a random/unregistered KK key, extract the APK-baked app private identity, or modify XQ/Noise framing. The next useful input is either (a) a server-operator-provisioned C client identity and confirmation that its public key is accepted, or (b) server-side configuration/log evidence showing the active `SLOWDNS_APP_LOCK` and NK fallback policy. Until one of those is available, the live C M2 gate is externally blocked.
+
+
+## Direct SSH authentication using the protected profile URI — 2026-12-28
+
+A separate direct SSH test now consumes the existing repository Actions secret `ENGINEB_PROFILE_URI`. The workflow parses the URI in memory, masks the full URI and password, and invokes OpenSSH password/keyboard-interactive authentication only; it does not print or upload the profile or password.
+
+Evidence:
+- The earlier TCP reachability probe [Run #1](https://github.com/winpotatoaja/slowdnsC/actions/runs/52177987029) resolved `sgt.vipreem.my.id` to `129.226.95.101`, connected to TCP/22, and read an OpenSSH 8.9 Ubuntu banner.
+- The direct authentication probe [Run #1](https://github.com/winpotatoaja/slowdnsC/actions/runs/52178771908) successfully read the `ENGINEB_PROFILE_URI` secret and attempted password authentication for the URI's SSH user against its host and port.
+- The SSH server advertised `publickey,password`, but the password-only attempt ended with `Permission denied (publickey,password)`. No SSH authentication succeeded.
+
+Interpretation:
+- Host resolution, TCP/22 reachability, and the SSH protocol banner are confirmed.
+- This runner's direct SSH attempt with the profile credentials was rejected. That is consistent with an incorrect/expired credential or a server-side account/source-policy restriction; the client-side result alone does not distinguish these causes.
+- This was a direct SSH test, outside the SlowDNS/XQ tunnel. It does not establish whether the same credentials behave differently when the official app connects through its tunnel. It also does not change the earlier C Noise gate result or provide the authorized KK client identity.
+- Do not classify the account as expired solely from this result. The server-side SSH authentication log or operator confirmation is needed to identify the rejection reason.
+
+The reusable workflow `.github/workflows/engineb-direct-ssh-auth.yml` is restored to manual-only (`workflow_dispatch`). The temporary push trigger and marker were removed. No production C protocol/framing code was changed.
