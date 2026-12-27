@@ -778,6 +778,14 @@ if [[ "$ADB_ROOT_READY" != "true" ]]; then
   echo "::error::adbd restarted but adb shell did not become uid 0 before storage verification."
   exit 17
 fi
+ROOT_SELINUX_CONTEXT="$(adb_bounded 10 shell id -Z 2>/dev/null | tr -d '\r' || true)"
+ROOT_SELINUX_MODE="$(adb_bounded 10 shell getenforce 2>/dev/null | tr -d '\r' || true)"
+echo "adb_root_selinux_context=$ROOT_SELINUX_CONTEXT"
+echo "android_selinux_mode=$ROOT_SELINUX_MODE"
+if [[ "$ROOT_SELINUX_CONTEXT" != *"u:r:su:s0"* ]]; then
+  echo "::error::adb root did not enter the expected userdebug su SELinux domain; refusing sysfs inspection."
+  exit 17
+fi
 echo "android_adb_root_ready=true"
 
 # Validate the AOSP emulator virtual disk through Android's storage framework.
