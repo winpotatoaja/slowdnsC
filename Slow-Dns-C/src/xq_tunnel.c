@@ -409,8 +409,38 @@ static void *sd_xq_udp_path_reader_main(void *context) {
                 backoff_ns = sd_xq_reader_next_backoff(backoff_ns);
                 continue;
             }
-            (void)sd_xq_udp_rx_enqueue(t, path->index, response,
-                                       (size_t)received, 0, sd_xq_now_ns());
+            {
+                uint64_t received_at_ns = sd_xq_now_ns();
+                int enqueue_result = sd_xq_udp_rx_enqueue(
+                    t, path->index, response, (size_t)received, 0,
+                    received_at_ns);
+                /*
+                 * Keep a raw-socket trace before DNS correlation. This
+                 * distinguishes "no datagram reached this UDP path" from
+                 * "datagram arrived but was not queued/matched/decoded".
+                 * DNS IDs and header metadata are safe to log; carrier
+                 * QNAMEs and ClientID material are deliberately omitted.
+                 */
+                if (t->diagnostic_trace) {
+                    unsigned int response_id = received >= 2
+                        ? (unsigned int)(((unsigned int)response[0] << 8) |
+                                         (unsigned int)response[1])
+                        : 0u;
+                    unsigned int dns_flags = received >= 4
+                        ? (unsigned int)(((unsigned int)response[2] << 8) |
+                                         (unsigned int)response[3])
+                        : 0u;
+                    unsigned int answer_count = received >= 8
+                        ? (unsigned int)(((unsigned int)response[6] << 8) |
+                                         (unsigned int)response[7])
+                        : 0u;
+                    fprintf(stderr,
+                            "XQTRACE RX_UDP mono_ns=%llu path=%zu dns_id=%u dns_len=%zd dns_flags=0x%04x rcode=%u an=%u enqueue=%d\\n",
+                            (unsigned long long)received_at_ns, path->index,
+                            response_id, received, dns_flags,
+                            dns_flags & 0x0fu, answer_count, enqueue_result);
+                }
+            }
             backoff_ns = SD_XQ_READ_BACKOFF_INITIAL_NS;
             continue;
         }
@@ -1462,6 +1492,17 @@ static size_t sd_xq_pipeline_refresh(
 #ifdef SD_XQ_TESTING
             ++t->test_expired_dns_requests;
 #endif
+            if (t->diagnostic_trace) {
+                uint64_t age_ns = now_ns >= request->sent_at_ns
+                                      ? now_ns - request->sent_at_ns : 0u;
+                fprintf(stderr,
+                        "XQTRACE DNS_EXPIRE mono_ns=%llu dns_id=%u has_data=%d seq=%u age_ms=%llu path_mask=0x%04x\\n",
+                        (unsigned long long)now_ns,
+                        (unsigned int)request->dns_id, request->has_data,
+                        (unsigned int)request->sequence,
+                        (unsigned long long)(age_ns / UINT64_C(1000000)),
+                        (unsigned int)sd_xq_request_sent_mask(request));
+            }
             sd_xq_tunnel_add_pending_send_work(t, 1u);
             sd_xq_pipeline_request_release(request);
         }
