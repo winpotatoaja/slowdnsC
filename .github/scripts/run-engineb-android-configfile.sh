@@ -622,6 +622,13 @@ if [[ "$WATCHDOG_TIMEOUT_VALUE" == "$WATCHDOG_TIMEOUT_MS" ]]; then
 else
   echo "::warning::Could not verify the extended system-server Watchdog timeout from the capture script."
 fi
+adb_bounded 20 shell logcat -b all -d -v brief -s Watchdog:I > "$OUT_DIR/watchdog-timeout-runtime-log.txt" 2>&1 || true
+if grep -Fq "Watchdog timeout updated to $WATCHDOG_TIMEOUT_MS millis" "$OUT_DIR/watchdog-timeout-runtime-log.txt"; then
+  echo "android_watchdog_timeout_runtime_applied=true"
+else
+  echo "android_watchdog_timeout_runtime_applied=not_observed"
+  echo "::warning::The stored Watchdog timeout was not confirmed in Watchdog's own update log."
+fi
 {
   echo "serial=$SERIAL"
   echo "android_release=$(adb -s "$SERIAL" shell getprop ro.build.version.release | tr -d '\r')"
