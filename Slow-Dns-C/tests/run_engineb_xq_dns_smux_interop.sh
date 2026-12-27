@@ -102,12 +102,14 @@ run_case() {
         return 35
     }
     mode_upper="$(printf '%s' "$mode" | tr '[:lower:]' '[:upper:]')"
-    grep -Fq "NOISE_$mode_upper"_M1_AUTHENTICATED" bytes=48" "$SERVER_LOG" || {
+    expected_m1="NOISE_$mode_upper""_M1_AUTHENTICATED bytes=48"
+    grep -Fq "$expected_m1" "$SERVER_LOG" || {
         cat "$PROBE_LOG"
         cat "$SERVER_LOG"
         return 36
     }
-    grep -Fq "NOISE_$mode_upper"_M2_SENT" bytes=48" "$SERVER_LOG" || {
+    expected_m2="NOISE_$mode_upper""_M2_SENT bytes=48"
+    grep -Fq "$expected_m2" "$SERVER_LOG" || {
         cat "$PROBE_LOG"
         cat "$SERVER_LOG"
         return 37
@@ -128,7 +130,7 @@ run_case() {
         return 40
     }
 
-    echo "ENGINEB_XQ_LOCAL_$mode_upper"_DNS_NOISE_SMUX_PASS"
+    echo "ENGINEB_XQ_LOCAL_$mode_upper""_DNS_NOISE_SMUX_PASS"
     cat "$PROBE_LOG"
     cat "$SERVER_LOG"
     rm -f "$CLIENT_KEY_FILE"
