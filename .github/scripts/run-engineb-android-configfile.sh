@@ -710,37 +710,7 @@ if [[ "$MOUNT_SERVICE_READY" != "true" ]]; then
 fi
 echo "adoptable_storage_mount_service_ready=true"
 
-# The remaining storage checks inspect /sys/block/dm-* and may need to read
-# SELinux labels that Android 17 denies to the regular adb shell UID (2000).
-# This userdebug emulator already requires adb root later to stage the backup
-# inside the app sandbox, so enable it once before touching adoptable storage.
-if ! adb_bounded 30 root > "$OUT_DIR/adb-root-adoptable.txt" 2>&1; then
-  cat "$OUT_DIR/adb-root-adoptable.txt" >&2 || true
-  echo "::error::Android emulator does not allow adb root for adopted-storage verification."
-  exit 17
-fi
-cat "$OUT_DIR/adb-root-adoptable.txt"
-if ! adb_bounded 60 wait-for-device > "$OUT_DIR/adb-root-adoptable-wait.txt" 2>&1; then
-  cat "$OUT_DIR/adb-root-adoptable-wait.txt" >&2 || true
-  echo "::error::ADB did not reconnect after restarting adbd as root."
-  exit 17
-fi
-ROOT_UID=""
-ADB_ROOT_READY=false
-for attempt in $(seq 1 30); do
-  ROOT_UID="$(adb_bounded 10 shell id -u 2>/dev/null | tr -d '\r' || true)"
-  if [[ "$ROOT_UID" == "0" ]]; then
-    ADB_ROOT_READY=true
-    break
-  fi
-  sleep 1
-done
-if [[ "$ADB_ROOT_READY" != "true" ]]; then
-  echo "adb_root_uid=\${ROOT_UID:-unavailable}"
-  echo "::error::adbd restarted but adb shell did not become uid 0 before storage verification."
-  exit 17
-fi
-echo "android_adb_root_ready=true"
+
 
 # Set virtual disk once. The framework queues its vold reset asynchronously;
 # do not issue set-virtual-disk false or another storage debug-flag reset.
@@ -777,6 +747,38 @@ if [[ "$VIRTUAL_DISK_PROPERTY" != "true" ]]; then
   echo "::error::Android did not enable persist.sys.virtual_disk; the mount service or StorageManager operation failed."
   exit 17
 fi
+
+# The remaining storage checks inspect /sys/block/dm-* and may need to read
+# SELinux labels that Android 17 denies to the regular adb shell UID (2000).
+# This userdebug emulator already requires adb root later to stage the backup
+# inside the app sandbox, so enable it once before touching adoptable storage.
+if ! adb_bounded 30 root > "$OUT_DIR/adb-root-adoptable.txt" 2>&1; then
+  cat "$OUT_DIR/adb-root-adoptable.txt" >&2 || true
+  echo "::error::Android emulator does not allow adb root for adopted-storage verification."
+  exit 17
+fi
+cat "$OUT_DIR/adb-root-adoptable.txt"
+if ! adb_bounded 60 wait-for-device > "$OUT_DIR/adb-root-adoptable-wait.txt" 2>&1; then
+  cat "$OUT_DIR/adb-root-adoptable-wait.txt" >&2 || true
+  echo "::error::ADB did not reconnect after restarting adbd as root."
+  exit 17
+fi
+ROOT_UID=""
+ADB_ROOT_READY=false
+for attempt in $(seq 1 30); do
+  ROOT_UID="$(adb_bounded 10 shell id -u 2>/dev/null | tr -d '\r' || true)"
+  if [[ "$ROOT_UID" == "0" ]]; then
+    ADB_ROOT_READY=true
+    break
+  fi
+  sleep 1
+done
+if [[ "$ADB_ROOT_READY" != "true" ]]; then
+  echo "adb_root_uid=\${ROOT_UID:-unavailable}"
+  echo "::error::adbd restarted but adb shell did not become uid 0 before storage verification."
+  exit 17
+fi
+echo "android_adb_root_ready=true"
 
 # Validate the AOSP emulator virtual disk through Android's storage framework.
 # vold creates this disk with Loop::create(), then publishes it as a synthetic
@@ -1259,7 +1261,7 @@ fi
 # This is only an import staging file; 1FTunnel must parse it and persist the profile itself.
 ROOT_UID="$(adb_bounded 10 shell id -u 2>/dev/null | tr -d '\r' || true)"
 if [[ "$ROOT_UID" != "0" ]]; then
-  echo "app_import_adb_root_uid=\${ROOT_UID:-unavailable}"
+  echo "app_import_adb_root_uid=$ROOT_UID"
   echo "::error::ADB root was lost before staging the backup inside the app-private directory."
   exit 10
 fi
