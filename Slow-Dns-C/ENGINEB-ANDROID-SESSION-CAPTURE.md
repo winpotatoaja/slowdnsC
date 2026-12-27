@@ -306,3 +306,21 @@ The Android capture workflow's `native_pubkey_capture=not_found` output means it
 A separate C-only workflow was added: [Engine B C live NK probe with supplied profile server key](https://github.com/winpotatoaja/slowdnsC/actions/workflows/engineb-c-live-profile-key.yml). Run [#1 / 52172585606](https://github.com/winpotatoaja/slowdnsC/actions/runs/52172585606) was started against direct authority `129.226.95.101:53`, profile suffix `ns-sgt.vipreem.my.id`, QTYPE `1F`, one path, Noise NK. The C probe reports whether Noise authenticates, smux becomes active, and an SSH server identification banner is received. This phase intentionally does not use SSH credentials or attempt SSH account login. Key values are masked in Actions output and are not copied into artifacts.
 
 The workflow is manual-only after the trigger commit. No C production implementation or protocol framing was changed for this key-source correction.
+
+
+## C live probe using the supplied profile key — NK still rejected at XQ seq=1 — 2026-12-28
+
+Run [#1 / 52172585606](https://github.com/winpotatoaja/slowdnsC/actions/runs/52172585606) completed after building `Slow-Dns-C/build/engineb-xq-probe` successfully on Ubuntu 24.04. The C-only probe used the exact 64-hex `slowdnskey` supplied in the user's profile, direct authority `129.226.95.101:53`, `ns-sgt.vipreem.my.id`, QTYPE 64/SVCB (selector 1F), one path, Noise NK.
+
+The authoritative trace:
+- Control request received authoritative NOERROR; C opened the gate.
+- Client DATA seq=0 carrying `00 30` received the server's XQ ACK=1.
+- C sent its 48-byte Noise NK first flight at DATA seq=1.
+- The initial response was not correlated before retry. The retry received authoritative SVCB NOERROR with XQ flags `0x04` (REJECT).
+- C stopped at `read responder Noise message`; Noise did not authenticate and smux/SSH banner were not reached.
+
+This rules out the earlier hypothesis that the C live probe was simply using a different repository `SERVER_PUBKEY`: the current C probe uses the profile's own `slowdnskey`. It does **not** prove why the server rejects the NK first flight. Compare with Android Run #71, which used the same imported profile and progressed through its responder Noise message to SSH authentication. The leading unresolved distinction is client authorization/pattern: Android may be selecting KK under an AppLock policy while C is using NK. This remains a hypothesis because the Android app does not log its selected Noise pattern and generic XQ REJECT carries no reason.
+
+Do not confuse the profile's `slowdnskey` (server public key) or SSH password with the client static private identity required for KK. The SSH password cannot satisfy that Noise identity requirement. Do not extract the baked private identity from the APK. Next evidence should be a server-side AppLock/NK-vs-KK configuration or log, or a non-secret runtime/static determination of which pattern the official Android client selects. Do not repeat the same C NK live probe or change XQ/Noise framing based on this generic REJECT alone.
+
+Artifact: [engineb-c-live-nk-profile-key](https://github.com/winpotatoaja/slowdnsC/actions/runs/52172585606/artifacts/18001601174). Its logs contain the trace but not the public-key value or SSH credentials.
