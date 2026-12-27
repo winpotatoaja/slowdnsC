@@ -1,7 +1,20 @@
 name: Engine B C source-integrated validation
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/engineb-c-source-integrated-validation.yml"
+      - "Slow-Dns-C/Makefile"
+      - "Slow-Dns-C/src/**"
+      - "Slow-Dns-C/include/**"
+      - "Slow-Dns-C/tests/**"
   workflow_dispatch:
+
+concurrency:
+  group: engineb-c-source-validation-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
