@@ -1443,6 +1443,17 @@ fi
 sleep 5
 dismiss_android_anr || true
 ui_snapshot first-launch-window || true
+# Keep the one-time first-run language selection from run #18. The import
+# ACTION_VIEW must be sent only after this optional onboarding screen is gone.
+if grep -Fq 'languageIndonesianButton' "$OUT_DIR/first-launch-window.xml" 2>/dev/null; then
+  echo "android_language_selection_visible=true"
+  ui_tap id languageIndonesianButton first-launch-window || {
+    echo "::error::Could not select Indonesian on the first-run screen."
+    exit 9
+  }
+  sleep 4
+  ui_snapshot after-language-selection || true
+fi
 
 # Stage the native backup inside 1FTunnel's private app sandbox, not shared Downloads.
 # This is only an import staging file; 1FTunnel must parse it and persist the profile itself.
