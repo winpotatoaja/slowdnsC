@@ -911,3 +911,15 @@ The stress harness printed two intentionally rejected malformed DNS responses (`
 
 **Milestone boundary:** this is a successful host-side build/regression/reference-interoperability gate. It does not contact the live Engine B endpoint, authenticate Noise against that server, demonstrate server-side XQ DATA, or pass the smux/SSH live-server gate. M2 therefore remains blocked on the NK-fallback versus authorized-KK identity question documented above. No M3–M6 milestone is advanced by this run.
 
+
+## Public-source app-lock policy cross-check — 2026-12-28
+
+A targeted GitHub source search found a public companion implementation and deployment guide that clarify the *default behavior* of the app-lock feature, but do not reveal the configuration of the live `ns-sgt.vipreem.my.id` endpoint:
+
+- [Companion server app-lock implementation](https://github.com/BeatricKiersten/slow/blob/b1d0604eddaaf8c112af214d0c836a8f79e19414/re/dnstt-build/www.bamsoftware.com/git/dnstt.git@v1.20260501.0/dnstt-server/sc_applock_server.go) enables strict mode only when `SLOWDNS_APP_LOCK` is explicitly set to `1`, `on`, `true`, or `yes`; otherwise it returns without enabling strict mode. It also logs when strict mode is requested but the server binary lacks its app public key.
+- [Companion service guide](https://github.com/feri99/sc-izin-go/blob/708a5906fc00ae8351318806e10055d6769c870e/slowdns/modules/1ftunnel/PANDUAN.md) shows the systemd setting as a commented example: `#Environment=SLOWDNS_APP_LOCK=on`.
+- [Companion server patch generator](https://github.com/BeatricKiersten/slow/blob/b1d0604eddaaf8c112af214d0c836a8f79e19414/tools/patch_dnstt.py) documents the intended distinction: strict app-lock rejects anonymous NK and requires the 1FTunnel app static identity; without strict mode, the server remains compatible with ordinary NK.
+
+**Interpretation:** these sources make NK fallback the documented default for that companion implementation, while strict KK is an explicit opt-in. They are not authenticated access to the deployed server's environment, systemd unit, running binary, or logs, and the repositories have not been proven to be the exact source/build/configuration serving the test suffix. Therefore they do **not** establish that the live endpoint accepts NK, nor do they explain the C XQ REJECT. The leading app-lock hypothesis remains plausible but unconfirmed.
+
+**Next discriminating action:** obtain one server-side confirmation from the operator for the active endpoint: whether `SLOWDNS_APP_LOCK` is enabled and whether the running binary has the matching app public key. If the operator confirms it is disabled (or reports the server is running without app-lock keys), investigate the seq=1 transaction/retry/server XQ logs rather than switching blindly to KK. If strict mode is enabled, use only a separately provisioned authorized client identity. No live probe is justified until this policy is confirmed or an authorized KK identity is provided.
