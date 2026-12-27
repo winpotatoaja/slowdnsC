@@ -1001,10 +1001,16 @@ for partition_attempt in $(seq 1 3); do
     MOUNT_SERVICE_CHECK="$(adb_bounded 15 shell service check mount 2>&1 | tr -d '\r' || true)"
     if [[ "$BOOT_PROP" == "1" ]] &&
        grep -Eqi '^Service mount:[[:space:]]+found$' <<< "$MOUNT_SERVICE_CHECK" &&
-       find_adoptable_disk "$wait_attempt"; then
-      MOUNT_SERVICE_RECOVERED=true
-      echo "adoptable_storage_mount_service_recovered_after_partition_error=true"
-      break
+       find_adoptable_disk "$wait_attempt" &&
+       adb_bounded 20 shell sm list-volumes all > "$OUT_DIR/adoptable-storage-recovery-volumes.txt" 2>&1; then
+      tr -d '\r' < "$OUT_DIR/adoptable-storage-recovery-volumes.txt" > "$OUT_DIR/adoptable-storage-recovery-volumes.clean.txt"
+      if ! grep -Eqi '(^|[[:space:]])(checking|ejecting|unmountable)([[:space:]]|$)' "$OUT_DIR/adoptable-storage-recovery-volumes.clean.txt" &&
+         grep -Eqi '^emulated;0[[:space:]]+mounted([[:space:]]|$)' "$OUT_DIR/adoptable-storage-recovery-volumes.clean.txt"; then
+        MOUNT_SERVICE_RECOVERED=true
+        echo "adoptable_storage_mount_service_recovered_after_partition_error=true"
+        echo "adoptable_storage_emulated_volume_ready_after_recovery=true"
+        break
+      fi
     fi
     sleep 2
   done
