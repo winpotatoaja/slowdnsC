@@ -1041,7 +1041,7 @@ REMOUNT_TRIED=false
 collect_unmountable_diagnostics() {
   local stage="$1"
   local diagnostics_file="$OUT_DIR/adoptable-storage-unmountable-$stage-diagnostics.txt"
-  local logcat_file="$OUT_DIR/adoptable-storage-unmountable-logcat.txt"
+  local logcat_file="$OUT_DIR/adoptable-storage-unmountable-$stage-logcat.txt"
   {
     echo "stage=$stage"
     echo "== private volume state =="
