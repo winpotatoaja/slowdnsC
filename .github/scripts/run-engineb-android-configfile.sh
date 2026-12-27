@@ -1208,7 +1208,7 @@ if ! grep -Fq "dev=$ADOPT_VOLUME_MAJOR:$ADOPT_VOLUME_MINOR" <<< "$MOUNT_DM_SLAVE
 fi
 
 DF_OUTPUT="$(adb_bounded 15 shell df -k "$MOUNT_POINT" 2>&1 | tr -d '\r' || true)"
-DF_ROW="$(printf '%s\n' "$DF_OUTPUT" | awk -v target="$MOUNT_POINT" '$NF == target && $2 ~ /^[0-9]+$/ { print; exit }')"
+DF_ROW="$(printf '%s\n' "$DF_OUTPUT" | awk -v src="$MOUNT_SOURCE" -v target="$MOUNT_POINT" '($1 == src || $NF == target) && $2 ~ /^[0-9]+$/ { print; exit }')"
 DF_SIZE_KB="$(awk '{print $2}' <<< "$DF_ROW")"
 if [[ -z "$DF_SIZE_KB" ]] || (( DF_SIZE_KB < 470000 || DF_SIZE_KB > 550000 )); then
   echo "adoptable_storage_expected_size_kb=${DF_SIZE_KB:-unknown}"
