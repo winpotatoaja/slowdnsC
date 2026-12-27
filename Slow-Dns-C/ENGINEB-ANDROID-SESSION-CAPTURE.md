@@ -277,3 +277,21 @@ The device-side monitor did observe the native `libdnstt.so` process and its `-p
 Adjust the Android capture script so that `Transport SlowDNS tersambung` followed by `Mengautentikasi` and the generic SSH login failure is treated as a **successful transport/handshake evidence gate**, not as a reason to keep waiting for `Connected`. Stop the process monitor and DNS capture immediately, retrieve the exact 64-hex server public key from its private runner-temp file, then continue to the existing C NK exact-key probe. Preserve the key suppression and cleanup behavior. Do not require a successful SSH login. Do not switch to KK or extract the app's private client identity.
 
 This run adds repeatable Android-side confirmation but does not change the M2 C live gate.
+
+
+## Run #73 follow-up — SSH-auth gate detected; post-gate ADB stall fixed — 2026-12-28
+
+[Run #52164169575](https://github.com/winpotatoaja/slowdnsC/actions/runs/52164169575) used the early-stop detector. Its console reached:
+- `ssh_auth_failure_after_slowdns_transport=true`;
+- `connection_state=ssh-authentication-failed-after-slowdns-transport`;
+- `slowdns_transport_and_noise_exchange=app-reached-ssh-authentication`.
+
+Thus the new gate worked; the remaining stall occurred after classification. Source inspection found an unbounded `adb shell dumpsys activity activities` immediately before process-monitor shutdown and public-key transfer. Optional finalization also ran several non-bounded Android diagnostics and postmortem collection.
+
+Follow-up changes in commits `4dd600f00a6a17c40cae807dab076cd020a3e57f` and `9e4221c08ee7a306a7c824e808a40d47d5152353`:
+1. Stop the process monitor and transfer `engineb-native-pubkey.raw` to a mode-0600 runner-temp file immediately after the SSH-auth gate, before optional activity dumps or log finalization.
+2. Bound the optional activity dump and ADB transfer/cleanup operations.
+3. Skip optional app-service, connectivity, and tombstone postmortem collection once the app has reached SSH authentication; still redact and retain the essential app/logcat/PCAP artifacts.
+4. Keep the key outside the upload directory, suppress its value, and delete the device-side and runner-side temporary copies after the C probe.
+
+The existing run uses the older checked-out script revision and cannot benefit from these later commits. It must be cancelled before the next attempt. No C production source or protocol framing was changed. The next valid run must show `native_pubkey_capture=success`, then execute the exact-key C NK step.
