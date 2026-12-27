@@ -164,3 +164,17 @@ Sources: [client/server Noise AppLock logic](https://github.com/BeatricKiersten/
 ### Consequence for C
 
 The C repository already has the KK client/session entry point, but it requires a separate authorized 32-byte client static private identity. The URI `slowdnskey` is the **server** public key and the SSH password is unrelated. Do not derive, extract, or reconstruct the 1FTunnel app private identity from the APK. A C KK live test is possible only after an authorized client identity is provisioned for C and the server is configured with its matching app public key, or the server operator confirms NK compatibility is enabled. Do not repeat the same NK probe or alter the XQ/Noise framing.
+
+## C KK live preflight — authorized client identity secret is not configured — 2026-12-28
+
+[Run #1 / 52174404430](https://github.com/winpotatoaja/slowdnsC/actions/runs/52174404430) built `build/engineb-xq-probe` successfully. Its protected KK preflight read the repository Actions secret `ENGINEB_CLIENT_STATIC_KEY`; GitHub injected an empty value. The workflow therefore recorded `c_live_kk_probe=not_run_missing_authorized_client_identity` and exited before sending any KK packet. No private key value was printed, stored, or uploaded. The artifact [engineb-c-live-kk-profile-key](https://github.com/winpotatoaja/slowdnsC/actions/runs/52174404430/artifacts/18001212239) contains only the non-secret preflight status.
+
+This run is **not** a KK handshake failure and provides no evidence that the server rejects KK. It establishes that the repository currently has no provisioned C client identity secret. The C KK implementation can be tested live only after the Engine B server operator provides an authorized 32-byte client static private identity that matches a public identity accepted by that server, and the corresponding secret is provisioned as `ENGINEB_CLIENT_STATIC_KEY`. The SSH account password and profile `slowdnskey` cannot replace it.
+
+Current evidence state:
+- C NK using the exact supplied profile server public key reaches XQ Control and seq=0 ACK, then receives authoritative XQ REJECT for seq=1.
+- Official Android with the same profile progressed through responder Noise and reached SSH authentication; static XQ call-site/source evidence indicates it selects KK when the baked identity gate yields a valid pair.
+- The Android UID/path prerequisites observed in Run #72 were met (UID 10148 and APK under `/mnt/expand/`), but the full signer/ownership gate and runtime-selected pattern were not directly logged.
+- The C KK live path was not exercised because the server-authorized client identity is absent.
+
+Do not repeat the same C NK probe, send a random/unregistered KK key, extract the APK-baked app private identity, or modify XQ/Noise framing. The next useful input is either (a) a server-operator-provisioned C client identity and confirmation that its public key is accepted, or (b) server-side configuration/log evidence showing the active `SLOWDNS_APP_LOCK` and NK fallback policy. Until one of those is available, the live C M2 gate is externally blocked.
