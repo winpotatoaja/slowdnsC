@@ -1465,7 +1465,7 @@ echo "android_package_runtime_metadata=captured"
 PACKAGE_DUMP="$(adb_bounded 20 shell dumpsys package com.oneftunnel.app 2>&1 | tr -d '\r')"
 APP_DATA_DIR="$(printf '%s\n' "$PACKAGE_DUMP" |
   sed -n -E 's/.*dataDir=([^ ]+).*/\1/p' | head -n 1 | tr -d '\r')"
-if [[ -z "$APP_DATA_DIR" || "$APP_DATA_DIR" != /* || "\${APP_DATA_DIR##*/}" != "com.oneftunnel.app" ]]; then
+if [[ -z "$APP_DATA_DIR" || "$APP_DATA_DIR" != /* || "${APP_DATA_DIR##*/}" != "com.oneftunnel.app" ]]; then
   printf '%s\n' "$PACKAGE_DUMP" |
     grep -E 'dataDir=|volumeUuid=|codePath=' > "$OUT_DIR/app-data-dir-resolution.txt" || true
   echo "app_data_dir_resolution=failed"
@@ -1477,7 +1477,7 @@ if [[ -z "$APP_DATA_DIR_REAL" ]] ||
    ! adb_bounded 10 shell test -d "$APP_DATA_DIR" >/dev/null 2>&1; then
   {
     echo "package_data_dir=$APP_DATA_DIR"
-    echo "resolved_data_dir=\${APP_DATA_DIR_REAL:-unavailable}"
+    echo "resolved_data_dir=${APP_DATA_DIR_REAL:-unavailable}"
   } > "$OUT_DIR/app-data-dir-resolution.txt"
   echo "app_data_dir_resolution=directory_not_accessible"
   echo "::error::The PackageManager-reported 1FTunnel dataDir is not accessible after the adopted-volume install."
