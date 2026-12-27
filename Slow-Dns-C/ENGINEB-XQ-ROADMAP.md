@@ -1397,3 +1397,17 @@ Do not extract, reconstruct, expose, or reuse the official app's private identit
 - No further random KK key trials are useful; each new random key would still be unknown to a server that pins one identity.
 - Because the user has client-only access, a server operator must either permit NK fallback or authorize a separately generated C public key. If neither is offered, an independent C client cannot authenticate to a server that strictly pins the official app identity.
 - No production C protocol or key-generation code was changed. The generated-identity workflow is manual-only (`workflow_dispatch`).
+
+
+## 7. AppLock identity path — source audit update (2026-12-28)
+
+A focused source read of the companion AppLock control flow and the current C call graph confirms:
+
+- 1FTunnel's conditional client identity is a build-time static Curve25519 keypair. Its private half is reconstructed in memory from XOR-obfuscated build material and used only when the client AppLock/signer/sandbox gates allow it. The expected pattern is KK when the identity is available; otherwise the client remains on NK.
+- The C probe already supports an independently provisioned client identity using `--noise-mode kk --client-static-key-file PATH`. The key file must be regular and private (no group/other permission bits); the secret is not passed in argv. C derives its public half internally, performs KK, and opens smux only after the responder message authenticates.
+- The profile's `slowdnskey` is the server public key, not the client identity.
+- The local C/Go KK oracle is already covered by previous passing validation. The generated-key live probe [Run #52184210480](https://github.com/winpotatoaja/slowdnsC/actions/runs/52184210480) was rejected before Noise message 2 because the new client identity was not known to the server; do not treat that run as a KK algorithm failure or proof of server strict mode.
+
+**Implementation decision:** no speculative change to `noise.c`, XQ framing, or the existing KK key loader is justified. Do not extract/reconstruct the official app private identity or repeat random live KK probes.
+
+**Next useful validation:** build one integrated local/reference XQ responder that is configured with the public half of a test-only C keypair, then run the production C XQ → Noise_KK → smux handoff against it. This would close the local integration gap, but not the real-server authorization gate. Real-server KK still requires a client identity explicitly accepted by the server operator, or confirmed NK fallback.
