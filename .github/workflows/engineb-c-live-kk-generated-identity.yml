@@ -1,10 +1,6 @@
 name: Engine B C live KK probe with generated client identity
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/engineb-c-live-kk-generated-identity.yml'
   workflow_dispatch:
 
 permissions:
