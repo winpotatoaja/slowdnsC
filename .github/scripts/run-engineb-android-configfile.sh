@@ -771,8 +771,8 @@ find_adoptable_disk() {
   while IFS= read -r candidate; do
     candidate="$(printf '%s' "$candidate" | tr -d '\r')"
     [[ "$candidate" =~ ^disk:([0-9]+),([0-9]+)$ ]] || continue
-    candidate_major="\${BASH_REMATCH[1]}"
-    candidate_minor="\${BASH_REMATCH[2]}"
+    candidate_major="${BASH_REMATCH[1]}"
+    candidate_minor="${BASH_REMATCH[2]}"
     # AOSP Loop::create() exposes the virtual disk through the loop block major.
     [[ "$candidate_major" == "7" ]] || continue
 
