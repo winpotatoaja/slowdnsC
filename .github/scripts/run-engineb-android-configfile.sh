@@ -608,6 +608,20 @@ for attempt in $(seq 1 90); do
   sleep 2
 done
 if [[ "$BOOTED" != "1" ]]; then echo "::error::Android emulator did not finish booting."; exit 5; fi
+# Fallback for a slow settings-provider startup. The workflow also writes this
+# as soon as ADB appears, before sys.boot_completed, to cover early Watchdog runs.
+WATCHDOG_TIMEOUT_MS=300000
+WATCHDOG_TIMEOUT_VALUE="$(adb_bounded 15 shell settings get global system_server_watchdog_timeout_ms 2>/dev/null | tr -d '\r' || true)"
+if [[ "$WATCHDOG_TIMEOUT_VALUE" != "$WATCHDOG_TIMEOUT_MS" ]]; then
+  adb_bounded 15 shell settings put global system_server_watchdog_timeout_ms "$WATCHDOG_TIMEOUT_MS" > "$OUT_DIR/watchdog-timeout-setting-script.txt" 2>&1 || true
+  WATCHDOG_TIMEOUT_VALUE="$(adb_bounded 15 shell settings get global system_server_watchdog_timeout_ms 2>/dev/null | tr -d '\r' || true)"
+fi
+echo "android_watchdog_timeout_ms=$WATCHDOG_TIMEOUT_VALUE"
+if [[ "$WATCHDOG_TIMEOUT_VALUE" == "$WATCHDOG_TIMEOUT_MS" ]]; then
+  echo "android_watchdog_timeout_setting_verified=true"
+else
+  echo "::warning::Could not verify the extended system-server Watchdog timeout from the capture script."
+fi
 {
   echo "serial=$SERIAL"
   echo "android_release=$(adb -s "$SERIAL" shell getprop ro.build.version.release | tr -d '\r')"
@@ -904,33 +918,2712 @@ echo "adoptable_storage_disk_framework_path=$ADOPT_SYSFS_DEVICE"
 echo "adoptable_storage_disk_size_bytes=536870912"
 echo "adoptable_storage_disk_backend=aosp_vold_virtual_disk_framework_verified"
 
-# Mirror CTS waitForVolumeReady(): don't partition while any volume is still
-# checking or ejecting after the new virtual disk appears.
+# Require the Binder mount service and the emulated user volume to be ready.
+# A volume state of "unmountable" is not ready; the previous loose filter
+# incorrectly allowed emulated;0 unmountable to proceed into sm partition.
 VOLUMES_READY=false
-for attempt in $(seq 1 60); do
-  if adb_bounded 20 shell sm list-volumes all > "$OUT_DIR/adoptable-storage-prepartition-volumes.txt" 2>&1; then
-    if ! grep -Eqi '(^|[[:space:]])(checking|ejecting)([[:space:]]|$)' "$OUT_DIR/adoptable-storage-prepartition-volumes.txt"; then
+for attempt in $(seq 1 120); do
+  MOUNT_SERVICE_CHECK="$(adb_bounded 15 shell service check mount 2>&1 | tr -d '\r' || true)"
+  if grep -Eqi '^Service mount:[[:space:]]+found
+ADOPT_UUID=""
+ADOPT_VOLUME_ID=""
+ADOPT_VOLUME_STATE=""
+MOUNTED_STREAK=0
+LAST_MOUNTED_VOLUME=""
+LAST_MOUNTED_UUID=""
+VOLUME_READY=false
+VOLUME_QUERY_FAILURES=0
+
+# Android 17's Disk::createPrivateVolume() already formats a newly-partitioned
+# private volume internally (create -> format("auto") -> destroy -> create).
+# Match CTS: never issue repeated "sm format" or "sm mount" commands. TCG may
+# take several minutes for dm-crypt and filesystem initialization, so allow
+# bounded 30-second queries and poll for up to six minutes.
+for attempt in $(seq 1 180); do
+  if ! adb_bounded 30 shell sm list-volumes private > "$OUT_DIR/adoptable-storage-volumes.txt" 2>&1; then
+    echo "adoptable_storage_volume_query=failed attempt=$attempt"
+    VOLUME_QUERY_FAILURES=$((VOLUME_QUERY_FAILURES + 1))
+    MOUNTED_STREAK=0
+    LAST_MOUNTED_VOLUME=""
+    LAST_MOUNTED_UUID=""
+    if (( VOLUME_QUERY_FAILURES >= 8 )); then
+      echo "adoptable_storage_volume_query_consecutive_failures=$VOLUME_QUERY_FAILURES"
+      break
+    fi
+  else
+    VOLUME_QUERY_FAILURES=0
+    VOLUME_LIST="$(tr -d '\r' < "$OUT_DIR/adoptable-storage-volumes.txt")"
+    MOUNTED_INFO="$(printf '%s\n' "$VOLUME_LIST" |
+      awk -v major="$ADOPT_MAJOR" '$1 ~ ("^private:" major ",") && $2 == "mounted" && $3 != "" && $3 != "null" { print $1, $3; exit }')"
+    if [[ -n "$MOUNTED_INFO" ]]; then
+      read -r CURRENT_VOLUME_ID CURRENT_UUID <<< "$MOUNTED_INFO"
+      if [[ "$CURRENT_VOLUME_ID" == "$LAST_MOUNTED_VOLUME" &&
+            "$CURRENT_UUID" == "$LAST_MOUNTED_UUID" ]]; then
+        MOUNTED_STREAK=$((MOUNTED_STREAK + 1))
+      else
+        LAST_MOUNTED_VOLUME="$CURRENT_VOLUME_ID"
+        LAST_MOUNTED_UUID="$CURRENT_UUID"
+        MOUNTED_STREAK=1
+      fi
+      ADOPT_VOLUME_ID="$CURRENT_VOLUME_ID"
+      ADOPT_UUID="$CURRENT_UUID"
+      if (( MOUNTED_STREAK >= 3 )); then
+        VOLUME_READY=true
+        break
+      fi
+    else
+      MOUNTED_STREAK=0
+      LAST_MOUNTED_VOLUME=""
+      LAST_MOUNTED_UUID=""
+      UNMOUNTED_INFO="$(printf '%s\n' "$VOLUME_LIST" |
+        awk '$1 ~ /^private:/ { print $1, $2; exit }')"
+      ADOPT_VOLUME_ID=""
+      ADOPT_VOLUME_STATE=""
+      if [[ -n "$UNMOUNTED_INFO" ]]; then
+        read -r ADOPT_VOLUME_ID ADOPT_VOLUME_STATE <<< "$UNMOUNTED_INFO"
+      fi
+    fi
+  fi
+
+  if (( attempt % 15 == 0 )); then
+    echo "adoptable_storage_volume_wait_attempt=$attempt"
+    cat "$OUT_DIR/adoptable-storage-volumes.txt" 2>/dev/null || true
+    echo "adoptable_storage_last_private_state=${ADOPT_VOLUME_STATE:-unknown}"
+    echo "adoptable_storage_mounted_streak=$MOUNTED_STREAK"
+  fi
+  sleep 2
+done
+
+if [[ "$VOLUME_READY" == "true" ]]; then
+  # CTS also waits until PackageManager includes the adopted volume in its
+  # volume registry before attempting a force-UUID PackageInstaller session.
+  PACKAGE_VOLUME_READY=false
+  for attempt in $(seq 1 60); do
+    if adb_bounded 15 shell dumpsys package volumes > "$OUT_DIR/package-volumes.txt" 2>&1 &&
+      grep -Fq "$ADOPT_VOLUME_ID" "$OUT_DIR/package-volumes.txt"; then
+      PACKAGE_VOLUME_READY=true
+      break
+    fi
+    sleep 1
+  done
+  if [[ "$PACKAGE_VOLUME_READY" != "true" ]]; then
+    echo "adoptable_storage_package_volume_ready=false"
+    VOLUME_READY=false
+  else
+    echo "adoptable_storage_package_volume_ready=true"
+  fi
+fi
+
+if [[ "$VOLUME_READY" != "true" ]]; then
+  {
+    echo "storage_has_adoptable=$(adb_bounded 15 shell sm has-adoptable 2>&1 | tr -d '\r')"
+    echo "storage_virtual_disk_property=$(adb_bounded 15 shell getprop persist.sys.virtual_disk | tr -d '\r')"
+    echo "storage_adoptable_property=$(adb_bounded 15 shell getprop persist.sys.adoptable | tr -d '\r')"
+    echo "storage_disk_list:"
+    adb_bounded 15 shell sm list-disks adoptable 2>&1 || true
+    echo "storage_private_volume_list:"
+    adb_bounded 15 shell sm list-volumes private 2>&1 || true
+    echo "storage_all_volume_list:"
+    adb_bounded 15 shell sm list-volumes all 2>&1 || true
+    echo "storage_dumpsys_mount:"
+    adb_bounded 20 shell dumpsys mount 2>&1 || true
+    echo "storage_dumpsys_vold:"
+    adb_bounded 20 shell dumpsys vold 2>&1 || true
+    echo "storage_dumpsys_package_volumes:"
+    adb_bounded 20 shell dumpsys package volumes 2>&1 || true
+    echo "storage_expand_mountpoint:"
+    adb_bounded 15 shell ls -la /mnt/expand 2>&1 || true
+    echo "storage_partition_command:"
+    cat "$OUT_DIR/adoptable-storage-partition.txt" 2>/dev/null || true
+    echo "storage_package_volume_snapshot:"
+    cat "$OUT_DIR/package-volumes.txt" 2>/dev/null || true
+    echo "storage_device_mapper:"
+    adb_bounded 15 shell dmsetup ls --tree 2>&1 || true
+    echo "storage_dm_sysfs_holders:"
+    adb_bounded 45 shell 'for d in /sys/block/dm-*; do
+      [ -e "$d" ] || continue
+      echo "DEVICE=$d"
+      cat "$d/dm/name" 2>/dev/null || true
+      for h in "$d"/holders/*; do [ -e "$h" ] && echo "HOLDER=$h"; done
+      for s in "$d"/slaves/*; do [ -e "$s" ] && echo "SLAVE=$s"; done
+    done' 2>&1 || true
+    echo "storage_loop_sysfs_holders:"
+    adb_bounded 45 shell 'for d in /sys/block/loop*; do
+      [ -e "$d" ] || continue
+      echo "DEVICE=$d"
+      cat "$d/loop/backing_file" 2>/dev/null || true
+      for h in "$d"/holders/*; do [ -e "$h" ] && echo "HOLDER=$h"; done
+    done' 2>&1 || true
+    echo "storage_partition_and_vold_errors:"
+    adb_bounded 25 shell logcat -b all -d -v threadtime 2>&1 |
+      grep -Ei 'PrivateVolume|DM_DEV_REMOVE|Cannot remove dm device|failed to (create|format|read metadata|setup metadata|mount)|VolumeManager|StorageManagerService|PackageManager|installd|vold|device mapper|device or resource busy|adopt' |
+      tail -n 1000 || true
+    echo "storage_kernel_dm_errors:"
+    adb_bounded 20 shell dmesg 2>&1 |
+      grep -Ei 'device-mapper|dm-[0-9]+|loop|I/O error|busy' | tail -n 300 || true
+  } > "$OUT_DIR/adoptable-storage-diagnostics.txt" 2>&1
+  echo "adoptable_storage_result=private_volume_not_stably_mounted"
+  echo "adoptable_storage_format_method=android_vold_partition_private_autoformat"
+  echo "adoptable_storage_manual_format=disabled"
+  echo "adoptable_storage_manual_mount=disabled"
+  echo "adoptable_storage_mounted_streak=$MOUNTED_STREAK"
+  echo "adoptable_storage_diagnostics=$OUT_DIR/adoptable-storage-diagnostics.txt"
+  echo "::error::The private adopted volume did not become stably mounted after Android's native partition/autoformat flow; see adoptable-storage-diagnostics.txt."
+  exit 17
+fi
+echo "adoptable_storage_private_volume_mounted=true"
+echo "adoptable_storage_volume_id=$ADOPT_VOLUME_ID"
+echo "adoptable_storage_volume_uuid=$ADOPT_UUID"
+
+# Verify the mounted filesystem really is the expected ~496 MiB private
+# volume and that its dm mapping is backed by this exact loop partition.
+MOUNT_POINT="/mnt/expand/$ADOPT_UUID"
+MOUNT_TABLE="$(adb_bounded 15 shell mount 2>&1 | tr -d '\r' || true)"
+MOUNT_LINE="$(printf '%s\n' "$MOUNT_TABLE" | grep -F "$MOUNT_POINT" | head -n 1 || true)"
+if [[ -z "$MOUNT_LINE" ]]; then
+  echo "adoptable_storage_expand_mount_verified=false"
+  collect_adoptable_disk_diagnostics
+  echo "::error::The adopted UUID is mounted in VolumeManager but no matching /mnt/expand mount exists."
+  exit 17
+fi
+MOUNT_SOURCE="${MOUNT_LINE%% on *}"
+MOUNT_DM_NAME="${MOUNT_SOURCE##*/}"
+if [[ ! "$MOUNT_DM_NAME" =~ ^dm-[0-9]+$ ]]; then
+  echo "adoptable_storage_mount_source=$MOUNT_SOURCE"
+  collect_adoptable_disk_diagnostics
+  echo "::error::The /mnt/expand mount source is not a device-mapper volume; cannot verify its loop backing."
+  exit 17
+fi
+IFS=':,' read -r _ ADOPT_VOLUME_MAJOR ADOPT_VOLUME_MINOR <<< "$ADOPT_VOLUME_ID"
+MOUNT_DM_SLAVES="$(adb_bounded 15 shell "for slave in /sys/block/$MOUNT_DM_NAME/slaves/*; do [ -e \"\$slave\" ] || continue; dev=\$(cat \"\$slave/dev\" 2>/dev/null || true); target=\$(readlink -f \"\$slave\" 2>/dev/null || true); echo \"SLAVE dev=\$dev path=\$target\"; done" 2>&1 | tr -d '\r' || true)"
+if ! grep -Fq "dev=$ADOPT_VOLUME_MAJOR:$ADOPT_VOLUME_MINOR" <<< "$MOUNT_DM_SLAVES"; then
+  echo "adoptable_storage_mount_dm_slave_verified=false"
+  echo "adoptable_storage_mount_source=$MOUNT_SOURCE"
+  echo "$MOUNT_DM_SLAVES"
+  collect_adoptable_disk_diagnostics
+  echo "::error::The mounted dm device does not directly reference the expected private loop partition."
+  exit 17
+fi
+
+DF_OUTPUT="$(adb_bounded 15 shell df -k "$MOUNT_POINT" 2>&1 | tr -d '\r' || true)"
+DF_ROW="$(printf '%s\n' "$DF_OUTPUT" | awk -v target="$MOUNT_POINT" '$NF == target && $2 ~ /^[0-9]+$/ { print; exit }')"
+DF_SIZE_KB="$(awk '{print $2}' <<< "$DF_ROW")"
+if [[ -z "$DF_SIZE_KB" ]] || (( DF_SIZE_KB < 470000 || DF_SIZE_KB > 550000 )); then
+  echo "adoptable_storage_expected_size_kb=${DF_SIZE_KB:-unknown}"
+  echo "$DF_OUTPUT"
+  collect_adoptable_disk_diagnostics
+  echo "::error::The adopted filesystem size is not consistent with the 512 MiB AOSP virtual disk."
+  exit 17
+fi
+echo "adoptable_storage_expand_mount_verified=true"
+echo "adoptable_storage_mount_source=$MOUNT_SOURCE"
+echo "adoptable_storage_mount_dm_slave_verified=true"
+echo "adoptable_storage_filesystem_size_kb=$DF_SIZE_KB"
+
+
+# Install directly onto the adopted private volume. adb install -s only requests
+# generic external storage; it does not select this adopted volume UUID. AOSP's
+# PackageInstaller session --force-uuid option targets the exact private UUID and
+# avoids a second PackageManager move operation after an internal install.
+APK_SIZE_BYTES="$(python3 -c 'import os,sys; print(os.path.getsize(sys.argv[1]))' "$OUT_DIR/Engine-B.apk")"
+DEVICE_APK="/data/local/tmp/engineb-official.apk"
+if ! adb -s "$SERIAL" push "$OUT_DIR/Engine-B.apk" "$DEVICE_APK" > "$OUT_DIR/apk-stage-for-install.txt" 2>&1; then
+  echo "apk_stage_for_install=failed"
+  cat "$OUT_DIR/apk-stage-for-install.txt" >&2 || true
+  exit 18
+fi
+adb -s "$SERIAL" shell chmod 0644 "$DEVICE_APK" > "$OUT_DIR/apk-stage-permissions.txt" 2>&1 || true
+
+collect_adoptable_install_diagnostics() {
+  {
+    echo "adoptable_target_uuid=$ADOPT_UUID"
+    echo "apk_size_bytes=$APK_SIZE_BYTES"
+    echo
+    echo "== package installer session outputs =="
+    for diagnostic_file in apk-install-create.txt apk-install-write.txt apk-install-commit.txt; do
+      echo "--- $diagnostic_file ---"
+      cat "$OUT_DIR/$diagnostic_file" 2>/dev/null || true
+    done
+    echo
+    echo "== installed package path =="
+    adb_bounded 12 shell pm path com.oneftunnel.app 2>&1 || true
+    echo
+    echo "== package storage state =="
+    adb_bounded 12 shell dumpsys package com.oneftunnel.app 2>&1 |
+      grep -E 'codePath=|resourcePath=|volumeUuid=|primaryCpuAbi=|secondaryCpuAbi=|nativeLibraryDir=|dataDir=|pkgFlags=|installSource=' || true
+    echo
+    echo "== adopted volumes =="
+    adb_bounded 12 shell sm list-volumes all 2>&1 || true
+    echo
+    echo "== mount table and capacity =="
+    adb_bounded 12 shell mount 2>&1 | grep -E '/mnt/expand|/data' || true
+    adb_bounded 12 shell df -k "/mnt/expand/$ADOPT_UUID" 2>&1 || true
+    adb_bounded 12 shell ls -la /mnt/expand 2>&1 || true
+    adb_bounded 12 shell ls -la "/mnt/expand/$ADOPT_UUID" 2>&1 || true
+    echo
+    echo "== PackageManager, installd and vold logs =="
+    adb_bounded 20 shell logcat -b all -d -v threadtime 2>&1 |
+      grep -Ei 'PackageManager|PackageInstaller|installd|vold|StorageManager|oneftunnel|INSTALL_FAILED|Failure|volume|expand' |
+      tail -n 800 || true
+  } > "$OUT_DIR/apk-adoptable-install-diagnostics.txt" 2>&1
+  rm -f "$OUT_DIR/Engine-B.apk"
+  adb_bounded 12 shell rm -f "$DEVICE_APK" >/dev/null 2>&1 || true
+}
+
+if ! INSTALL_CREATE_OUTPUT="$(adb -s "$SERIAL" shell cmd package install-create \
+    -r --user 0 --force-uuid "$ADOPT_UUID" -S "$APK_SIZE_BYTES" 2>&1 | tr -d '\r')"; then
+  printf '%s\n' "$INSTALL_CREATE_OUTPUT" > "$OUT_DIR/apk-install-create.txt"
+  echo "apk_install_session_create=failed"
+  collect_adoptable_install_diagnostics
+  echo "::error::PackageInstaller could not create a session on the adopted private volume; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+printf '%s\n' "$INSTALL_CREATE_OUTPUT" > "$OUT_DIR/apk-install-create.txt"
+INSTALL_SESSION_ID="$(printf '%s\n' "$INSTALL_CREATE_OUTPUT" |
+  sed -nE 's/.*\[([0-9]+)\].*/\1/p' | tail -n 1)"
+if [[ -z "$INSTALL_SESSION_ID" ]]; then
+  echo "apk_install_session_create=missing_session_id"
+  collect_adoptable_install_diagnostics
+  echo "::error::PackageInstaller did not return an install session ID; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+echo "apk_install_session_created=true"
+echo "apk_install_target=adopted_private_uuid"
+
+if ! adb -s "$SERIAL" shell cmd package install-write -S "$APK_SIZE_BYTES" \
+    "$INSTALL_SESSION_ID" base "$DEVICE_APK" > "$OUT_DIR/apk-install-write.txt" 2>&1; then
+  echo "apk_install_session_write=failed"
+  collect_adoptable_install_diagnostics
+  echo "::error::PackageInstaller could not stream the official APK into the adopted-volume session; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+echo "apk_install_session_write=success"
+
+if ! adb -s "$SERIAL" shell cmd package install-commit "$INSTALL_SESSION_ID" \
+    > "$OUT_DIR/apk-install-commit.txt" 2>&1; then
+  echo "apk_install_session_commit=failed"
+  collect_adoptable_install_diagnostics
+  echo "===== PackageManager install-commit rejection ====="
+  cat "$OUT_DIR/apk-install-commit.txt" 2>/dev/null || true
+  echo "===== Adoptable install diagnostic summary ====="
+  grep -Ei 'Failure|INSTALL_FAILED|Error|Exception|error:|failed|not found|denied|unsupported' "$OUT_DIR/apk-adoptable-install-diagnostics.txt" 2>/dev/null | tail -n 120 || true
+  echo "===== End install diagnostics ====="
+  echo "::error::PackageManager rejected the adopted-volume install session; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+if grep -Eiq '(^|[[:space:]])Failure([[:space:]]|\[)|^Error' "$OUT_DIR/apk-install-commit.txt"; then
+  echo "apk_install_session_commit=reported_failure"
+  collect_adoptable_install_diagnostics
+  echo "::error::PackageManager reported failure while committing the adopted-volume install session; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+echo "apk_install_session_commit=success"
+rm -f "$OUT_DIR/Engine-B.apk"
+adb -s "$SERIAL" shell rm -f "$DEVICE_APK" >/dev/null 2>&1 || true
+
+PACKAGE_APK_PATH="$(adb -s "$SERIAL" shell pm path com.oneftunnel.app |
+  tr -d '\r' | sed -n 's/^package://p' | head -n 1)"
+EXPECTED_PACKAGE_PATH_PREFIX="/mnt/expand/$ADOPT_UUID/app/"
+if [[ "$PACKAGE_APK_PATH" != "$EXPECTED_PACKAGE_PATH_PREFIX"* ]]; then
+  echo "apk_adoptable_path_verified=false"
+  printf 'reported_package_path=%s\n' "$PACKAGE_APK_PATH" > "$OUT_DIR/apk-package-path.txt"
+  collect_adoptable_install_diagnostics
+  echo "::error::The official app did not land under /mnt/expand after a forced-UUID install; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+printf 'reported_package_path=%s\n' "$PACKAGE_APK_PATH" > "$OUT_DIR/apk-package-path.txt"
+echo "apk_adoptable_path_verified=true"
+
+: > "$OUT_DIR/android-permissions.txt"
+for permission in android.permission.POST_NOTIFICATIONS android.permission.CAMERA; do
+  adb -s "$SERIAL" shell pm grant com.oneftunnel.app "$permission" >> "$OUT_DIR/android-permissions.txt" 2>&1 || true
+done
+adb -s "$SERIAL" shell cmd appops set com.oneftunnel.app ACTIVATE_VPN allow >> "$OUT_DIR/android-permissions.txt" 2>&1 || true
+adb -s "$SERIAL" shell cmd appops get com.oneftunnel.app ACTIVATE_VPN | tr -d '\r' >> "$OUT_DIR/android-permissions.txt" || true
+adb -s "$SERIAL" shell cmd deviceidle whitelist +com.oneftunnel.app >> "$OUT_DIR/android-permissions.txt" 2>&1 || true
+
+
+# Start the main activity directly; recover once if the Pixel launcher ANR blocks UI.
+if ! adb -s "$SERIAL" shell am start -W -n com.oneftunnel.app/.MainActivity > "$OUT_DIR/app-first-launch.txt" 2>&1; then
+  dismiss_android_anr
+  adb -s "$SERIAL" shell am force-stop com.google.android.apps.nexuslauncher >/dev/null 2>&1 || true
+  adb -s "$SERIAL" shell am start -W -n com.oneftunnel.app/.MainActivity > "$OUT_DIR/app-first-launch.txt" 2>&1 || { echo "::error::Could not launch 1FTunnel MainActivity."; exit 9; }
+fi
+sleep 5
+dismiss_android_anr
+ui_snapshot first-launch-window || true
+if grep -Fq 'languageIndonesianButton' "$OUT_DIR/first-launch-window.xml" 2>/dev/null; then
+  ui_tap id languageIndonesianButton first-launch-window
+  sleep 4
+  ui_snapshot after-language-selection || true
+fi
+
+# Stage the native backup inside 1FTunnel's private app sandbox, not shared Downloads.
+# This is only an import staging file; 1FTunnel must parse it and persist the profile itself.
+ROOT_UID="$(adb_bounded 10 shell id -u 2>/dev/null | tr -d '\r' || true)"
+if [[ "$ROOT_UID" != "0" ]]; then
+  echo "app_import_adb_root_uid=$ROOT_UID"
+  echo "::error::ADB root was lost before staging the backup inside the app-private directory."
+  exit 10
+fi
+echo "android_adb_root_reused_for_profile_import=true"
+APP_UID="$(adb -s "$SERIAL" shell cmd package list packages -U | awk '$1 == "package:com.oneftunnel.app" { sub(/^uid:/, "", $2); print $2; exit }' | tr -d '\r')"
+if [[ -z "$APP_UID" ]]; then echo "::error::Could not resolve 1FTunnel application UID."; exit 10; fi
+capture_runtime_metadata
+echo "android_package_runtime_metadata=captured"
+# 1FTunnel's APK resources reference Download/1FTunnel as its backup/import folder.
+# Put the .1ftnl backup there, then import it through the app's Config UI.
+adb -s "$SERIAL" shell mkdir -p "$(dirname "$ANDROID_CONFIG")"
+adb -s "$SERIAL" push "$CONFIG_PATH" "$ANDROID_CONFIG" > "$OUT_DIR/config-push.txt"
+adb -s "$SERIAL" shell chmod 644 "$ANDROID_CONFIG"
+LOCAL_CONFIG_SHA="$(sha256sum "$CONFIG_PATH" | awk '{print $1}')"
+REMOTE_CONFIG_SHA="$(adb -s "$SERIAL" shell sha256sum "$ANDROID_CONFIG" | awk '{print $1}' | tr -d '\r')"
+if [[ "$LOCAL_CONFIG_SHA" != "$REMOTE_CONFIG_SHA" ]]; then echo "::error::Download staging file checksum mismatch."; exit 10; fi
+echo "native_backup_staged_in_download_1ftunnel=true"
+echo "native_backup_download_file_sha256_verified=true"
+
+# Configure and clear Android ring buffers after adb root has restarted adbd.
+# Dump them only after the connect attempt, avoiding a long-lived adb/logcat pipe.
+adb -s "$SERIAL" wait-for-device
+ADB_READY=false
+for attempt in $(seq 1 30); do
+  if adb -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' | grep -qx "1"; then
+    ADB_READY=true
+    break
+  fi
+  sleep 1
+done
+if [[ "$ADB_READY" != "true" ]]; then echo "::error::adb shell did not recover after adb root."; exit 16; fi
+adb -s "$SERIAL" shell id -u > "$OUT_DIR/adb-shell-ready.txt" 2>&1 || { echo "::error::adb shell is not ready after root."; exit 16; }
+adb -s "$SERIAL" shell logcat -G 16M > "$OUT_DIR/logcat-buffer-size.txt" 2>&1 || true
+adb -s "$SERIAL" shell logcat -b all -c > "$OUT_DIR/logcat-clear.txt" 2>&1 || { echo "::error::Could not clear Android log buffers."; exit 16; }
+LOGCAT_DUMPED=false
+echo "android_logcat_capture=all_buffers_ringbuffer_16m"
+adb -s "$SERIAL" shell pidof com.oneftunnel.app > "$OUT_DIR/engineb-app-pid.txt" 2>/dev/null || true
+
+# Import through the supported in-app path: Config > Import File.
+# The prior explicit MainActivity VIEW intent only returned to Home and never
+# populated the config list.
+ui_tap id nav_config after-language-selection || ui_tap id nav_config first-launch-window || {
+  echo "::error::Could not open the Config tab."
+  exit 19
+}
+sleep 2
+ui_snapshot config-before-import || true
+
+# Config actions are collapsed by default on the Home/Config UI. Expand this
+# section before expecting the Import File control to be present in the tree.
+if ! grep -Fq 'importFileButton' "$OUT_DIR/config-before-import.xml" 2>/dev/null; then
+  if grep -Fq 'configActionsToggleButton' "$OUT_DIR/config-before-import.xml" 2>/dev/null; then
+    ui_tap id configActionsToggleButton config-before-import || {
+      echo "::error::Could not expand Config actions."
+      exit 19
+    }
+    sleep 2
+    ui_snapshot config-actions-expanded || true
+  fi
+fi
+
+IMPORT_ACTIONS_TAG="config-actions-expanded"
+if [[ ! -f "$OUT_DIR/config-actions-expanded.xml" ]]; then
+  IMPORT_ACTIONS_TAG="config-before-import"
+fi
+if ! grep -Fq 'importFileButton' "$OUT_DIR/$IMPORT_ACTIONS_TAG.xml" 2>/dev/null; then
+  echo "::error::Import File control remains unavailable after expanding Config actions."
+  exit 19
+fi
+ui_tap id importFileButton "$IMPORT_ACTIONS_TAG" || {
+  echo "::error::Could not open the in-app Import File picker."
+  exit 19
+}
+sleep 3
+ui_snapshot import-file-picker || true
+PICKER_TAG="import-file-picker"
+
+# DocumentsUI may start in Recent or open its roots list directly.
+if ui_tap_text_node "Downloads" "$PICKER_TAG" || ui_tap_text_node "Download" "$PICKER_TAG"; then
+  sleep 2
+  ui_snapshot import-downloads || true
+  PICKER_TAG="import-downloads"
+elif ui_tap contains "roots" "$PICKER_TAG" ||
+     ui_tap contains "navigation" "$PICKER_TAG" ||
+     ui_tap label "Browse" "$PICKER_TAG" ||
+     ui_tap label "Jelajahi" "$PICKER_TAG"; then
+  sleep 2
+  ui_snapshot import-picker-roots || true
+  PICKER_TAG="import-picker-roots"
+  if ui_tap_text_node "Downloads" "$PICKER_TAG" || ui_tap_text_node "Download" "$PICKER_TAG"; then
+    sleep 2
+    ui_snapshot import-downloads || true
+    PICKER_TAG="import-downloads"
+  fi
+fi
+
+# Open the app-specific backup folder where the native .1ftnl file was staged.
+if ui_tap_text_node "1FTunnel" "$PICKER_TAG"; then
+  sleep 2
+  ui_snapshot import-download-1ftunnel || true
+  PICKER_TAG="import-download-1ftunnel"
+fi
+if ! ui_tap_text_node "$CONFIG_NAME" "$PICKER_TAG"; then
+  echo "config_import_state=backup_not_selectable_in_document_picker" | tee "$OUT_DIR/profile-import-result.txt"
+  echo "::error::The in-app document picker did not expose the staged .1ftnl backup."
+  exit 20
+fi
+sleep 5
+ui_snapshot import-file-selected || true
+
+# A provider may require a separate Open/Choose confirmation after row selection.
+if ui_tap label "Open" import-file-selected || ui_tap label "Buka" import-file-selected || ui_tap label "Pilih" import-file-selected; then
+  sleep 6
+  ui_snapshot native-backup-import-result || true
+else
+  cp "$OUT_DIR/import-file-selected.xml" "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null || true
+fi
+
+dismiss_android_anr
+if grep -Eiq 'Import password is required|password required|kata sandi|masukkan password|kata sandi impor' "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null; then
+  echo "config_import_state=password_required" | tee "$OUT_DIR/profile-import-result.txt"
+  echo "::error::The native backup requires an import password."
+  exit 12
+fi
+
+# Confirm an app-level Import/Restore dialog, if the app presents one.
+for action_label in Import Impor Restore Pulihkan; do
+  if ! grep -Fq "$CONFIG_LABEL" "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null; then
+    if ui_tap contains "$action_label" native-backup-import-result; then
+      sleep 4
+      ui_snapshot native-backup-import-result || true
+    fi
+  fi
+done
+
+PROFILE_READY_TAG=""
+if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null; then
+  PROFILE_READY_TAG="native-backup-import-result"
+else
+  ui_snapshot config-after-import || true
+  if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/config-after-import.xml" 2>/dev/null; then
+    PROFILE_READY_TAG="config-after-import"
+  else
+    ui_tap id nav_home config-after-import || true
+    sleep 2
+    ui_snapshot home-after-import || true
+    if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/home-after-import.xml" 2>/dev/null; then
+      PROFILE_READY_TAG="home-after-import"
+    else
+      if ui_tap id configSpinner home-after-import; then
+        sleep 2
+        ui_snapshot config-spinner || true
+        if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/config-spinner.xml" 2>/dev/null; then
+          ui_tap contains "$CONFIG_LABEL" config-spinner
+          sleep 2
+          ui_snapshot home-profile-selected || true
+          PROFILE_READY_TAG="home-profile-selected"
+        fi
+      fi
+    fi
+  fi
+fi
+
+if [[ -z "$PROFILE_READY_TAG" ]]; then
+  echo "config_import_state=profile_not_found_in_app_storage" | tee "$OUT_DIR/profile-import-result.txt"
+  echo "connect_skipped=import_not_confirmed" | tee -a "$OUT_DIR/profile-import-result.txt"
+  exit 13
+fi
+echo "config_import_state=profile_persisted_and_selectable" | tee "$OUT_DIR/profile-import-result.txt"
+
+ui_tap id nav_home "$PROFILE_READY_TAG" || true
+sleep 2
+ui_snapshot home-before-connect || true
+SELECTED_TAG="home-before-connect"
+if [[ "$PROFILE_READY_TAG" == "home-profile-selected" ]]; then
+  SELECTED_TAG="home-profile-selected"
+elif ! grep -Fq "$CONFIG_LABEL" "$OUT_DIR/home-before-connect.xml" 2>/dev/null; then
+  if ui_tap id configSpinner home-before-connect; then
+    sleep 2
+    ui_snapshot config-spinner || true
+    ui_tap contains "$CONFIG_LABEL" config-spinner || { echo "connect_skipped=profile_not_selectable" | tee -a "$OUT_DIR/profile-import-result.txt"; exit 14; }
+    sleep 2
+    ui_snapshot home-profile-selected || true
+    SELECTED_TAG="home-profile-selected"
+  else
+    echo "connect_skipped=profile_not_on_home" | tee -a "$OUT_DIR/profile-import-result.txt"
+    exit 15
+  fi
+fi
+if ! grep -Fq 'connectButton' "$OUT_DIR/$SELECTED_TAG.xml" 2>/dev/null; then echo "::error::Connect control not visible."; exit 15; fi
+
+# Turn on every entry in the app's own Log panel and remove startup-only lines.
+enable_verbose_app_logs "$SELECTED_TAG"
+capture_internal_log pre-connect-log || true
+ui_snapshot before-clear-logs || true
+ui_tap id clearLogsButton before-clear-logs || true
+sleep 1
+capture_internal_log app-log-cleared || true
+ui_snapshot ready-to-connect || true
+
+# Observe the exact app-launched subprocess and its mappings; do not invoke libdnstt.so
+# with guessed arguments or a different SELinux/environment context.
+start_native_process_monitor
+ui_tap id connectButton ready-to-connect
+echo "connect_button_pressed=true" | tee -a "$OUT_DIR/profile-import-result.txt"
+sleep 5
+ui_snapshot vpn-consent-or-connecting || true
+if grep -Eiq 'wants to set up a VPN connection|connection request|permintaan koneksi' "$OUT_DIR/vpn-consent-or-connecting.xml" 2>/dev/null; then
+  if ui_tap label "OK" vpn-consent-or-connecting || ui_tap label "Izinkan" vpn-consent-or-connecting; then
+    echo "vpn_system_consent=accepted" | tee -a "$OUT_DIR/profile-import-result.txt"
+  fi
+fi
+
+# Poll the app's actual header status and internal log. The Connect button
+# changes to "Putuskan"/"Disconnect" as soon as a VPN attempt starts; that is
+# NOT a connected indicator. Only the dedicated headerStatusText value counts.
+CONNECTED_SEEN=false
+for attempt in $(seq 1 12); do
+  sleep 5
+  capture_internal_log "connection-live-$attempt" || true
+  dismiss_android_anr || true
+  HEADER_STATUS="$(python3 - "$OUT_DIR/connection-live-$attempt.xml" <<'PY'
+import sys, xml.etree.ElementTree as ET
+root = ET.parse(sys.argv[1]).getroot()
+for node in root.iter("node"):
+    if node.attrib.get("resource-id", "").endswith("/headerStatusText"):
+        print(node.attrib.get("text", "").strip())
+        raise SystemExit(0)
+raise SystemExit(1)
+PY
+)" || HEADER_STATUS=""
+  echo "connection_header_status_attempt_$attempt=$HEADER_STATUS"
+  if [[ "$HEADER_STATUS" == "Terhubung" || "$HEADER_STATUS" == "Connected" ]]; then
+    if ! grep -Eiq 'WARN SlowDNS engine exited before connecting|SlowDNS belum merespons' "$APP_LOG_RAW" 2>/dev/null; then
+      CONNECTED_SEEN=true
+      break
+    fi
+  fi
+done
+capture_internal_log connection-state || true
+HEADER_STATUS="$(python3 - "$OUT_DIR/connection-state.xml" <<'PY'
+import sys, xml.etree.ElementTree as ET
+root = ET.parse(sys.argv[1]).getroot()
+for node in root.iter("node"):
+    if node.attrib.get("resource-id", "").endswith("/headerStatusText"):
+        print(node.attrib.get("text", "").strip())
+        raise SystemExit(0)
+raise SystemExit(1)
+PY
+)" || HEADER_STATUS=""
+echo "connection_header_status_final=$HEADER_STATUS" | tee -a "$OUT_DIR/profile-import-result.txt"
+if [[ "$CONNECTED_SEEN" == "true" ]]; then
+  echo "connection_state=connected-header-status-confirmed" | tee -a "$OUT_DIR/profile-import-result.txt"
+elif grep -Eiq 'WARN SlowDNS engine exited before connecting|SlowDNS belum merespons' "$APP_LOG_RAW" 2>/dev/null; then
+  echo "connection_state=slowdns-engine-failed-before-connect" | tee -a "$OUT_DIR/profile-import-result.txt"
+elif [[ "$HEADER_STATUS" == "Sambung Ulang" || "$HEADER_STATUS" == "Menghubungkan" || "$HEADER_STATUS" == "Connecting" ]]; then
+  echo "connection_state=reconnecting-or-still-connecting" | tee -a "$OUT_DIR/profile-import-result.txt"
+else
+  echo "connection_state=no-connected-header-status" | tee -a "$OUT_DIR/profile-import-result.txt"
+fi
+
+adb -s "$SERIAL" shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity|ResumedActivity' > "$OUT_DIR/resumed-activity.txt" || true
+sleep 3
+stop_capture
+# Pull the exact pubkey to a private runner-temp file for the native ARM64 job.
+# It is intentionally outside OUT_DIR, so upload-artifact cannot expose it.
+if adb -s "$SERIAL" shell test -s /data/local/tmp/engineb-native-pubkey.raw >/dev/null 2>&1; then
+  if adb -s "$SERIAL" exec-out cat /data/local/tmp/engineb-native-pubkey.raw > "$RUNNER_TEMP/engineb-native-pubkey.txt" 2> "$OUT_DIR/native-pubkey-capture.stderr"; then
+    chmod 600 "$RUNNER_TEMP/engineb-native-pubkey.txt"
+    echo "native_pubkey_capture=success" | tee "$OUT_DIR/native-pubkey-capture-status.txt"
+  else
+    rm -f "$RUNNER_TEMP/engineb-native-pubkey.txt"
+    echo "native_pubkey_capture=failed" | tee "$OUT_DIR/native-pubkey-capture-status.txt"
+  fi
+else
+  echo "native_pubkey_capture=not_found" | tee "$OUT_DIR/native-pubkey-capture-status.txt"
+fi
+adb -s "$SERIAL" shell rm -f /data/local/tmp/engineb-native-pubkey.raw >/dev/null 2>&1 || true
+finalize_diagnostics
+if grep -Eiq 'CANNOT LINK EXECUTABLE.*libdnstt\.so|liblog\.so.*EM_X86_64.*EM_AARCH64' "$OUT_DIR/logcat-redacted.txt" 2>/dev/null; then
+  echo "native_exec_failure=wrong_abi_or_linker" | tee -a "$OUT_DIR/profile-import-result.txt"
+else
+  echo "native_exec_failure=not_detected_in_logcat" | tee -a "$OUT_DIR/profile-import-result.txt"
+fi
+if grep -Eiq 'WARN SlowDNS engine exited before connecting|SlowDNS belum merespons' "$APP_LOG_RAW" 2>/dev/null; then
+  echo "slowdns_engine_failure=confirmed_before_dns_carrier" | tee -a "$OUT_DIR/profile-import-result.txt"
+fi
+SLOWDNS_SEEN=false
+if [[ -f "$OUT_DIR/engineb-android-qemu-dns.pcap" ]]; then
+  tcpdump -nn -r "$OUT_DIR/engineb-android-qemu-dns.pcap" > "$OUT_DIR/pcap-decoded.txt" 2>&1 || true
+  if grep -Fqi "$SLOWDNS_NS" "$OUT_DIR/pcap-decoded.txt"; then
+    SLOWDNS_SEEN=true
+    echo "slowdns_nameserver_seen_in_pcap=true" | tee -a "$OUT_DIR/profile-import-result.txt"
+  else
+    echo "slowdns_nameserver_seen_in_pcap=false" | tee -a "$OUT_DIR/profile-import-result.txt"
+  fi
+else
+  echo "slowdns_nameserver_seen_in_pcap=false" | tee -a "$OUT_DIR/profile-import-result.txt"
+fi
+echo "Integrated native backup import and Android DNS test completed."
+if [[ "$SLOWDNS_SEEN" != "true" ]]; then
+  echo "::warning::No packet containing the profile SlowDNS suffix was observed. The uploaded artifact still records whether the app failed before starting the DNS carrier."
+  echo "capture_result=no_slowdns_name_observed"
+  exit 0
+fi
+if [[ "$CONNECTED_SEEN" == "true" ]]; then
+  echo "capture_result=slowdns_traffic_and_connected_indicator"
+else
+  echo "capture_result=slowdns_traffic_captured_without_connected_indicator"
+  echo "ssh_login_success_required_for_m2=false"
+fi
+echo "android_handshake_capture=complete"
+ <<< "$MOUNT_SERVICE_CHECK" &&
+     adb_bounded 20 shell sm list-volumes all > "$OUT_DIR/adoptable-storage-prepartition-volumes.txt" 2>&1; then
+    tr -d '\r' < "$OUT_DIR/adoptable-storage-prepartition-volumes.txt" > "$OUT_DIR/adoptable-storage-prepartition-volumes.clean.txt"
+    if ! grep -Eqi '(^|[[:space:]])(checking|ejecting|unmountable)([[:space:]]|$)' "$OUT_DIR/adoptable-storage-prepartition-volumes.clean.txt" &&
+       grep -Eqi '^emulated;0[[:space:]]+mounted([[:space:]]|$)' "$OUT_DIR/adoptable-storage-prepartition-volumes.clean.txt"; then
       VOLUMES_READY=true
       break
     fi
   fi
-  sleep 1
+  if (( attempt % 15 == 0 )); then
+    echo "adoptable_storage_prepartition_wait_attempt=$attempt"
+    echo "adoptable_storage_mount_service=$MOUNT_SERVICE_CHECK"
+    cat "$OUT_DIR/adoptable-storage-prepartition-volumes.clean.txt" 2>/dev/null || true
+  fi
+  sleep 2
 done
 if [[ "$VOLUMES_READY" != "true" ]]; then
   echo "adoptable_storage_prepartition_volumes_ready=false"
   collect_adoptable_disk_diagnostics
-  echo "::error::Android storage volumes did not become ready before private partitioning."
+  echo "::error::Android mount service or emulated storage was not ready before private partitioning."
   exit 17
 fi
 echo "adoptable_storage_prepartition_volumes_ready=true"
 
-# partitionPrivate triggers Android 17's internal silent format("auto")
-# sequence through Disk::createPrivateVolume(); do not issue sm format/mount.
-adb_bounded 300 shell sm partition "$ADOPT_DISK" private > "$OUT_DIR/adoptable-storage-partition.txt" 2>&1 || {
-  cat "$OUT_DIR/adoptable-storage-partition.txt" >&2 || true
-  echo "::error::Could not partition the emulator's virtual storage as private adoptable storage."
+# Android may restart system_server under TCG while storage is initializing.
+# Never blindly partition twice: first check whether vold already created this
+# disk's private volume, and retry only after the Binder service has recovered.
+PARTITION_OK=false
+for partition_attempt in $(seq 1 3); do
+  PRIVATE_VOLUMES_OUTPUT=""
+  if adb_bounded 20 shell sm list-volumes private > "$OUT_DIR/adoptable-storage-private-volumes-before-partition.txt" 2>&1; then
+    PRIVATE_VOLUMES_OUTPUT="$(tr -d '\r' < "$OUT_DIR/adoptable-storage-private-volumes-before-partition.txt")"
+  fi
+  if grep -Eq "^private:$ADOPT_MAJOR," <<< "$PRIVATE_VOLUMES_OUTPUT"; then
+    echo "adoptable_storage_partition_already_created=true"
+    PARTITION_OK=true
+    break
+  fi
+
+  MOUNT_SERVICE_CHECK="$(adb_bounded 15 shell service check mount 2>&1 | tr -d '\r' || true)"
+  if ! grep -Eqi '^Service mount:[[:space:]]+found
+ADOPT_UUID=""
+ADOPT_VOLUME_ID=""
+ADOPT_VOLUME_STATE=""
+MOUNTED_STREAK=0
+LAST_MOUNTED_VOLUME=""
+LAST_MOUNTED_UUID=""
+VOLUME_READY=false
+VOLUME_QUERY_FAILURES=0
+
+# Android 17's Disk::createPrivateVolume() already formats a newly-partitioned
+# private volume internally (create -> format("auto") -> destroy -> create).
+# Match CTS: never issue repeated "sm format" or "sm mount" commands. TCG may
+# take several minutes for dm-crypt and filesystem initialization, so allow
+# bounded 30-second queries and poll for up to six minutes.
+for attempt in $(seq 1 180); do
+  if ! adb_bounded 30 shell sm list-volumes private > "$OUT_DIR/adoptable-storage-volumes.txt" 2>&1; then
+    echo "adoptable_storage_volume_query=failed attempt=$attempt"
+    VOLUME_QUERY_FAILURES=$((VOLUME_QUERY_FAILURES + 1))
+    MOUNTED_STREAK=0
+    LAST_MOUNTED_VOLUME=""
+    LAST_MOUNTED_UUID=""
+    if (( VOLUME_QUERY_FAILURES >= 8 )); then
+      echo "adoptable_storage_volume_query_consecutive_failures=$VOLUME_QUERY_FAILURES"
+      break
+    fi
+  else
+    VOLUME_QUERY_FAILURES=0
+    VOLUME_LIST="$(tr -d '\r' < "$OUT_DIR/adoptable-storage-volumes.txt")"
+    MOUNTED_INFO="$(printf '%s\n' "$VOLUME_LIST" |
+      awk -v major="$ADOPT_MAJOR" '$1 ~ ("^private:" major ",") && $2 == "mounted" && $3 != "" && $3 != "null" { print $1, $3; exit }')"
+    if [[ -n "$MOUNTED_INFO" ]]; then
+      read -r CURRENT_VOLUME_ID CURRENT_UUID <<< "$MOUNTED_INFO"
+      if [[ "$CURRENT_VOLUME_ID" == "$LAST_MOUNTED_VOLUME" &&
+            "$CURRENT_UUID" == "$LAST_MOUNTED_UUID" ]]; then
+        MOUNTED_STREAK=$((MOUNTED_STREAK + 1))
+      else
+        LAST_MOUNTED_VOLUME="$CURRENT_VOLUME_ID"
+        LAST_MOUNTED_UUID="$CURRENT_UUID"
+        MOUNTED_STREAK=1
+      fi
+      ADOPT_VOLUME_ID="$CURRENT_VOLUME_ID"
+      ADOPT_UUID="$CURRENT_UUID"
+      if (( MOUNTED_STREAK >= 3 )); then
+        VOLUME_READY=true
+        break
+      fi
+    else
+      MOUNTED_STREAK=0
+      LAST_MOUNTED_VOLUME=""
+      LAST_MOUNTED_UUID=""
+      UNMOUNTED_INFO="$(printf '%s\n' "$VOLUME_LIST" |
+        awk '$1 ~ /^private:/ { print $1, $2; exit }')"
+      ADOPT_VOLUME_ID=""
+      ADOPT_VOLUME_STATE=""
+      if [[ -n "$UNMOUNTED_INFO" ]]; then
+        read -r ADOPT_VOLUME_ID ADOPT_VOLUME_STATE <<< "$UNMOUNTED_INFO"
+      fi
+    fi
+  fi
+
+  if (( attempt % 15 == 0 )); then
+    echo "adoptable_storage_volume_wait_attempt=$attempt"
+    cat "$OUT_DIR/adoptable-storage-volumes.txt" 2>/dev/null || true
+    echo "adoptable_storage_last_private_state=${ADOPT_VOLUME_STATE:-unknown}"
+    echo "adoptable_storage_mounted_streak=$MOUNTED_STREAK"
+  fi
+  sleep 2
+done
+
+if [[ "$VOLUME_READY" == "true" ]]; then
+  # CTS also waits until PackageManager includes the adopted volume in its
+  # volume registry before attempting a force-UUID PackageInstaller session.
+  PACKAGE_VOLUME_READY=false
+  for attempt in $(seq 1 60); do
+    if adb_bounded 15 shell dumpsys package volumes > "$OUT_DIR/package-volumes.txt" 2>&1 &&
+      grep -Fq "$ADOPT_VOLUME_ID" "$OUT_DIR/package-volumes.txt"; then
+      PACKAGE_VOLUME_READY=true
+      break
+    fi
+    sleep 1
+  done
+  if [[ "$PACKAGE_VOLUME_READY" != "true" ]]; then
+    echo "adoptable_storage_package_volume_ready=false"
+    VOLUME_READY=false
+  else
+    echo "adoptable_storage_package_volume_ready=true"
+  fi
+fi
+
+if [[ "$VOLUME_READY" != "true" ]]; then
+  {
+    echo "storage_has_adoptable=$(adb_bounded 15 shell sm has-adoptable 2>&1 | tr -d '\r')"
+    echo "storage_virtual_disk_property=$(adb_bounded 15 shell getprop persist.sys.virtual_disk | tr -d '\r')"
+    echo "storage_adoptable_property=$(adb_bounded 15 shell getprop persist.sys.adoptable | tr -d '\r')"
+    echo "storage_disk_list:"
+    adb_bounded 15 shell sm list-disks adoptable 2>&1 || true
+    echo "storage_private_volume_list:"
+    adb_bounded 15 shell sm list-volumes private 2>&1 || true
+    echo "storage_all_volume_list:"
+    adb_bounded 15 shell sm list-volumes all 2>&1 || true
+    echo "storage_dumpsys_mount:"
+    adb_bounded 20 shell dumpsys mount 2>&1 || true
+    echo "storage_dumpsys_vold:"
+    adb_bounded 20 shell dumpsys vold 2>&1 || true
+    echo "storage_dumpsys_package_volumes:"
+    adb_bounded 20 shell dumpsys package volumes 2>&1 || true
+    echo "storage_expand_mountpoint:"
+    adb_bounded 15 shell ls -la /mnt/expand 2>&1 || true
+    echo "storage_partition_command:"
+    cat "$OUT_DIR/adoptable-storage-partition.txt" 2>/dev/null || true
+    echo "storage_package_volume_snapshot:"
+    cat "$OUT_DIR/package-volumes.txt" 2>/dev/null || true
+    echo "storage_device_mapper:"
+    adb_bounded 15 shell dmsetup ls --tree 2>&1 || true
+    echo "storage_dm_sysfs_holders:"
+    adb_bounded 45 shell 'for d in /sys/block/dm-*; do
+      [ -e "$d" ] || continue
+      echo "DEVICE=$d"
+      cat "$d/dm/name" 2>/dev/null || true
+      for h in "$d"/holders/*; do [ -e "$h" ] && echo "HOLDER=$h"; done
+      for s in "$d"/slaves/*; do [ -e "$s" ] && echo "SLAVE=$s"; done
+    done' 2>&1 || true
+    echo "storage_loop_sysfs_holders:"
+    adb_bounded 45 shell 'for d in /sys/block/loop*; do
+      [ -e "$d" ] || continue
+      echo "DEVICE=$d"
+      cat "$d/loop/backing_file" 2>/dev/null || true
+      for h in "$d"/holders/*; do [ -e "$h" ] && echo "HOLDER=$h"; done
+    done' 2>&1 || true
+    echo "storage_partition_and_vold_errors:"
+    adb_bounded 25 shell logcat -b all -d -v threadtime 2>&1 |
+      grep -Ei 'PrivateVolume|DM_DEV_REMOVE|Cannot remove dm device|failed to (create|format|read metadata|setup metadata|mount)|VolumeManager|StorageManagerService|PackageManager|installd|vold|device mapper|device or resource busy|adopt' |
+      tail -n 1000 || true
+    echo "storage_kernel_dm_errors:"
+    adb_bounded 20 shell dmesg 2>&1 |
+      grep -Ei 'device-mapper|dm-[0-9]+|loop|I/O error|busy' | tail -n 300 || true
+  } > "$OUT_DIR/adoptable-storage-diagnostics.txt" 2>&1
+  echo "adoptable_storage_result=private_volume_not_stably_mounted"
+  echo "adoptable_storage_format_method=android_vold_partition_private_autoformat"
+  echo "adoptable_storage_manual_format=disabled"
+  echo "adoptable_storage_manual_mount=disabled"
+  echo "adoptable_storage_mounted_streak=$MOUNTED_STREAK"
+  echo "adoptable_storage_diagnostics=$OUT_DIR/adoptable-storage-diagnostics.txt"
+  echo "::error::The private adopted volume did not become stably mounted after Android's native partition/autoformat flow; see adoptable-storage-diagnostics.txt."
   exit 17
+fi
+echo "adoptable_storage_private_volume_mounted=true"
+echo "adoptable_storage_volume_id=$ADOPT_VOLUME_ID"
+echo "adoptable_storage_volume_uuid=$ADOPT_UUID"
+
+# Verify the mounted filesystem really is the expected ~496 MiB private
+# volume and that its dm mapping is backed by this exact loop partition.
+MOUNT_POINT="/mnt/expand/$ADOPT_UUID"
+MOUNT_TABLE="$(adb_bounded 15 shell mount 2>&1 | tr -d '\r' || true)"
+MOUNT_LINE="$(printf '%s\n' "$MOUNT_TABLE" | grep -F "$MOUNT_POINT" | head -n 1 || true)"
+if [[ -z "$MOUNT_LINE" ]]; then
+  echo "adoptable_storage_expand_mount_verified=false"
+  collect_adoptable_disk_diagnostics
+  echo "::error::The adopted UUID is mounted in VolumeManager but no matching /mnt/expand mount exists."
+  exit 17
+fi
+MOUNT_SOURCE="${MOUNT_LINE%% on *}"
+MOUNT_DM_NAME="${MOUNT_SOURCE##*/}"
+if [[ ! "$MOUNT_DM_NAME" =~ ^dm-[0-9]+$ ]]; then
+  echo "adoptable_storage_mount_source=$MOUNT_SOURCE"
+  collect_adoptable_disk_diagnostics
+  echo "::error::The /mnt/expand mount source is not a device-mapper volume; cannot verify its loop backing."
+  exit 17
+fi
+IFS=':,' read -r _ ADOPT_VOLUME_MAJOR ADOPT_VOLUME_MINOR <<< "$ADOPT_VOLUME_ID"
+MOUNT_DM_SLAVES="$(adb_bounded 15 shell "for slave in /sys/block/$MOUNT_DM_NAME/slaves/*; do [ -e \"\$slave\" ] || continue; dev=\$(cat \"\$slave/dev\" 2>/dev/null || true); target=\$(readlink -f \"\$slave\" 2>/dev/null || true); echo \"SLAVE dev=\$dev path=\$target\"; done" 2>&1 | tr -d '\r' || true)"
+if ! grep -Fq "dev=$ADOPT_VOLUME_MAJOR:$ADOPT_VOLUME_MINOR" <<< "$MOUNT_DM_SLAVES"; then
+  echo "adoptable_storage_mount_dm_slave_verified=false"
+  echo "adoptable_storage_mount_source=$MOUNT_SOURCE"
+  echo "$MOUNT_DM_SLAVES"
+  collect_adoptable_disk_diagnostics
+  echo "::error::The mounted dm device does not directly reference the expected private loop partition."
+  exit 17
+fi
+
+DF_OUTPUT="$(adb_bounded 15 shell df -k "$MOUNT_POINT" 2>&1 | tr -d '\r' || true)"
+DF_ROW="$(printf '%s\n' "$DF_OUTPUT" | awk -v target="$MOUNT_POINT" '$NF == target && $2 ~ /^[0-9]+$/ { print; exit }')"
+DF_SIZE_KB="$(awk '{print $2}' <<< "$DF_ROW")"
+if [[ -z "$DF_SIZE_KB" ]] || (( DF_SIZE_KB < 470000 || DF_SIZE_KB > 550000 )); then
+  echo "adoptable_storage_expected_size_kb=${DF_SIZE_KB:-unknown}"
+  echo "$DF_OUTPUT"
+  collect_adoptable_disk_diagnostics
+  echo "::error::The adopted filesystem size is not consistent with the 512 MiB AOSP virtual disk."
+  exit 17
+fi
+echo "adoptable_storage_expand_mount_verified=true"
+echo "adoptable_storage_mount_source=$MOUNT_SOURCE"
+echo "adoptable_storage_mount_dm_slave_verified=true"
+echo "adoptable_storage_filesystem_size_kb=$DF_SIZE_KB"
+
+
+# Install directly onto the adopted private volume. adb install -s only requests
+# generic external storage; it does not select this adopted volume UUID. AOSP's
+# PackageInstaller session --force-uuid option targets the exact private UUID and
+# avoids a second PackageManager move operation after an internal install.
+APK_SIZE_BYTES="$(python3 -c 'import os,sys; print(os.path.getsize(sys.argv[1]))' "$OUT_DIR/Engine-B.apk")"
+DEVICE_APK="/data/local/tmp/engineb-official.apk"
+if ! adb -s "$SERIAL" push "$OUT_DIR/Engine-B.apk" "$DEVICE_APK" > "$OUT_DIR/apk-stage-for-install.txt" 2>&1; then
+  echo "apk_stage_for_install=failed"
+  cat "$OUT_DIR/apk-stage-for-install.txt" >&2 || true
+  exit 18
+fi
+adb -s "$SERIAL" shell chmod 0644 "$DEVICE_APK" > "$OUT_DIR/apk-stage-permissions.txt" 2>&1 || true
+
+collect_adoptable_install_diagnostics() {
+  {
+    echo "adoptable_target_uuid=$ADOPT_UUID"
+    echo "apk_size_bytes=$APK_SIZE_BYTES"
+    echo
+    echo "== package installer session outputs =="
+    for diagnostic_file in apk-install-create.txt apk-install-write.txt apk-install-commit.txt; do
+      echo "--- $diagnostic_file ---"
+      cat "$OUT_DIR/$diagnostic_file" 2>/dev/null || true
+    done
+    echo
+    echo "== installed package path =="
+    adb_bounded 12 shell pm path com.oneftunnel.app 2>&1 || true
+    echo
+    echo "== package storage state =="
+    adb_bounded 12 shell dumpsys package com.oneftunnel.app 2>&1 |
+      grep -E 'codePath=|resourcePath=|volumeUuid=|primaryCpuAbi=|secondaryCpuAbi=|nativeLibraryDir=|dataDir=|pkgFlags=|installSource=' || true
+    echo
+    echo "== adopted volumes =="
+    adb_bounded 12 shell sm list-volumes all 2>&1 || true
+    echo
+    echo "== mount table and capacity =="
+    adb_bounded 12 shell mount 2>&1 | grep -E '/mnt/expand|/data' || true
+    adb_bounded 12 shell df -k "/mnt/expand/$ADOPT_UUID" 2>&1 || true
+    adb_bounded 12 shell ls -la /mnt/expand 2>&1 || true
+    adb_bounded 12 shell ls -la "/mnt/expand/$ADOPT_UUID" 2>&1 || true
+    echo
+    echo "== PackageManager, installd and vold logs =="
+    adb_bounded 20 shell logcat -b all -d -v threadtime 2>&1 |
+      grep -Ei 'PackageManager|PackageInstaller|installd|vold|StorageManager|oneftunnel|INSTALL_FAILED|Failure|volume|expand' |
+      tail -n 800 || true
+  } > "$OUT_DIR/apk-adoptable-install-diagnostics.txt" 2>&1
+  rm -f "$OUT_DIR/Engine-B.apk"
+  adb_bounded 12 shell rm -f "$DEVICE_APK" >/dev/null 2>&1 || true
 }
+
+if ! INSTALL_CREATE_OUTPUT="$(adb -s "$SERIAL" shell cmd package install-create \
+    -r --user 0 --force-uuid "$ADOPT_UUID" -S "$APK_SIZE_BYTES" 2>&1 | tr -d '\r')"; then
+  printf '%s\n' "$INSTALL_CREATE_OUTPUT" > "$OUT_DIR/apk-install-create.txt"
+  echo "apk_install_session_create=failed"
+  collect_adoptable_install_diagnostics
+  echo "::error::PackageInstaller could not create a session on the adopted private volume; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+printf '%s\n' "$INSTALL_CREATE_OUTPUT" > "$OUT_DIR/apk-install-create.txt"
+INSTALL_SESSION_ID="$(printf '%s\n' "$INSTALL_CREATE_OUTPUT" |
+  sed -nE 's/.*\[([0-9]+)\].*/\1/p' | tail -n 1)"
+if [[ -z "$INSTALL_SESSION_ID" ]]; then
+  echo "apk_install_session_create=missing_session_id"
+  collect_adoptable_install_diagnostics
+  echo "::error::PackageInstaller did not return an install session ID; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+echo "apk_install_session_created=true"
+echo "apk_install_target=adopted_private_uuid"
+
+if ! adb -s "$SERIAL" shell cmd package install-write -S "$APK_SIZE_BYTES" \
+    "$INSTALL_SESSION_ID" base "$DEVICE_APK" > "$OUT_DIR/apk-install-write.txt" 2>&1; then
+  echo "apk_install_session_write=failed"
+  collect_adoptable_install_diagnostics
+  echo "::error::PackageInstaller could not stream the official APK into the adopted-volume session; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+echo "apk_install_session_write=success"
+
+if ! adb -s "$SERIAL" shell cmd package install-commit "$INSTALL_SESSION_ID" \
+    > "$OUT_DIR/apk-install-commit.txt" 2>&1; then
+  echo "apk_install_session_commit=failed"
+  collect_adoptable_install_diagnostics
+  echo "===== PackageManager install-commit rejection ====="
+  cat "$OUT_DIR/apk-install-commit.txt" 2>/dev/null || true
+  echo "===== Adoptable install diagnostic summary ====="
+  grep -Ei 'Failure|INSTALL_FAILED|Error|Exception|error:|failed|not found|denied|unsupported' "$OUT_DIR/apk-adoptable-install-diagnostics.txt" 2>/dev/null | tail -n 120 || true
+  echo "===== End install diagnostics ====="
+  echo "::error::PackageManager rejected the adopted-volume install session; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+if grep -Eiq '(^|[[:space:]])Failure([[:space:]]|\[)|^Error' "$OUT_DIR/apk-install-commit.txt"; then
+  echo "apk_install_session_commit=reported_failure"
+  collect_adoptable_install_diagnostics
+  echo "::error::PackageManager reported failure while committing the adopted-volume install session; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+echo "apk_install_session_commit=success"
+rm -f "$OUT_DIR/Engine-B.apk"
+adb -s "$SERIAL" shell rm -f "$DEVICE_APK" >/dev/null 2>&1 || true
+
+PACKAGE_APK_PATH="$(adb -s "$SERIAL" shell pm path com.oneftunnel.app |
+  tr -d '\r' | sed -n 's/^package://p' | head -n 1)"
+EXPECTED_PACKAGE_PATH_PREFIX="/mnt/expand/$ADOPT_UUID/app/"
+if [[ "$PACKAGE_APK_PATH" != "$EXPECTED_PACKAGE_PATH_PREFIX"* ]]; then
+  echo "apk_adoptable_path_verified=false"
+  printf 'reported_package_path=%s\n' "$PACKAGE_APK_PATH" > "$OUT_DIR/apk-package-path.txt"
+  collect_adoptable_install_diagnostics
+  echo "::error::The official app did not land under /mnt/expand after a forced-UUID install; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+printf 'reported_package_path=%s\n' "$PACKAGE_APK_PATH" > "$OUT_DIR/apk-package-path.txt"
+echo "apk_adoptable_path_verified=true"
+
+: > "$OUT_DIR/android-permissions.txt"
+for permission in android.permission.POST_NOTIFICATIONS android.permission.CAMERA; do
+  adb -s "$SERIAL" shell pm grant com.oneftunnel.app "$permission" >> "$OUT_DIR/android-permissions.txt" 2>&1 || true
+done
+adb -s "$SERIAL" shell cmd appops set com.oneftunnel.app ACTIVATE_VPN allow >> "$OUT_DIR/android-permissions.txt" 2>&1 || true
+adb -s "$SERIAL" shell cmd appops get com.oneftunnel.app ACTIVATE_VPN | tr -d '\r' >> "$OUT_DIR/android-permissions.txt" || true
+adb -s "$SERIAL" shell cmd deviceidle whitelist +com.oneftunnel.app >> "$OUT_DIR/android-permissions.txt" 2>&1 || true
+
+
+# Start the main activity directly; recover once if the Pixel launcher ANR blocks UI.
+if ! adb -s "$SERIAL" shell am start -W -n com.oneftunnel.app/.MainActivity > "$OUT_DIR/app-first-launch.txt" 2>&1; then
+  dismiss_android_anr
+  adb -s "$SERIAL" shell am force-stop com.google.android.apps.nexuslauncher >/dev/null 2>&1 || true
+  adb -s "$SERIAL" shell am start -W -n com.oneftunnel.app/.MainActivity > "$OUT_DIR/app-first-launch.txt" 2>&1 || { echo "::error::Could not launch 1FTunnel MainActivity."; exit 9; }
+fi
+sleep 5
+dismiss_android_anr
+ui_snapshot first-launch-window || true
+if grep -Fq 'languageIndonesianButton' "$OUT_DIR/first-launch-window.xml" 2>/dev/null; then
+  ui_tap id languageIndonesianButton first-launch-window
+  sleep 4
+  ui_snapshot after-language-selection || true
+fi
+
+# Stage the native backup inside 1FTunnel's private app sandbox, not shared Downloads.
+# This is only an import staging file; 1FTunnel must parse it and persist the profile itself.
+ROOT_UID="$(adb_bounded 10 shell id -u 2>/dev/null | tr -d '\r' || true)"
+if [[ "$ROOT_UID" != "0" ]]; then
+  echo "app_import_adb_root_uid=$ROOT_UID"
+  echo "::error::ADB root was lost before staging the backup inside the app-private directory."
+  exit 10
+fi
+echo "android_adb_root_reused_for_profile_import=true"
+APP_UID="$(adb -s "$SERIAL" shell cmd package list packages -U | awk '$1 == "package:com.oneftunnel.app" { sub(/^uid:/, "", $2); print $2; exit }' | tr -d '\r')"
+if [[ -z "$APP_UID" ]]; then echo "::error::Could not resolve 1FTunnel application UID."; exit 10; fi
+capture_runtime_metadata
+echo "android_package_runtime_metadata=captured"
+# 1FTunnel's APK resources reference Download/1FTunnel as its backup/import folder.
+# Put the .1ftnl backup there, then import it through the app's Config UI.
+adb -s "$SERIAL" shell mkdir -p "$(dirname "$ANDROID_CONFIG")"
+adb -s "$SERIAL" push "$CONFIG_PATH" "$ANDROID_CONFIG" > "$OUT_DIR/config-push.txt"
+adb -s "$SERIAL" shell chmod 644 "$ANDROID_CONFIG"
+LOCAL_CONFIG_SHA="$(sha256sum "$CONFIG_PATH" | awk '{print $1}')"
+REMOTE_CONFIG_SHA="$(adb -s "$SERIAL" shell sha256sum "$ANDROID_CONFIG" | awk '{print $1}' | tr -d '\r')"
+if [[ "$LOCAL_CONFIG_SHA" != "$REMOTE_CONFIG_SHA" ]]; then echo "::error::Download staging file checksum mismatch."; exit 10; fi
+echo "native_backup_staged_in_download_1ftunnel=true"
+echo "native_backup_download_file_sha256_verified=true"
+
+# Configure and clear Android ring buffers after adb root has restarted adbd.
+# Dump them only after the connect attempt, avoiding a long-lived adb/logcat pipe.
+adb -s "$SERIAL" wait-for-device
+ADB_READY=false
+for attempt in $(seq 1 30); do
+  if adb -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' | grep -qx "1"; then
+    ADB_READY=true
+    break
+  fi
+  sleep 1
+done
+if [[ "$ADB_READY" != "true" ]]; then echo "::error::adb shell did not recover after adb root."; exit 16; fi
+adb -s "$SERIAL" shell id -u > "$OUT_DIR/adb-shell-ready.txt" 2>&1 || { echo "::error::adb shell is not ready after root."; exit 16; }
+adb -s "$SERIAL" shell logcat -G 16M > "$OUT_DIR/logcat-buffer-size.txt" 2>&1 || true
+adb -s "$SERIAL" shell logcat -b all -c > "$OUT_DIR/logcat-clear.txt" 2>&1 || { echo "::error::Could not clear Android log buffers."; exit 16; }
+LOGCAT_DUMPED=false
+echo "android_logcat_capture=all_buffers_ringbuffer_16m"
+adb -s "$SERIAL" shell pidof com.oneftunnel.app > "$OUT_DIR/engineb-app-pid.txt" 2>/dev/null || true
+
+# Import through the supported in-app path: Config > Import File.
+# The prior explicit MainActivity VIEW intent only returned to Home and never
+# populated the config list.
+ui_tap id nav_config after-language-selection || ui_tap id nav_config first-launch-window || {
+  echo "::error::Could not open the Config tab."
+  exit 19
+}
+sleep 2
+ui_snapshot config-before-import || true
+
+# Config actions are collapsed by default on the Home/Config UI. Expand this
+# section before expecting the Import File control to be present in the tree.
+if ! grep -Fq 'importFileButton' "$OUT_DIR/config-before-import.xml" 2>/dev/null; then
+  if grep -Fq 'configActionsToggleButton' "$OUT_DIR/config-before-import.xml" 2>/dev/null; then
+    ui_tap id configActionsToggleButton config-before-import || {
+      echo "::error::Could not expand Config actions."
+      exit 19
+    }
+    sleep 2
+    ui_snapshot config-actions-expanded || true
+  fi
+fi
+
+IMPORT_ACTIONS_TAG="config-actions-expanded"
+if [[ ! -f "$OUT_DIR/config-actions-expanded.xml" ]]; then
+  IMPORT_ACTIONS_TAG="config-before-import"
+fi
+if ! grep -Fq 'importFileButton' "$OUT_DIR/$IMPORT_ACTIONS_TAG.xml" 2>/dev/null; then
+  echo "::error::Import File control remains unavailable after expanding Config actions."
+  exit 19
+fi
+ui_tap id importFileButton "$IMPORT_ACTIONS_TAG" || {
+  echo "::error::Could not open the in-app Import File picker."
+  exit 19
+}
+sleep 3
+ui_snapshot import-file-picker || true
+PICKER_TAG="import-file-picker"
+
+# DocumentsUI may start in Recent or open its roots list directly.
+if ui_tap_text_node "Downloads" "$PICKER_TAG" || ui_tap_text_node "Download" "$PICKER_TAG"; then
+  sleep 2
+  ui_snapshot import-downloads || true
+  PICKER_TAG="import-downloads"
+elif ui_tap contains "roots" "$PICKER_TAG" ||
+     ui_tap contains "navigation" "$PICKER_TAG" ||
+     ui_tap label "Browse" "$PICKER_TAG" ||
+     ui_tap label "Jelajahi" "$PICKER_TAG"; then
+  sleep 2
+  ui_snapshot import-picker-roots || true
+  PICKER_TAG="import-picker-roots"
+  if ui_tap_text_node "Downloads" "$PICKER_TAG" || ui_tap_text_node "Download" "$PICKER_TAG"; then
+    sleep 2
+    ui_snapshot import-downloads || true
+    PICKER_TAG="import-downloads"
+  fi
+fi
+
+# Open the app-specific backup folder where the native .1ftnl file was staged.
+if ui_tap_text_node "1FTunnel" "$PICKER_TAG"; then
+  sleep 2
+  ui_snapshot import-download-1ftunnel || true
+  PICKER_TAG="import-download-1ftunnel"
+fi
+if ! ui_tap_text_node "$CONFIG_NAME" "$PICKER_TAG"; then
+  echo "config_import_state=backup_not_selectable_in_document_picker" | tee "$OUT_DIR/profile-import-result.txt"
+  echo "::error::The in-app document picker did not expose the staged .1ftnl backup."
+  exit 20
+fi
+sleep 5
+ui_snapshot import-file-selected || true
+
+# A provider may require a separate Open/Choose confirmation after row selection.
+if ui_tap label "Open" import-file-selected || ui_tap label "Buka" import-file-selected || ui_tap label "Pilih" import-file-selected; then
+  sleep 6
+  ui_snapshot native-backup-import-result || true
+else
+  cp "$OUT_DIR/import-file-selected.xml" "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null || true
+fi
+
+dismiss_android_anr
+if grep -Eiq 'Import password is required|password required|kata sandi|masukkan password|kata sandi impor' "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null; then
+  echo "config_import_state=password_required" | tee "$OUT_DIR/profile-import-result.txt"
+  echo "::error::The native backup requires an import password."
+  exit 12
+fi
+
+# Confirm an app-level Import/Restore dialog, if the app presents one.
+for action_label in Import Impor Restore Pulihkan; do
+  if ! grep -Fq "$CONFIG_LABEL" "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null; then
+    if ui_tap contains "$action_label" native-backup-import-result; then
+      sleep 4
+      ui_snapshot native-backup-import-result || true
+    fi
+  fi
+done
+
+PROFILE_READY_TAG=""
+if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null; then
+  PROFILE_READY_TAG="native-backup-import-result"
+else
+  ui_snapshot config-after-import || true
+  if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/config-after-import.xml" 2>/dev/null; then
+    PROFILE_READY_TAG="config-after-import"
+  else
+    ui_tap id nav_home config-after-import || true
+    sleep 2
+    ui_snapshot home-after-import || true
+    if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/home-after-import.xml" 2>/dev/null; then
+      PROFILE_READY_TAG="home-after-import"
+    else
+      if ui_tap id configSpinner home-after-import; then
+        sleep 2
+        ui_snapshot config-spinner || true
+        if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/config-spinner.xml" 2>/dev/null; then
+          ui_tap contains "$CONFIG_LABEL" config-spinner
+          sleep 2
+          ui_snapshot home-profile-selected || true
+          PROFILE_READY_TAG="home-profile-selected"
+        fi
+      fi
+    fi
+  fi
+fi
+
+if [[ -z "$PROFILE_READY_TAG" ]]; then
+  echo "config_import_state=profile_not_found_in_app_storage" | tee "$OUT_DIR/profile-import-result.txt"
+  echo "connect_skipped=import_not_confirmed" | tee -a "$OUT_DIR/profile-import-result.txt"
+  exit 13
+fi
+echo "config_import_state=profile_persisted_and_selectable" | tee "$OUT_DIR/profile-import-result.txt"
+
+ui_tap id nav_home "$PROFILE_READY_TAG" || true
+sleep 2
+ui_snapshot home-before-connect || true
+SELECTED_TAG="home-before-connect"
+if [[ "$PROFILE_READY_TAG" == "home-profile-selected" ]]; then
+  SELECTED_TAG="home-profile-selected"
+elif ! grep -Fq "$CONFIG_LABEL" "$OUT_DIR/home-before-connect.xml" 2>/dev/null; then
+  if ui_tap id configSpinner home-before-connect; then
+    sleep 2
+    ui_snapshot config-spinner || true
+    ui_tap contains "$CONFIG_LABEL" config-spinner || { echo "connect_skipped=profile_not_selectable" | tee -a "$OUT_DIR/profile-import-result.txt"; exit 14; }
+    sleep 2
+    ui_snapshot home-profile-selected || true
+    SELECTED_TAG="home-profile-selected"
+  else
+    echo "connect_skipped=profile_not_on_home" | tee -a "$OUT_DIR/profile-import-result.txt"
+    exit 15
+  fi
+fi
+if ! grep -Fq 'connectButton' "$OUT_DIR/$SELECTED_TAG.xml" 2>/dev/null; then echo "::error::Connect control not visible."; exit 15; fi
+
+# Turn on every entry in the app's own Log panel and remove startup-only lines.
+enable_verbose_app_logs "$SELECTED_TAG"
+capture_internal_log pre-connect-log || true
+ui_snapshot before-clear-logs || true
+ui_tap id clearLogsButton before-clear-logs || true
+sleep 1
+capture_internal_log app-log-cleared || true
+ui_snapshot ready-to-connect || true
+
+# Observe the exact app-launched subprocess and its mappings; do not invoke libdnstt.so
+# with guessed arguments or a different SELinux/environment context.
+start_native_process_monitor
+ui_tap id connectButton ready-to-connect
+echo "connect_button_pressed=true" | tee -a "$OUT_DIR/profile-import-result.txt"
+sleep 5
+ui_snapshot vpn-consent-or-connecting || true
+if grep -Eiq 'wants to set up a VPN connection|connection request|permintaan koneksi' "$OUT_DIR/vpn-consent-or-connecting.xml" 2>/dev/null; then
+  if ui_tap label "OK" vpn-consent-or-connecting || ui_tap label "Izinkan" vpn-consent-or-connecting; then
+    echo "vpn_system_consent=accepted" | tee -a "$OUT_DIR/profile-import-result.txt"
+  fi
+fi
+
+# Poll the app's actual header status and internal log. The Connect button
+# changes to "Putuskan"/"Disconnect" as soon as a VPN attempt starts; that is
+# NOT a connected indicator. Only the dedicated headerStatusText value counts.
+CONNECTED_SEEN=false
+for attempt in $(seq 1 12); do
+  sleep 5
+  capture_internal_log "connection-live-$attempt" || true
+  dismiss_android_anr || true
+  HEADER_STATUS="$(python3 - "$OUT_DIR/connection-live-$attempt.xml" <<'PY'
+import sys, xml.etree.ElementTree as ET
+root = ET.parse(sys.argv[1]).getroot()
+for node in root.iter("node"):
+    if node.attrib.get("resource-id", "").endswith("/headerStatusText"):
+        print(node.attrib.get("text", "").strip())
+        raise SystemExit(0)
+raise SystemExit(1)
+PY
+)" || HEADER_STATUS=""
+  echo "connection_header_status_attempt_$attempt=$HEADER_STATUS"
+  if [[ "$HEADER_STATUS" == "Terhubung" || "$HEADER_STATUS" == "Connected" ]]; then
+    if ! grep -Eiq 'WARN SlowDNS engine exited before connecting|SlowDNS belum merespons' "$APP_LOG_RAW" 2>/dev/null; then
+      CONNECTED_SEEN=true
+      break
+    fi
+  fi
+done
+capture_internal_log connection-state || true
+HEADER_STATUS="$(python3 - "$OUT_DIR/connection-state.xml" <<'PY'
+import sys, xml.etree.ElementTree as ET
+root = ET.parse(sys.argv[1]).getroot()
+for node in root.iter("node"):
+    if node.attrib.get("resource-id", "").endswith("/headerStatusText"):
+        print(node.attrib.get("text", "").strip())
+        raise SystemExit(0)
+raise SystemExit(1)
+PY
+)" || HEADER_STATUS=""
+echo "connection_header_status_final=$HEADER_STATUS" | tee -a "$OUT_DIR/profile-import-result.txt"
+if [[ "$CONNECTED_SEEN" == "true" ]]; then
+  echo "connection_state=connected-header-status-confirmed" | tee -a "$OUT_DIR/profile-import-result.txt"
+elif grep -Eiq 'WARN SlowDNS engine exited before connecting|SlowDNS belum merespons' "$APP_LOG_RAW" 2>/dev/null; then
+  echo "connection_state=slowdns-engine-failed-before-connect" | tee -a "$OUT_DIR/profile-import-result.txt"
+elif [[ "$HEADER_STATUS" == "Sambung Ulang" || "$HEADER_STATUS" == "Menghubungkan" || "$HEADER_STATUS" == "Connecting" ]]; then
+  echo "connection_state=reconnecting-or-still-connecting" | tee -a "$OUT_DIR/profile-import-result.txt"
+else
+  echo "connection_state=no-connected-header-status" | tee -a "$OUT_DIR/profile-import-result.txt"
+fi
+
+adb -s "$SERIAL" shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity|ResumedActivity' > "$OUT_DIR/resumed-activity.txt" || true
+sleep 3
+stop_capture
+# Pull the exact pubkey to a private runner-temp file for the native ARM64 job.
+# It is intentionally outside OUT_DIR, so upload-artifact cannot expose it.
+if adb -s "$SERIAL" shell test -s /data/local/tmp/engineb-native-pubkey.raw >/dev/null 2>&1; then
+  if adb -s "$SERIAL" exec-out cat /data/local/tmp/engineb-native-pubkey.raw > "$RUNNER_TEMP/engineb-native-pubkey.txt" 2> "$OUT_DIR/native-pubkey-capture.stderr"; then
+    chmod 600 "$RUNNER_TEMP/engineb-native-pubkey.txt"
+    echo "native_pubkey_capture=success" | tee "$OUT_DIR/native-pubkey-capture-status.txt"
+  else
+    rm -f "$RUNNER_TEMP/engineb-native-pubkey.txt"
+    echo "native_pubkey_capture=failed" | tee "$OUT_DIR/native-pubkey-capture-status.txt"
+  fi
+else
+  echo "native_pubkey_capture=not_found" | tee "$OUT_DIR/native-pubkey-capture-status.txt"
+fi
+adb -s "$SERIAL" shell rm -f /data/local/tmp/engineb-native-pubkey.raw >/dev/null 2>&1 || true
+finalize_diagnostics
+if grep -Eiq 'CANNOT LINK EXECUTABLE.*libdnstt\.so|liblog\.so.*EM_X86_64.*EM_AARCH64' "$OUT_DIR/logcat-redacted.txt" 2>/dev/null; then
+  echo "native_exec_failure=wrong_abi_or_linker" | tee -a "$OUT_DIR/profile-import-result.txt"
+else
+  echo "native_exec_failure=not_detected_in_logcat" | tee -a "$OUT_DIR/profile-import-result.txt"
+fi
+if grep -Eiq 'WARN SlowDNS engine exited before connecting|SlowDNS belum merespons' "$APP_LOG_RAW" 2>/dev/null; then
+  echo "slowdns_engine_failure=confirmed_before_dns_carrier" | tee -a "$OUT_DIR/profile-import-result.txt"
+fi
+SLOWDNS_SEEN=false
+if [[ -f "$OUT_DIR/engineb-android-qemu-dns.pcap" ]]; then
+  tcpdump -nn -r "$OUT_DIR/engineb-android-qemu-dns.pcap" > "$OUT_DIR/pcap-decoded.txt" 2>&1 || true
+  if grep -Fqi "$SLOWDNS_NS" "$OUT_DIR/pcap-decoded.txt"; then
+    SLOWDNS_SEEN=true
+    echo "slowdns_nameserver_seen_in_pcap=true" | tee -a "$OUT_DIR/profile-import-result.txt"
+  else
+    echo "slowdns_nameserver_seen_in_pcap=false" | tee -a "$OUT_DIR/profile-import-result.txt"
+  fi
+else
+  echo "slowdns_nameserver_seen_in_pcap=false" | tee -a "$OUT_DIR/profile-import-result.txt"
+fi
+echo "Integrated native backup import and Android DNS test completed."
+if [[ "$SLOWDNS_SEEN" != "true" ]]; then
+  echo "::warning::No packet containing the profile SlowDNS suffix was observed. The uploaded artifact still records whether the app failed before starting the DNS carrier."
+  echo "capture_result=no_slowdns_name_observed"
+  exit 0
+fi
+if [[ "$CONNECTED_SEEN" == "true" ]]; then
+  echo "capture_result=slowdns_traffic_and_connected_indicator"
+else
+  echo "capture_result=slowdns_traffic_captured_without_connected_indicator"
+  echo "ssh_login_success_required_for_m2=false"
+fi
+echo "android_handshake_capture=complete"
+ <<< "$MOUNT_SERVICE_CHECK"; then
+    echo "adoptable_storage_partition_mount_service_not_ready=true"
+  else
+    if adb_bounded 300 shell sm partition "$ADOPT_DISK" private > "$OUT_DIR/adoptable-storage-partition.txt" 2>&1 &&
+       ! grep -Eqi '^(Error:|Exception|java\.lang\.)' "$OUT_DIR/adoptable-storage-partition.txt"; then
+      PARTITION_OK=true
+      echo "adoptable_storage_partition_attempt=$partition_attempt success"
+      break
+    fi
+  fi
+
+  echo "adoptable_storage_partition_attempt=$partition_attempt failed"
+  cat "$OUT_DIR/adoptable-storage-partition.txt" >&2 2>/dev/null || true
+
+  # The Binder RemoteException may mean a completed partition was interrupted
+  # only at reply time. Check for the private volume before any retry.
+  if adb_bounded 20 shell sm list-volumes private > "$OUT_DIR/adoptable-storage-private-volumes-after-partition-error.txt" 2>&1; then
+    PRIVATE_VOLUMES_OUTPUT="$(tr -d '\r' < "$OUT_DIR/adoptable-storage-private-volumes-after-partition-error.txt")"
+    if grep -Eq "^private:$ADOPT_MAJOR," <<< "$PRIVATE_VOLUMES_OUTPUT"; then
+      echo "adoptable_storage_partition_created_despite_reply_error=true"
+      PARTITION_OK=true
+      break
+    fi
+  fi
+
+  if ! grep -Eqi 'Failed to find running mount service|DeadObjectException|service died|RemoteException|Binder transaction failed' "$OUT_DIR/adoptable-storage-partition.txt" &&
+     grep -Eqi '^Service mount:[[:space:]]+found
+ADOPT_UUID=""
+ADOPT_VOLUME_ID=""
+ADOPT_VOLUME_STATE=""
+MOUNTED_STREAK=0
+LAST_MOUNTED_VOLUME=""
+LAST_MOUNTED_UUID=""
+VOLUME_READY=false
+VOLUME_QUERY_FAILURES=0
+
+# Android 17's Disk::createPrivateVolume() already formats a newly-partitioned
+# private volume internally (create -> format("auto") -> destroy -> create).
+# Match CTS: never issue repeated "sm format" or "sm mount" commands. TCG may
+# take several minutes for dm-crypt and filesystem initialization, so allow
+# bounded 30-second queries and poll for up to six minutes.
+for attempt in $(seq 1 180); do
+  if ! adb_bounded 30 shell sm list-volumes private > "$OUT_DIR/adoptable-storage-volumes.txt" 2>&1; then
+    echo "adoptable_storage_volume_query=failed attempt=$attempt"
+    VOLUME_QUERY_FAILURES=$((VOLUME_QUERY_FAILURES + 1))
+    MOUNTED_STREAK=0
+    LAST_MOUNTED_VOLUME=""
+    LAST_MOUNTED_UUID=""
+    if (( VOLUME_QUERY_FAILURES >= 8 )); then
+      echo "adoptable_storage_volume_query_consecutive_failures=$VOLUME_QUERY_FAILURES"
+      break
+    fi
+  else
+    VOLUME_QUERY_FAILURES=0
+    VOLUME_LIST="$(tr -d '\r' < "$OUT_DIR/adoptable-storage-volumes.txt")"
+    MOUNTED_INFO="$(printf '%s\n' "$VOLUME_LIST" |
+      awk -v major="$ADOPT_MAJOR" '$1 ~ ("^private:" major ",") && $2 == "mounted" && $3 != "" && $3 != "null" { print $1, $3; exit }')"
+    if [[ -n "$MOUNTED_INFO" ]]; then
+      read -r CURRENT_VOLUME_ID CURRENT_UUID <<< "$MOUNTED_INFO"
+      if [[ "$CURRENT_VOLUME_ID" == "$LAST_MOUNTED_VOLUME" &&
+            "$CURRENT_UUID" == "$LAST_MOUNTED_UUID" ]]; then
+        MOUNTED_STREAK=$((MOUNTED_STREAK + 1))
+      else
+        LAST_MOUNTED_VOLUME="$CURRENT_VOLUME_ID"
+        LAST_MOUNTED_UUID="$CURRENT_UUID"
+        MOUNTED_STREAK=1
+      fi
+      ADOPT_VOLUME_ID="$CURRENT_VOLUME_ID"
+      ADOPT_UUID="$CURRENT_UUID"
+      if (( MOUNTED_STREAK >= 3 )); then
+        VOLUME_READY=true
+        break
+      fi
+    else
+      MOUNTED_STREAK=0
+      LAST_MOUNTED_VOLUME=""
+      LAST_MOUNTED_UUID=""
+      UNMOUNTED_INFO="$(printf '%s\n' "$VOLUME_LIST" |
+        awk '$1 ~ /^private:/ { print $1, $2; exit }')"
+      ADOPT_VOLUME_ID=""
+      ADOPT_VOLUME_STATE=""
+      if [[ -n "$UNMOUNTED_INFO" ]]; then
+        read -r ADOPT_VOLUME_ID ADOPT_VOLUME_STATE <<< "$UNMOUNTED_INFO"
+      fi
+    fi
+  fi
+
+  if (( attempt % 15 == 0 )); then
+    echo "adoptable_storage_volume_wait_attempt=$attempt"
+    cat "$OUT_DIR/adoptable-storage-volumes.txt" 2>/dev/null || true
+    echo "adoptable_storage_last_private_state=${ADOPT_VOLUME_STATE:-unknown}"
+    echo "adoptable_storage_mounted_streak=$MOUNTED_STREAK"
+  fi
+  sleep 2
+done
+
+if [[ "$VOLUME_READY" == "true" ]]; then
+  # CTS also waits until PackageManager includes the adopted volume in its
+  # volume registry before attempting a force-UUID PackageInstaller session.
+  PACKAGE_VOLUME_READY=false
+  for attempt in $(seq 1 60); do
+    if adb_bounded 15 shell dumpsys package volumes > "$OUT_DIR/package-volumes.txt" 2>&1 &&
+      grep -Fq "$ADOPT_VOLUME_ID" "$OUT_DIR/package-volumes.txt"; then
+      PACKAGE_VOLUME_READY=true
+      break
+    fi
+    sleep 1
+  done
+  if [[ "$PACKAGE_VOLUME_READY" != "true" ]]; then
+    echo "adoptable_storage_package_volume_ready=false"
+    VOLUME_READY=false
+  else
+    echo "adoptable_storage_package_volume_ready=true"
+  fi
+fi
+
+if [[ "$VOLUME_READY" != "true" ]]; then
+  {
+    echo "storage_has_adoptable=$(adb_bounded 15 shell sm has-adoptable 2>&1 | tr -d '\r')"
+    echo "storage_virtual_disk_property=$(adb_bounded 15 shell getprop persist.sys.virtual_disk | tr -d '\r')"
+    echo "storage_adoptable_property=$(adb_bounded 15 shell getprop persist.sys.adoptable | tr -d '\r')"
+    echo "storage_disk_list:"
+    adb_bounded 15 shell sm list-disks adoptable 2>&1 || true
+    echo "storage_private_volume_list:"
+    adb_bounded 15 shell sm list-volumes private 2>&1 || true
+    echo "storage_all_volume_list:"
+    adb_bounded 15 shell sm list-volumes all 2>&1 || true
+    echo "storage_dumpsys_mount:"
+    adb_bounded 20 shell dumpsys mount 2>&1 || true
+    echo "storage_dumpsys_vold:"
+    adb_bounded 20 shell dumpsys vold 2>&1 || true
+    echo "storage_dumpsys_package_volumes:"
+    adb_bounded 20 shell dumpsys package volumes 2>&1 || true
+    echo "storage_expand_mountpoint:"
+    adb_bounded 15 shell ls -la /mnt/expand 2>&1 || true
+    echo "storage_partition_command:"
+    cat "$OUT_DIR/adoptable-storage-partition.txt" 2>/dev/null || true
+    echo "storage_package_volume_snapshot:"
+    cat "$OUT_DIR/package-volumes.txt" 2>/dev/null || true
+    echo "storage_device_mapper:"
+    adb_bounded 15 shell dmsetup ls --tree 2>&1 || true
+    echo "storage_dm_sysfs_holders:"
+    adb_bounded 45 shell 'for d in /sys/block/dm-*; do
+      [ -e "$d" ] || continue
+      echo "DEVICE=$d"
+      cat "$d/dm/name" 2>/dev/null || true
+      for h in "$d"/holders/*; do [ -e "$h" ] && echo "HOLDER=$h"; done
+      for s in "$d"/slaves/*; do [ -e "$s" ] && echo "SLAVE=$s"; done
+    done' 2>&1 || true
+    echo "storage_loop_sysfs_holders:"
+    adb_bounded 45 shell 'for d in /sys/block/loop*; do
+      [ -e "$d" ] || continue
+      echo "DEVICE=$d"
+      cat "$d/loop/backing_file" 2>/dev/null || true
+      for h in "$d"/holders/*; do [ -e "$h" ] && echo "HOLDER=$h"; done
+    done' 2>&1 || true
+    echo "storage_partition_and_vold_errors:"
+    adb_bounded 25 shell logcat -b all -d -v threadtime 2>&1 |
+      grep -Ei 'PrivateVolume|DM_DEV_REMOVE|Cannot remove dm device|failed to (create|format|read metadata|setup metadata|mount)|VolumeManager|StorageManagerService|PackageManager|installd|vold|device mapper|device or resource busy|adopt' |
+      tail -n 1000 || true
+    echo "storage_kernel_dm_errors:"
+    adb_bounded 20 shell dmesg 2>&1 |
+      grep -Ei 'device-mapper|dm-[0-9]+|loop|I/O error|busy' | tail -n 300 || true
+  } > "$OUT_DIR/adoptable-storage-diagnostics.txt" 2>&1
+  echo "adoptable_storage_result=private_volume_not_stably_mounted"
+  echo "adoptable_storage_format_method=android_vold_partition_private_autoformat"
+  echo "adoptable_storage_manual_format=disabled"
+  echo "adoptable_storage_manual_mount=disabled"
+  echo "adoptable_storage_mounted_streak=$MOUNTED_STREAK"
+  echo "adoptable_storage_diagnostics=$OUT_DIR/adoptable-storage-diagnostics.txt"
+  echo "::error::The private adopted volume did not become stably mounted after Android's native partition/autoformat flow; see adoptable-storage-diagnostics.txt."
+  exit 17
+fi
+echo "adoptable_storage_private_volume_mounted=true"
+echo "adoptable_storage_volume_id=$ADOPT_VOLUME_ID"
+echo "adoptable_storage_volume_uuid=$ADOPT_UUID"
+
+# Verify the mounted filesystem really is the expected ~496 MiB private
+# volume and that its dm mapping is backed by this exact loop partition.
+MOUNT_POINT="/mnt/expand/$ADOPT_UUID"
+MOUNT_TABLE="$(adb_bounded 15 shell mount 2>&1 | tr -d '\r' || true)"
+MOUNT_LINE="$(printf '%s\n' "$MOUNT_TABLE" | grep -F "$MOUNT_POINT" | head -n 1 || true)"
+if [[ -z "$MOUNT_LINE" ]]; then
+  echo "adoptable_storage_expand_mount_verified=false"
+  collect_adoptable_disk_diagnostics
+  echo "::error::The adopted UUID is mounted in VolumeManager but no matching /mnt/expand mount exists."
+  exit 17
+fi
+MOUNT_SOURCE="${MOUNT_LINE%% on *}"
+MOUNT_DM_NAME="${MOUNT_SOURCE##*/}"
+if [[ ! "$MOUNT_DM_NAME" =~ ^dm-[0-9]+$ ]]; then
+  echo "adoptable_storage_mount_source=$MOUNT_SOURCE"
+  collect_adoptable_disk_diagnostics
+  echo "::error::The /mnt/expand mount source is not a device-mapper volume; cannot verify its loop backing."
+  exit 17
+fi
+IFS=':,' read -r _ ADOPT_VOLUME_MAJOR ADOPT_VOLUME_MINOR <<< "$ADOPT_VOLUME_ID"
+MOUNT_DM_SLAVES="$(adb_bounded 15 shell "for slave in /sys/block/$MOUNT_DM_NAME/slaves/*; do [ -e \"\$slave\" ] || continue; dev=\$(cat \"\$slave/dev\" 2>/dev/null || true); target=\$(readlink -f \"\$slave\" 2>/dev/null || true); echo \"SLAVE dev=\$dev path=\$target\"; done" 2>&1 | tr -d '\r' || true)"
+if ! grep -Fq "dev=$ADOPT_VOLUME_MAJOR:$ADOPT_VOLUME_MINOR" <<< "$MOUNT_DM_SLAVES"; then
+  echo "adoptable_storage_mount_dm_slave_verified=false"
+  echo "adoptable_storage_mount_source=$MOUNT_SOURCE"
+  echo "$MOUNT_DM_SLAVES"
+  collect_adoptable_disk_diagnostics
+  echo "::error::The mounted dm device does not directly reference the expected private loop partition."
+  exit 17
+fi
+
+DF_OUTPUT="$(adb_bounded 15 shell df -k "$MOUNT_POINT" 2>&1 | tr -d '\r' || true)"
+DF_ROW="$(printf '%s\n' "$DF_OUTPUT" | awk -v target="$MOUNT_POINT" '$NF == target && $2 ~ /^[0-9]+$/ { print; exit }')"
+DF_SIZE_KB="$(awk '{print $2}' <<< "$DF_ROW")"
+if [[ -z "$DF_SIZE_KB" ]] || (( DF_SIZE_KB < 470000 || DF_SIZE_KB > 550000 )); then
+  echo "adoptable_storage_expected_size_kb=${DF_SIZE_KB:-unknown}"
+  echo "$DF_OUTPUT"
+  collect_adoptable_disk_diagnostics
+  echo "::error::The adopted filesystem size is not consistent with the 512 MiB AOSP virtual disk."
+  exit 17
+fi
+echo "adoptable_storage_expand_mount_verified=true"
+echo "adoptable_storage_mount_source=$MOUNT_SOURCE"
+echo "adoptable_storage_mount_dm_slave_verified=true"
+echo "adoptable_storage_filesystem_size_kb=$DF_SIZE_KB"
+
+
+# Install directly onto the adopted private volume. adb install -s only requests
+# generic external storage; it does not select this adopted volume UUID. AOSP's
+# PackageInstaller session --force-uuid option targets the exact private UUID and
+# avoids a second PackageManager move operation after an internal install.
+APK_SIZE_BYTES="$(python3 -c 'import os,sys; print(os.path.getsize(sys.argv[1]))' "$OUT_DIR/Engine-B.apk")"
+DEVICE_APK="/data/local/tmp/engineb-official.apk"
+if ! adb -s "$SERIAL" push "$OUT_DIR/Engine-B.apk" "$DEVICE_APK" > "$OUT_DIR/apk-stage-for-install.txt" 2>&1; then
+  echo "apk_stage_for_install=failed"
+  cat "$OUT_DIR/apk-stage-for-install.txt" >&2 || true
+  exit 18
+fi
+adb -s "$SERIAL" shell chmod 0644 "$DEVICE_APK" > "$OUT_DIR/apk-stage-permissions.txt" 2>&1 || true
+
+collect_adoptable_install_diagnostics() {
+  {
+    echo "adoptable_target_uuid=$ADOPT_UUID"
+    echo "apk_size_bytes=$APK_SIZE_BYTES"
+    echo
+    echo "== package installer session outputs =="
+    for diagnostic_file in apk-install-create.txt apk-install-write.txt apk-install-commit.txt; do
+      echo "--- $diagnostic_file ---"
+      cat "$OUT_DIR/$diagnostic_file" 2>/dev/null || true
+    done
+    echo
+    echo "== installed package path =="
+    adb_bounded 12 shell pm path com.oneftunnel.app 2>&1 || true
+    echo
+    echo "== package storage state =="
+    adb_bounded 12 shell dumpsys package com.oneftunnel.app 2>&1 |
+      grep -E 'codePath=|resourcePath=|volumeUuid=|primaryCpuAbi=|secondaryCpuAbi=|nativeLibraryDir=|dataDir=|pkgFlags=|installSource=' || true
+    echo
+    echo "== adopted volumes =="
+    adb_bounded 12 shell sm list-volumes all 2>&1 || true
+    echo
+    echo "== mount table and capacity =="
+    adb_bounded 12 shell mount 2>&1 | grep -E '/mnt/expand|/data' || true
+    adb_bounded 12 shell df -k "/mnt/expand/$ADOPT_UUID" 2>&1 || true
+    adb_bounded 12 shell ls -la /mnt/expand 2>&1 || true
+    adb_bounded 12 shell ls -la "/mnt/expand/$ADOPT_UUID" 2>&1 || true
+    echo
+    echo "== PackageManager, installd and vold logs =="
+    adb_bounded 20 shell logcat -b all -d -v threadtime 2>&1 |
+      grep -Ei 'PackageManager|PackageInstaller|installd|vold|StorageManager|oneftunnel|INSTALL_FAILED|Failure|volume|expand' |
+      tail -n 800 || true
+  } > "$OUT_DIR/apk-adoptable-install-diagnostics.txt" 2>&1
+  rm -f "$OUT_DIR/Engine-B.apk"
+  adb_bounded 12 shell rm -f "$DEVICE_APK" >/dev/null 2>&1 || true
+}
+
+if ! INSTALL_CREATE_OUTPUT="$(adb -s "$SERIAL" shell cmd package install-create \
+    -r --user 0 --force-uuid "$ADOPT_UUID" -S "$APK_SIZE_BYTES" 2>&1 | tr -d '\r')"; then
+  printf '%s\n' "$INSTALL_CREATE_OUTPUT" > "$OUT_DIR/apk-install-create.txt"
+  echo "apk_install_session_create=failed"
+  collect_adoptable_install_diagnostics
+  echo "::error::PackageInstaller could not create a session on the adopted private volume; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+printf '%s\n' "$INSTALL_CREATE_OUTPUT" > "$OUT_DIR/apk-install-create.txt"
+INSTALL_SESSION_ID="$(printf '%s\n' "$INSTALL_CREATE_OUTPUT" |
+  sed -nE 's/.*\[([0-9]+)\].*/\1/p' | tail -n 1)"
+if [[ -z "$INSTALL_SESSION_ID" ]]; then
+  echo "apk_install_session_create=missing_session_id"
+  collect_adoptable_install_diagnostics
+  echo "::error::PackageInstaller did not return an install session ID; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+echo "apk_install_session_created=true"
+echo "apk_install_target=adopted_private_uuid"
+
+if ! adb -s "$SERIAL" shell cmd package install-write -S "$APK_SIZE_BYTES" \
+    "$INSTALL_SESSION_ID" base "$DEVICE_APK" > "$OUT_DIR/apk-install-write.txt" 2>&1; then
+  echo "apk_install_session_write=failed"
+  collect_adoptable_install_diagnostics
+  echo "::error::PackageInstaller could not stream the official APK into the adopted-volume session; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+echo "apk_install_session_write=success"
+
+if ! adb -s "$SERIAL" shell cmd package install-commit "$INSTALL_SESSION_ID" \
+    > "$OUT_DIR/apk-install-commit.txt" 2>&1; then
+  echo "apk_install_session_commit=failed"
+  collect_adoptable_install_diagnostics
+  echo "===== PackageManager install-commit rejection ====="
+  cat "$OUT_DIR/apk-install-commit.txt" 2>/dev/null || true
+  echo "===== Adoptable install diagnostic summary ====="
+  grep -Ei 'Failure|INSTALL_FAILED|Error|Exception|error:|failed|not found|denied|unsupported' "$OUT_DIR/apk-adoptable-install-diagnostics.txt" 2>/dev/null | tail -n 120 || true
+  echo "===== End install diagnostics ====="
+  echo "::error::PackageManager rejected the adopted-volume install session; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+if grep -Eiq '(^|[[:space:]])Failure([[:space:]]|\[)|^Error' "$OUT_DIR/apk-install-commit.txt"; then
+  echo "apk_install_session_commit=reported_failure"
+  collect_adoptable_install_diagnostics
+  echo "::error::PackageManager reported failure while committing the adopted-volume install session; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+echo "apk_install_session_commit=success"
+rm -f "$OUT_DIR/Engine-B.apk"
+adb -s "$SERIAL" shell rm -f "$DEVICE_APK" >/dev/null 2>&1 || true
+
+PACKAGE_APK_PATH="$(adb -s "$SERIAL" shell pm path com.oneftunnel.app |
+  tr -d '\r' | sed -n 's/^package://p' | head -n 1)"
+EXPECTED_PACKAGE_PATH_PREFIX="/mnt/expand/$ADOPT_UUID/app/"
+if [[ "$PACKAGE_APK_PATH" != "$EXPECTED_PACKAGE_PATH_PREFIX"* ]]; then
+  echo "apk_adoptable_path_verified=false"
+  printf 'reported_package_path=%s\n' "$PACKAGE_APK_PATH" > "$OUT_DIR/apk-package-path.txt"
+  collect_adoptable_install_diagnostics
+  echo "::error::The official app did not land under /mnt/expand after a forced-UUID install; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+printf 'reported_package_path=%s\n' "$PACKAGE_APK_PATH" > "$OUT_DIR/apk-package-path.txt"
+echo "apk_adoptable_path_verified=true"
+
+: > "$OUT_DIR/android-permissions.txt"
+for permission in android.permission.POST_NOTIFICATIONS android.permission.CAMERA; do
+  adb -s "$SERIAL" shell pm grant com.oneftunnel.app "$permission" >> "$OUT_DIR/android-permissions.txt" 2>&1 || true
+done
+adb -s "$SERIAL" shell cmd appops set com.oneftunnel.app ACTIVATE_VPN allow >> "$OUT_DIR/android-permissions.txt" 2>&1 || true
+adb -s "$SERIAL" shell cmd appops get com.oneftunnel.app ACTIVATE_VPN | tr -d '\r' >> "$OUT_DIR/android-permissions.txt" || true
+adb -s "$SERIAL" shell cmd deviceidle whitelist +com.oneftunnel.app >> "$OUT_DIR/android-permissions.txt" 2>&1 || true
+
+
+# Start the main activity directly; recover once if the Pixel launcher ANR blocks UI.
+if ! adb -s "$SERIAL" shell am start -W -n com.oneftunnel.app/.MainActivity > "$OUT_DIR/app-first-launch.txt" 2>&1; then
+  dismiss_android_anr
+  adb -s "$SERIAL" shell am force-stop com.google.android.apps.nexuslauncher >/dev/null 2>&1 || true
+  adb -s "$SERIAL" shell am start -W -n com.oneftunnel.app/.MainActivity > "$OUT_DIR/app-first-launch.txt" 2>&1 || { echo "::error::Could not launch 1FTunnel MainActivity."; exit 9; }
+fi
+sleep 5
+dismiss_android_anr
+ui_snapshot first-launch-window || true
+if grep -Fq 'languageIndonesianButton' "$OUT_DIR/first-launch-window.xml" 2>/dev/null; then
+  ui_tap id languageIndonesianButton first-launch-window
+  sleep 4
+  ui_snapshot after-language-selection || true
+fi
+
+# Stage the native backup inside 1FTunnel's private app sandbox, not shared Downloads.
+# This is only an import staging file; 1FTunnel must parse it and persist the profile itself.
+ROOT_UID="$(adb_bounded 10 shell id -u 2>/dev/null | tr -d '\r' || true)"
+if [[ "$ROOT_UID" != "0" ]]; then
+  echo "app_import_adb_root_uid=$ROOT_UID"
+  echo "::error::ADB root was lost before staging the backup inside the app-private directory."
+  exit 10
+fi
+echo "android_adb_root_reused_for_profile_import=true"
+APP_UID="$(adb -s "$SERIAL" shell cmd package list packages -U | awk '$1 == "package:com.oneftunnel.app" { sub(/^uid:/, "", $2); print $2; exit }' | tr -d '\r')"
+if [[ -z "$APP_UID" ]]; then echo "::error::Could not resolve 1FTunnel application UID."; exit 10; fi
+capture_runtime_metadata
+echo "android_package_runtime_metadata=captured"
+# 1FTunnel's APK resources reference Download/1FTunnel as its backup/import folder.
+# Put the .1ftnl backup there, then import it through the app's Config UI.
+adb -s "$SERIAL" shell mkdir -p "$(dirname "$ANDROID_CONFIG")"
+adb -s "$SERIAL" push "$CONFIG_PATH" "$ANDROID_CONFIG" > "$OUT_DIR/config-push.txt"
+adb -s "$SERIAL" shell chmod 644 "$ANDROID_CONFIG"
+LOCAL_CONFIG_SHA="$(sha256sum "$CONFIG_PATH" | awk '{print $1}')"
+REMOTE_CONFIG_SHA="$(adb -s "$SERIAL" shell sha256sum "$ANDROID_CONFIG" | awk '{print $1}' | tr -d '\r')"
+if [[ "$LOCAL_CONFIG_SHA" != "$REMOTE_CONFIG_SHA" ]]; then echo "::error::Download staging file checksum mismatch."; exit 10; fi
+echo "native_backup_staged_in_download_1ftunnel=true"
+echo "native_backup_download_file_sha256_verified=true"
+
+# Configure and clear Android ring buffers after adb root has restarted adbd.
+# Dump them only after the connect attempt, avoiding a long-lived adb/logcat pipe.
+adb -s "$SERIAL" wait-for-device
+ADB_READY=false
+for attempt in $(seq 1 30); do
+  if adb -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' | grep -qx "1"; then
+    ADB_READY=true
+    break
+  fi
+  sleep 1
+done
+if [[ "$ADB_READY" != "true" ]]; then echo "::error::adb shell did not recover after adb root."; exit 16; fi
+adb -s "$SERIAL" shell id -u > "$OUT_DIR/adb-shell-ready.txt" 2>&1 || { echo "::error::adb shell is not ready after root."; exit 16; }
+adb -s "$SERIAL" shell logcat -G 16M > "$OUT_DIR/logcat-buffer-size.txt" 2>&1 || true
+adb -s "$SERIAL" shell logcat -b all -c > "$OUT_DIR/logcat-clear.txt" 2>&1 || { echo "::error::Could not clear Android log buffers."; exit 16; }
+LOGCAT_DUMPED=false
+echo "android_logcat_capture=all_buffers_ringbuffer_16m"
+adb -s "$SERIAL" shell pidof com.oneftunnel.app > "$OUT_DIR/engineb-app-pid.txt" 2>/dev/null || true
+
+# Import through the supported in-app path: Config > Import File.
+# The prior explicit MainActivity VIEW intent only returned to Home and never
+# populated the config list.
+ui_tap id nav_config after-language-selection || ui_tap id nav_config first-launch-window || {
+  echo "::error::Could not open the Config tab."
+  exit 19
+}
+sleep 2
+ui_snapshot config-before-import || true
+
+# Config actions are collapsed by default on the Home/Config UI. Expand this
+# section before expecting the Import File control to be present in the tree.
+if ! grep -Fq 'importFileButton' "$OUT_DIR/config-before-import.xml" 2>/dev/null; then
+  if grep -Fq 'configActionsToggleButton' "$OUT_DIR/config-before-import.xml" 2>/dev/null; then
+    ui_tap id configActionsToggleButton config-before-import || {
+      echo "::error::Could not expand Config actions."
+      exit 19
+    }
+    sleep 2
+    ui_snapshot config-actions-expanded || true
+  fi
+fi
+
+IMPORT_ACTIONS_TAG="config-actions-expanded"
+if [[ ! -f "$OUT_DIR/config-actions-expanded.xml" ]]; then
+  IMPORT_ACTIONS_TAG="config-before-import"
+fi
+if ! grep -Fq 'importFileButton' "$OUT_DIR/$IMPORT_ACTIONS_TAG.xml" 2>/dev/null; then
+  echo "::error::Import File control remains unavailable after expanding Config actions."
+  exit 19
+fi
+ui_tap id importFileButton "$IMPORT_ACTIONS_TAG" || {
+  echo "::error::Could not open the in-app Import File picker."
+  exit 19
+}
+sleep 3
+ui_snapshot import-file-picker || true
+PICKER_TAG="import-file-picker"
+
+# DocumentsUI may start in Recent or open its roots list directly.
+if ui_tap_text_node "Downloads" "$PICKER_TAG" || ui_tap_text_node "Download" "$PICKER_TAG"; then
+  sleep 2
+  ui_snapshot import-downloads || true
+  PICKER_TAG="import-downloads"
+elif ui_tap contains "roots" "$PICKER_TAG" ||
+     ui_tap contains "navigation" "$PICKER_TAG" ||
+     ui_tap label "Browse" "$PICKER_TAG" ||
+     ui_tap label "Jelajahi" "$PICKER_TAG"; then
+  sleep 2
+  ui_snapshot import-picker-roots || true
+  PICKER_TAG="import-picker-roots"
+  if ui_tap_text_node "Downloads" "$PICKER_TAG" || ui_tap_text_node "Download" "$PICKER_TAG"; then
+    sleep 2
+    ui_snapshot import-downloads || true
+    PICKER_TAG="import-downloads"
+  fi
+fi
+
+# Open the app-specific backup folder where the native .1ftnl file was staged.
+if ui_tap_text_node "1FTunnel" "$PICKER_TAG"; then
+  sleep 2
+  ui_snapshot import-download-1ftunnel || true
+  PICKER_TAG="import-download-1ftunnel"
+fi
+if ! ui_tap_text_node "$CONFIG_NAME" "$PICKER_TAG"; then
+  echo "config_import_state=backup_not_selectable_in_document_picker" | tee "$OUT_DIR/profile-import-result.txt"
+  echo "::error::The in-app document picker did not expose the staged .1ftnl backup."
+  exit 20
+fi
+sleep 5
+ui_snapshot import-file-selected || true
+
+# A provider may require a separate Open/Choose confirmation after row selection.
+if ui_tap label "Open" import-file-selected || ui_tap label "Buka" import-file-selected || ui_tap label "Pilih" import-file-selected; then
+  sleep 6
+  ui_snapshot native-backup-import-result || true
+else
+  cp "$OUT_DIR/import-file-selected.xml" "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null || true
+fi
+
+dismiss_android_anr
+if grep -Eiq 'Import password is required|password required|kata sandi|masukkan password|kata sandi impor' "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null; then
+  echo "config_import_state=password_required" | tee "$OUT_DIR/profile-import-result.txt"
+  echo "::error::The native backup requires an import password."
+  exit 12
+fi
+
+# Confirm an app-level Import/Restore dialog, if the app presents one.
+for action_label in Import Impor Restore Pulihkan; do
+  if ! grep -Fq "$CONFIG_LABEL" "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null; then
+    if ui_tap contains "$action_label" native-backup-import-result; then
+      sleep 4
+      ui_snapshot native-backup-import-result || true
+    fi
+  fi
+done
+
+PROFILE_READY_TAG=""
+if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null; then
+  PROFILE_READY_TAG="native-backup-import-result"
+else
+  ui_snapshot config-after-import || true
+  if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/config-after-import.xml" 2>/dev/null; then
+    PROFILE_READY_TAG="config-after-import"
+  else
+    ui_tap id nav_home config-after-import || true
+    sleep 2
+    ui_snapshot home-after-import || true
+    if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/home-after-import.xml" 2>/dev/null; then
+      PROFILE_READY_TAG="home-after-import"
+    else
+      if ui_tap id configSpinner home-after-import; then
+        sleep 2
+        ui_snapshot config-spinner || true
+        if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/config-spinner.xml" 2>/dev/null; then
+          ui_tap contains "$CONFIG_LABEL" config-spinner
+          sleep 2
+          ui_snapshot home-profile-selected || true
+          PROFILE_READY_TAG="home-profile-selected"
+        fi
+      fi
+    fi
+  fi
+fi
+
+if [[ -z "$PROFILE_READY_TAG" ]]; then
+  echo "config_import_state=profile_not_found_in_app_storage" | tee "$OUT_DIR/profile-import-result.txt"
+  echo "connect_skipped=import_not_confirmed" | tee -a "$OUT_DIR/profile-import-result.txt"
+  exit 13
+fi
+echo "config_import_state=profile_persisted_and_selectable" | tee "$OUT_DIR/profile-import-result.txt"
+
+ui_tap id nav_home "$PROFILE_READY_TAG" || true
+sleep 2
+ui_snapshot home-before-connect || true
+SELECTED_TAG="home-before-connect"
+if [[ "$PROFILE_READY_TAG" == "home-profile-selected" ]]; then
+  SELECTED_TAG="home-profile-selected"
+elif ! grep -Fq "$CONFIG_LABEL" "$OUT_DIR/home-before-connect.xml" 2>/dev/null; then
+  if ui_tap id configSpinner home-before-connect; then
+    sleep 2
+    ui_snapshot config-spinner || true
+    ui_tap contains "$CONFIG_LABEL" config-spinner || { echo "connect_skipped=profile_not_selectable" | tee -a "$OUT_DIR/profile-import-result.txt"; exit 14; }
+    sleep 2
+    ui_snapshot home-profile-selected || true
+    SELECTED_TAG="home-profile-selected"
+  else
+    echo "connect_skipped=profile_not_on_home" | tee -a "$OUT_DIR/profile-import-result.txt"
+    exit 15
+  fi
+fi
+if ! grep -Fq 'connectButton' "$OUT_DIR/$SELECTED_TAG.xml" 2>/dev/null; then echo "::error::Connect control not visible."; exit 15; fi
+
+# Turn on every entry in the app's own Log panel and remove startup-only lines.
+enable_verbose_app_logs "$SELECTED_TAG"
+capture_internal_log pre-connect-log || true
+ui_snapshot before-clear-logs || true
+ui_tap id clearLogsButton before-clear-logs || true
+sleep 1
+capture_internal_log app-log-cleared || true
+ui_snapshot ready-to-connect || true
+
+# Observe the exact app-launched subprocess and its mappings; do not invoke libdnstt.so
+# with guessed arguments or a different SELinux/environment context.
+start_native_process_monitor
+ui_tap id connectButton ready-to-connect
+echo "connect_button_pressed=true" | tee -a "$OUT_DIR/profile-import-result.txt"
+sleep 5
+ui_snapshot vpn-consent-or-connecting || true
+if grep -Eiq 'wants to set up a VPN connection|connection request|permintaan koneksi' "$OUT_DIR/vpn-consent-or-connecting.xml" 2>/dev/null; then
+  if ui_tap label "OK" vpn-consent-or-connecting || ui_tap label "Izinkan" vpn-consent-or-connecting; then
+    echo "vpn_system_consent=accepted" | tee -a "$OUT_DIR/profile-import-result.txt"
+  fi
+fi
+
+# Poll the app's actual header status and internal log. The Connect button
+# changes to "Putuskan"/"Disconnect" as soon as a VPN attempt starts; that is
+# NOT a connected indicator. Only the dedicated headerStatusText value counts.
+CONNECTED_SEEN=false
+for attempt in $(seq 1 12); do
+  sleep 5
+  capture_internal_log "connection-live-$attempt" || true
+  dismiss_android_anr || true
+  HEADER_STATUS="$(python3 - "$OUT_DIR/connection-live-$attempt.xml" <<'PY'
+import sys, xml.etree.ElementTree as ET
+root = ET.parse(sys.argv[1]).getroot()
+for node in root.iter("node"):
+    if node.attrib.get("resource-id", "").endswith("/headerStatusText"):
+        print(node.attrib.get("text", "").strip())
+        raise SystemExit(0)
+raise SystemExit(1)
+PY
+)" || HEADER_STATUS=""
+  echo "connection_header_status_attempt_$attempt=$HEADER_STATUS"
+  if [[ "$HEADER_STATUS" == "Terhubung" || "$HEADER_STATUS" == "Connected" ]]; then
+    if ! grep -Eiq 'WARN SlowDNS engine exited before connecting|SlowDNS belum merespons' "$APP_LOG_RAW" 2>/dev/null; then
+      CONNECTED_SEEN=true
+      break
+    fi
+  fi
+done
+capture_internal_log connection-state || true
+HEADER_STATUS="$(python3 - "$OUT_DIR/connection-state.xml" <<'PY'
+import sys, xml.etree.ElementTree as ET
+root = ET.parse(sys.argv[1]).getroot()
+for node in root.iter("node"):
+    if node.attrib.get("resource-id", "").endswith("/headerStatusText"):
+        print(node.attrib.get("text", "").strip())
+        raise SystemExit(0)
+raise SystemExit(1)
+PY
+)" || HEADER_STATUS=""
+echo "connection_header_status_final=$HEADER_STATUS" | tee -a "$OUT_DIR/profile-import-result.txt"
+if [[ "$CONNECTED_SEEN" == "true" ]]; then
+  echo "connection_state=connected-header-status-confirmed" | tee -a "$OUT_DIR/profile-import-result.txt"
+elif grep -Eiq 'WARN SlowDNS engine exited before connecting|SlowDNS belum merespons' "$APP_LOG_RAW" 2>/dev/null; then
+  echo "connection_state=slowdns-engine-failed-before-connect" | tee -a "$OUT_DIR/profile-import-result.txt"
+elif [[ "$HEADER_STATUS" == "Sambung Ulang" || "$HEADER_STATUS" == "Menghubungkan" || "$HEADER_STATUS" == "Connecting" ]]; then
+  echo "connection_state=reconnecting-or-still-connecting" | tee -a "$OUT_DIR/profile-import-result.txt"
+else
+  echo "connection_state=no-connected-header-status" | tee -a "$OUT_DIR/profile-import-result.txt"
+fi
+
+adb -s "$SERIAL" shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity|ResumedActivity' > "$OUT_DIR/resumed-activity.txt" || true
+sleep 3
+stop_capture
+# Pull the exact pubkey to a private runner-temp file for the native ARM64 job.
+# It is intentionally outside OUT_DIR, so upload-artifact cannot expose it.
+if adb -s "$SERIAL" shell test -s /data/local/tmp/engineb-native-pubkey.raw >/dev/null 2>&1; then
+  if adb -s "$SERIAL" exec-out cat /data/local/tmp/engineb-native-pubkey.raw > "$RUNNER_TEMP/engineb-native-pubkey.txt" 2> "$OUT_DIR/native-pubkey-capture.stderr"; then
+    chmod 600 "$RUNNER_TEMP/engineb-native-pubkey.txt"
+    echo "native_pubkey_capture=success" | tee "$OUT_DIR/native-pubkey-capture-status.txt"
+  else
+    rm -f "$RUNNER_TEMP/engineb-native-pubkey.txt"
+    echo "native_pubkey_capture=failed" | tee "$OUT_DIR/native-pubkey-capture-status.txt"
+  fi
+else
+  echo "native_pubkey_capture=not_found" | tee "$OUT_DIR/native-pubkey-capture-status.txt"
+fi
+adb -s "$SERIAL" shell rm -f /data/local/tmp/engineb-native-pubkey.raw >/dev/null 2>&1 || true
+finalize_diagnostics
+if grep -Eiq 'CANNOT LINK EXECUTABLE.*libdnstt\.so|liblog\.so.*EM_X86_64.*EM_AARCH64' "$OUT_DIR/logcat-redacted.txt" 2>/dev/null; then
+  echo "native_exec_failure=wrong_abi_or_linker" | tee -a "$OUT_DIR/profile-import-result.txt"
+else
+  echo "native_exec_failure=not_detected_in_logcat" | tee -a "$OUT_DIR/profile-import-result.txt"
+fi
+if grep -Eiq 'WARN SlowDNS engine exited before connecting|SlowDNS belum merespons' "$APP_LOG_RAW" 2>/dev/null; then
+  echo "slowdns_engine_failure=confirmed_before_dns_carrier" | tee -a "$OUT_DIR/profile-import-result.txt"
+fi
+SLOWDNS_SEEN=false
+if [[ -f "$OUT_DIR/engineb-android-qemu-dns.pcap" ]]; then
+  tcpdump -nn -r "$OUT_DIR/engineb-android-qemu-dns.pcap" > "$OUT_DIR/pcap-decoded.txt" 2>&1 || true
+  if grep -Fqi "$SLOWDNS_NS" "$OUT_DIR/pcap-decoded.txt"; then
+    SLOWDNS_SEEN=true
+    echo "slowdns_nameserver_seen_in_pcap=true" | tee -a "$OUT_DIR/profile-import-result.txt"
+  else
+    echo "slowdns_nameserver_seen_in_pcap=false" | tee -a "$OUT_DIR/profile-import-result.txt"
+  fi
+else
+  echo "slowdns_nameserver_seen_in_pcap=false" | tee -a "$OUT_DIR/profile-import-result.txt"
+fi
+echo "Integrated native backup import and Android DNS test completed."
+if [[ "$SLOWDNS_SEEN" != "true" ]]; then
+  echo "::warning::No packet containing the profile SlowDNS suffix was observed. The uploaded artifact still records whether the app failed before starting the DNS carrier."
+  echo "capture_result=no_slowdns_name_observed"
+  exit 0
+fi
+if [[ "$CONNECTED_SEEN" == "true" ]]; then
+  echo "capture_result=slowdns_traffic_and_connected_indicator"
+else
+  echo "capture_result=slowdns_traffic_captured_without_connected_indicator"
+  echo "ssh_login_success_required_for_m2=false"
+fi
+echo "android_handshake_capture=complete"
+ <<< "$MOUNT_SERVICE_CHECK"; then
+    break
+  fi
+
+  MOUNT_SERVICE_RECOVERED=false
+  for wait_attempt in $(seq 1 120); do
+    BOOT_PROP="$(adb_bounded 10 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+    MOUNT_SERVICE_CHECK="$(adb_bounded 15 shell service check mount 2>&1 | tr -d '\r' || true)"
+    if [[ "$BOOT_PROP" == "1" ]] &&
+       grep -Eqi '^Service mount:[[:space:]]+found
+ADOPT_UUID=""
+ADOPT_VOLUME_ID=""
+ADOPT_VOLUME_STATE=""
+MOUNTED_STREAK=0
+LAST_MOUNTED_VOLUME=""
+LAST_MOUNTED_UUID=""
+VOLUME_READY=false
+VOLUME_QUERY_FAILURES=0
+
+# Android 17's Disk::createPrivateVolume() already formats a newly-partitioned
+# private volume internally (create -> format("auto") -> destroy -> create).
+# Match CTS: never issue repeated "sm format" or "sm mount" commands. TCG may
+# take several minutes for dm-crypt and filesystem initialization, so allow
+# bounded 30-second queries and poll for up to six minutes.
+for attempt in $(seq 1 180); do
+  if ! adb_bounded 30 shell sm list-volumes private > "$OUT_DIR/adoptable-storage-volumes.txt" 2>&1; then
+    echo "adoptable_storage_volume_query=failed attempt=$attempt"
+    VOLUME_QUERY_FAILURES=$((VOLUME_QUERY_FAILURES + 1))
+    MOUNTED_STREAK=0
+    LAST_MOUNTED_VOLUME=""
+    LAST_MOUNTED_UUID=""
+    if (( VOLUME_QUERY_FAILURES >= 8 )); then
+      echo "adoptable_storage_volume_query_consecutive_failures=$VOLUME_QUERY_FAILURES"
+      break
+    fi
+  else
+    VOLUME_QUERY_FAILURES=0
+    VOLUME_LIST="$(tr -d '\r' < "$OUT_DIR/adoptable-storage-volumes.txt")"
+    MOUNTED_INFO="$(printf '%s\n' "$VOLUME_LIST" |
+      awk -v major="$ADOPT_MAJOR" '$1 ~ ("^private:" major ",") && $2 == "mounted" && $3 != "" && $3 != "null" { print $1, $3; exit }')"
+    if [[ -n "$MOUNTED_INFO" ]]; then
+      read -r CURRENT_VOLUME_ID CURRENT_UUID <<< "$MOUNTED_INFO"
+      if [[ "$CURRENT_VOLUME_ID" == "$LAST_MOUNTED_VOLUME" &&
+            "$CURRENT_UUID" == "$LAST_MOUNTED_UUID" ]]; then
+        MOUNTED_STREAK=$((MOUNTED_STREAK + 1))
+      else
+        LAST_MOUNTED_VOLUME="$CURRENT_VOLUME_ID"
+        LAST_MOUNTED_UUID="$CURRENT_UUID"
+        MOUNTED_STREAK=1
+      fi
+      ADOPT_VOLUME_ID="$CURRENT_VOLUME_ID"
+      ADOPT_UUID="$CURRENT_UUID"
+      if (( MOUNTED_STREAK >= 3 )); then
+        VOLUME_READY=true
+        break
+      fi
+    else
+      MOUNTED_STREAK=0
+      LAST_MOUNTED_VOLUME=""
+      LAST_MOUNTED_UUID=""
+      UNMOUNTED_INFO="$(printf '%s\n' "$VOLUME_LIST" |
+        awk '$1 ~ /^private:/ { print $1, $2; exit }')"
+      ADOPT_VOLUME_ID=""
+      ADOPT_VOLUME_STATE=""
+      if [[ -n "$UNMOUNTED_INFO" ]]; then
+        read -r ADOPT_VOLUME_ID ADOPT_VOLUME_STATE <<< "$UNMOUNTED_INFO"
+      fi
+    fi
+  fi
+
+  if (( attempt % 15 == 0 )); then
+    echo "adoptable_storage_volume_wait_attempt=$attempt"
+    cat "$OUT_DIR/adoptable-storage-volumes.txt" 2>/dev/null || true
+    echo "adoptable_storage_last_private_state=${ADOPT_VOLUME_STATE:-unknown}"
+    echo "adoptable_storage_mounted_streak=$MOUNTED_STREAK"
+  fi
+  sleep 2
+done
+
+if [[ "$VOLUME_READY" == "true" ]]; then
+  # CTS also waits until PackageManager includes the adopted volume in its
+  # volume registry before attempting a force-UUID PackageInstaller session.
+  PACKAGE_VOLUME_READY=false
+  for attempt in $(seq 1 60); do
+    if adb_bounded 15 shell dumpsys package volumes > "$OUT_DIR/package-volumes.txt" 2>&1 &&
+      grep -Fq "$ADOPT_VOLUME_ID" "$OUT_DIR/package-volumes.txt"; then
+      PACKAGE_VOLUME_READY=true
+      break
+    fi
+    sleep 1
+  done
+  if [[ "$PACKAGE_VOLUME_READY" != "true" ]]; then
+    echo "adoptable_storage_package_volume_ready=false"
+    VOLUME_READY=false
+  else
+    echo "adoptable_storage_package_volume_ready=true"
+  fi
+fi
+
+if [[ "$VOLUME_READY" != "true" ]]; then
+  {
+    echo "storage_has_adoptable=$(adb_bounded 15 shell sm has-adoptable 2>&1 | tr -d '\r')"
+    echo "storage_virtual_disk_property=$(adb_bounded 15 shell getprop persist.sys.virtual_disk | tr -d '\r')"
+    echo "storage_adoptable_property=$(adb_bounded 15 shell getprop persist.sys.adoptable | tr -d '\r')"
+    echo "storage_disk_list:"
+    adb_bounded 15 shell sm list-disks adoptable 2>&1 || true
+    echo "storage_private_volume_list:"
+    adb_bounded 15 shell sm list-volumes private 2>&1 || true
+    echo "storage_all_volume_list:"
+    adb_bounded 15 shell sm list-volumes all 2>&1 || true
+    echo "storage_dumpsys_mount:"
+    adb_bounded 20 shell dumpsys mount 2>&1 || true
+    echo "storage_dumpsys_vold:"
+    adb_bounded 20 shell dumpsys vold 2>&1 || true
+    echo "storage_dumpsys_package_volumes:"
+    adb_bounded 20 shell dumpsys package volumes 2>&1 || true
+    echo "storage_expand_mountpoint:"
+    adb_bounded 15 shell ls -la /mnt/expand 2>&1 || true
+    echo "storage_partition_command:"
+    cat "$OUT_DIR/adoptable-storage-partition.txt" 2>/dev/null || true
+    echo "storage_package_volume_snapshot:"
+    cat "$OUT_DIR/package-volumes.txt" 2>/dev/null || true
+    echo "storage_device_mapper:"
+    adb_bounded 15 shell dmsetup ls --tree 2>&1 || true
+    echo "storage_dm_sysfs_holders:"
+    adb_bounded 45 shell 'for d in /sys/block/dm-*; do
+      [ -e "$d" ] || continue
+      echo "DEVICE=$d"
+      cat "$d/dm/name" 2>/dev/null || true
+      for h in "$d"/holders/*; do [ -e "$h" ] && echo "HOLDER=$h"; done
+      for s in "$d"/slaves/*; do [ -e "$s" ] && echo "SLAVE=$s"; done
+    done' 2>&1 || true
+    echo "storage_loop_sysfs_holders:"
+    adb_bounded 45 shell 'for d in /sys/block/loop*; do
+      [ -e "$d" ] || continue
+      echo "DEVICE=$d"
+      cat "$d/loop/backing_file" 2>/dev/null || true
+      for h in "$d"/holders/*; do [ -e "$h" ] && echo "HOLDER=$h"; done
+    done' 2>&1 || true
+    echo "storage_partition_and_vold_errors:"
+    adb_bounded 25 shell logcat -b all -d -v threadtime 2>&1 |
+      grep -Ei 'PrivateVolume|DM_DEV_REMOVE|Cannot remove dm device|failed to (create|format|read metadata|setup metadata|mount)|VolumeManager|StorageManagerService|PackageManager|installd|vold|device mapper|device or resource busy|adopt' |
+      tail -n 1000 || true
+    echo "storage_kernel_dm_errors:"
+    adb_bounded 20 shell dmesg 2>&1 |
+      grep -Ei 'device-mapper|dm-[0-9]+|loop|I/O error|busy' | tail -n 300 || true
+  } > "$OUT_DIR/adoptable-storage-diagnostics.txt" 2>&1
+  echo "adoptable_storage_result=private_volume_not_stably_mounted"
+  echo "adoptable_storage_format_method=android_vold_partition_private_autoformat"
+  echo "adoptable_storage_manual_format=disabled"
+  echo "adoptable_storage_manual_mount=disabled"
+  echo "adoptable_storage_mounted_streak=$MOUNTED_STREAK"
+  echo "adoptable_storage_diagnostics=$OUT_DIR/adoptable-storage-diagnostics.txt"
+  echo "::error::The private adopted volume did not become stably mounted after Android's native partition/autoformat flow; see adoptable-storage-diagnostics.txt."
+  exit 17
+fi
+echo "adoptable_storage_private_volume_mounted=true"
+echo "adoptable_storage_volume_id=$ADOPT_VOLUME_ID"
+echo "adoptable_storage_volume_uuid=$ADOPT_UUID"
+
+# Verify the mounted filesystem really is the expected ~496 MiB private
+# volume and that its dm mapping is backed by this exact loop partition.
+MOUNT_POINT="/mnt/expand/$ADOPT_UUID"
+MOUNT_TABLE="$(adb_bounded 15 shell mount 2>&1 | tr -d '\r' || true)"
+MOUNT_LINE="$(printf '%s\n' "$MOUNT_TABLE" | grep -F "$MOUNT_POINT" | head -n 1 || true)"
+if [[ -z "$MOUNT_LINE" ]]; then
+  echo "adoptable_storage_expand_mount_verified=false"
+  collect_adoptable_disk_diagnostics
+  echo "::error::The adopted UUID is mounted in VolumeManager but no matching /mnt/expand mount exists."
+  exit 17
+fi
+MOUNT_SOURCE="${MOUNT_LINE%% on *}"
+MOUNT_DM_NAME="${MOUNT_SOURCE##*/}"
+if [[ ! "$MOUNT_DM_NAME" =~ ^dm-[0-9]+$ ]]; then
+  echo "adoptable_storage_mount_source=$MOUNT_SOURCE"
+  collect_adoptable_disk_diagnostics
+  echo "::error::The /mnt/expand mount source is not a device-mapper volume; cannot verify its loop backing."
+  exit 17
+fi
+IFS=':,' read -r _ ADOPT_VOLUME_MAJOR ADOPT_VOLUME_MINOR <<< "$ADOPT_VOLUME_ID"
+MOUNT_DM_SLAVES="$(adb_bounded 15 shell "for slave in /sys/block/$MOUNT_DM_NAME/slaves/*; do [ -e \"\$slave\" ] || continue; dev=\$(cat \"\$slave/dev\" 2>/dev/null || true); target=\$(readlink -f \"\$slave\" 2>/dev/null || true); echo \"SLAVE dev=\$dev path=\$target\"; done" 2>&1 | tr -d '\r' || true)"
+if ! grep -Fq "dev=$ADOPT_VOLUME_MAJOR:$ADOPT_VOLUME_MINOR" <<< "$MOUNT_DM_SLAVES"; then
+  echo "adoptable_storage_mount_dm_slave_verified=false"
+  echo "adoptable_storage_mount_source=$MOUNT_SOURCE"
+  echo "$MOUNT_DM_SLAVES"
+  collect_adoptable_disk_diagnostics
+  echo "::error::The mounted dm device does not directly reference the expected private loop partition."
+  exit 17
+fi
+
+DF_OUTPUT="$(adb_bounded 15 shell df -k "$MOUNT_POINT" 2>&1 | tr -d '\r' || true)"
+DF_ROW="$(printf '%s\n' "$DF_OUTPUT" | awk -v target="$MOUNT_POINT" '$NF == target && $2 ~ /^[0-9]+$/ { print; exit }')"
+DF_SIZE_KB="$(awk '{print $2}' <<< "$DF_ROW")"
+if [[ -z "$DF_SIZE_KB" ]] || (( DF_SIZE_KB < 470000 || DF_SIZE_KB > 550000 )); then
+  echo "adoptable_storage_expected_size_kb=${DF_SIZE_KB:-unknown}"
+  echo "$DF_OUTPUT"
+  collect_adoptable_disk_diagnostics
+  echo "::error::The adopted filesystem size is not consistent with the 512 MiB AOSP virtual disk."
+  exit 17
+fi
+echo "adoptable_storage_expand_mount_verified=true"
+echo "adoptable_storage_mount_source=$MOUNT_SOURCE"
+echo "adoptable_storage_mount_dm_slave_verified=true"
+echo "adoptable_storage_filesystem_size_kb=$DF_SIZE_KB"
+
+
+# Install directly onto the adopted private volume. adb install -s only requests
+# generic external storage; it does not select this adopted volume UUID. AOSP's
+# PackageInstaller session --force-uuid option targets the exact private UUID and
+# avoids a second PackageManager move operation after an internal install.
+APK_SIZE_BYTES="$(python3 -c 'import os,sys; print(os.path.getsize(sys.argv[1]))' "$OUT_DIR/Engine-B.apk")"
+DEVICE_APK="/data/local/tmp/engineb-official.apk"
+if ! adb -s "$SERIAL" push "$OUT_DIR/Engine-B.apk" "$DEVICE_APK" > "$OUT_DIR/apk-stage-for-install.txt" 2>&1; then
+  echo "apk_stage_for_install=failed"
+  cat "$OUT_DIR/apk-stage-for-install.txt" >&2 || true
+  exit 18
+fi
+adb -s "$SERIAL" shell chmod 0644 "$DEVICE_APK" > "$OUT_DIR/apk-stage-permissions.txt" 2>&1 || true
+
+collect_adoptable_install_diagnostics() {
+  {
+    echo "adoptable_target_uuid=$ADOPT_UUID"
+    echo "apk_size_bytes=$APK_SIZE_BYTES"
+    echo
+    echo "== package installer session outputs =="
+    for diagnostic_file in apk-install-create.txt apk-install-write.txt apk-install-commit.txt; do
+      echo "--- $diagnostic_file ---"
+      cat "$OUT_DIR/$diagnostic_file" 2>/dev/null || true
+    done
+    echo
+    echo "== installed package path =="
+    adb_bounded 12 shell pm path com.oneftunnel.app 2>&1 || true
+    echo
+    echo "== package storage state =="
+    adb_bounded 12 shell dumpsys package com.oneftunnel.app 2>&1 |
+      grep -E 'codePath=|resourcePath=|volumeUuid=|primaryCpuAbi=|secondaryCpuAbi=|nativeLibraryDir=|dataDir=|pkgFlags=|installSource=' || true
+    echo
+    echo "== adopted volumes =="
+    adb_bounded 12 shell sm list-volumes all 2>&1 || true
+    echo
+    echo "== mount table and capacity =="
+    adb_bounded 12 shell mount 2>&1 | grep -E '/mnt/expand|/data' || true
+    adb_bounded 12 shell df -k "/mnt/expand/$ADOPT_UUID" 2>&1 || true
+    adb_bounded 12 shell ls -la /mnt/expand 2>&1 || true
+    adb_bounded 12 shell ls -la "/mnt/expand/$ADOPT_UUID" 2>&1 || true
+    echo
+    echo "== PackageManager, installd and vold logs =="
+    adb_bounded 20 shell logcat -b all -d -v threadtime 2>&1 |
+      grep -Ei 'PackageManager|PackageInstaller|installd|vold|StorageManager|oneftunnel|INSTALL_FAILED|Failure|volume|expand' |
+      tail -n 800 || true
+  } > "$OUT_DIR/apk-adoptable-install-diagnostics.txt" 2>&1
+  rm -f "$OUT_DIR/Engine-B.apk"
+  adb_bounded 12 shell rm -f "$DEVICE_APK" >/dev/null 2>&1 || true
+}
+
+if ! INSTALL_CREATE_OUTPUT="$(adb -s "$SERIAL" shell cmd package install-create \
+    -r --user 0 --force-uuid "$ADOPT_UUID" -S "$APK_SIZE_BYTES" 2>&1 | tr -d '\r')"; then
+  printf '%s\n' "$INSTALL_CREATE_OUTPUT" > "$OUT_DIR/apk-install-create.txt"
+  echo "apk_install_session_create=failed"
+  collect_adoptable_install_diagnostics
+  echo "::error::PackageInstaller could not create a session on the adopted private volume; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+printf '%s\n' "$INSTALL_CREATE_OUTPUT" > "$OUT_DIR/apk-install-create.txt"
+INSTALL_SESSION_ID="$(printf '%s\n' "$INSTALL_CREATE_OUTPUT" |
+  sed -nE 's/.*\[([0-9]+)\].*/\1/p' | tail -n 1)"
+if [[ -z "$INSTALL_SESSION_ID" ]]; then
+  echo "apk_install_session_create=missing_session_id"
+  collect_adoptable_install_diagnostics
+  echo "::error::PackageInstaller did not return an install session ID; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+echo "apk_install_session_created=true"
+echo "apk_install_target=adopted_private_uuid"
+
+if ! adb -s "$SERIAL" shell cmd package install-write -S "$APK_SIZE_BYTES" \
+    "$INSTALL_SESSION_ID" base "$DEVICE_APK" > "$OUT_DIR/apk-install-write.txt" 2>&1; then
+  echo "apk_install_session_write=failed"
+  collect_adoptable_install_diagnostics
+  echo "::error::PackageInstaller could not stream the official APK into the adopted-volume session; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+echo "apk_install_session_write=success"
+
+if ! adb -s "$SERIAL" shell cmd package install-commit "$INSTALL_SESSION_ID" \
+    > "$OUT_DIR/apk-install-commit.txt" 2>&1; then
+  echo "apk_install_session_commit=failed"
+  collect_adoptable_install_diagnostics
+  echo "===== PackageManager install-commit rejection ====="
+  cat "$OUT_DIR/apk-install-commit.txt" 2>/dev/null || true
+  echo "===== Adoptable install diagnostic summary ====="
+  grep -Ei 'Failure|INSTALL_FAILED|Error|Exception|error:|failed|not found|denied|unsupported' "$OUT_DIR/apk-adoptable-install-diagnostics.txt" 2>/dev/null | tail -n 120 || true
+  echo "===== End install diagnostics ====="
+  echo "::error::PackageManager rejected the adopted-volume install session; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+if grep -Eiq '(^|[[:space:]])Failure([[:space:]]|\[)|^Error' "$OUT_DIR/apk-install-commit.txt"; then
+  echo "apk_install_session_commit=reported_failure"
+  collect_adoptable_install_diagnostics
+  echo "::error::PackageManager reported failure while committing the adopted-volume install session; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+echo "apk_install_session_commit=success"
+rm -f "$OUT_DIR/Engine-B.apk"
+adb -s "$SERIAL" shell rm -f "$DEVICE_APK" >/dev/null 2>&1 || true
+
+PACKAGE_APK_PATH="$(adb -s "$SERIAL" shell pm path com.oneftunnel.app |
+  tr -d '\r' | sed -n 's/^package://p' | head -n 1)"
+EXPECTED_PACKAGE_PATH_PREFIX="/mnt/expand/$ADOPT_UUID/app/"
+if [[ "$PACKAGE_APK_PATH" != "$EXPECTED_PACKAGE_PATH_PREFIX"* ]]; then
+  echo "apk_adoptable_path_verified=false"
+  printf 'reported_package_path=%s\n' "$PACKAGE_APK_PATH" > "$OUT_DIR/apk-package-path.txt"
+  collect_adoptable_install_diagnostics
+  echo "::error::The official app did not land under /mnt/expand after a forced-UUID install; see apk-adoptable-install-diagnostics.txt."
+  exit 18
+fi
+printf 'reported_package_path=%s\n' "$PACKAGE_APK_PATH" > "$OUT_DIR/apk-package-path.txt"
+echo "apk_adoptable_path_verified=true"
+
+: > "$OUT_DIR/android-permissions.txt"
+for permission in android.permission.POST_NOTIFICATIONS android.permission.CAMERA; do
+  adb -s "$SERIAL" shell pm grant com.oneftunnel.app "$permission" >> "$OUT_DIR/android-permissions.txt" 2>&1 || true
+done
+adb -s "$SERIAL" shell cmd appops set com.oneftunnel.app ACTIVATE_VPN allow >> "$OUT_DIR/android-permissions.txt" 2>&1 || true
+adb -s "$SERIAL" shell cmd appops get com.oneftunnel.app ACTIVATE_VPN | tr -d '\r' >> "$OUT_DIR/android-permissions.txt" || true
+adb -s "$SERIAL" shell cmd deviceidle whitelist +com.oneftunnel.app >> "$OUT_DIR/android-permissions.txt" 2>&1 || true
+
+
+# Start the main activity directly; recover once if the Pixel launcher ANR blocks UI.
+if ! adb -s "$SERIAL" shell am start -W -n com.oneftunnel.app/.MainActivity > "$OUT_DIR/app-first-launch.txt" 2>&1; then
+  dismiss_android_anr
+  adb -s "$SERIAL" shell am force-stop com.google.android.apps.nexuslauncher >/dev/null 2>&1 || true
+  adb -s "$SERIAL" shell am start -W -n com.oneftunnel.app/.MainActivity > "$OUT_DIR/app-first-launch.txt" 2>&1 || { echo "::error::Could not launch 1FTunnel MainActivity."; exit 9; }
+fi
+sleep 5
+dismiss_android_anr
+ui_snapshot first-launch-window || true
+if grep -Fq 'languageIndonesianButton' "$OUT_DIR/first-launch-window.xml" 2>/dev/null; then
+  ui_tap id languageIndonesianButton first-launch-window
+  sleep 4
+  ui_snapshot after-language-selection || true
+fi
+
+# Stage the native backup inside 1FTunnel's private app sandbox, not shared Downloads.
+# This is only an import staging file; 1FTunnel must parse it and persist the profile itself.
+ROOT_UID="$(adb_bounded 10 shell id -u 2>/dev/null | tr -d '\r' || true)"
+if [[ "$ROOT_UID" != "0" ]]; then
+  echo "app_import_adb_root_uid=$ROOT_UID"
+  echo "::error::ADB root was lost before staging the backup inside the app-private directory."
+  exit 10
+fi
+echo "android_adb_root_reused_for_profile_import=true"
+APP_UID="$(adb -s "$SERIAL" shell cmd package list packages -U | awk '$1 == "package:com.oneftunnel.app" { sub(/^uid:/, "", $2); print $2; exit }' | tr -d '\r')"
+if [[ -z "$APP_UID" ]]; then echo "::error::Could not resolve 1FTunnel application UID."; exit 10; fi
+capture_runtime_metadata
+echo "android_package_runtime_metadata=captured"
+# 1FTunnel's APK resources reference Download/1FTunnel as its backup/import folder.
+# Put the .1ftnl backup there, then import it through the app's Config UI.
+adb -s "$SERIAL" shell mkdir -p "$(dirname "$ANDROID_CONFIG")"
+adb -s "$SERIAL" push "$CONFIG_PATH" "$ANDROID_CONFIG" > "$OUT_DIR/config-push.txt"
+adb -s "$SERIAL" shell chmod 644 "$ANDROID_CONFIG"
+LOCAL_CONFIG_SHA="$(sha256sum "$CONFIG_PATH" | awk '{print $1}')"
+REMOTE_CONFIG_SHA="$(adb -s "$SERIAL" shell sha256sum "$ANDROID_CONFIG" | awk '{print $1}' | tr -d '\r')"
+if [[ "$LOCAL_CONFIG_SHA" != "$REMOTE_CONFIG_SHA" ]]; then echo "::error::Download staging file checksum mismatch."; exit 10; fi
+echo "native_backup_staged_in_download_1ftunnel=true"
+echo "native_backup_download_file_sha256_verified=true"
+
+# Configure and clear Android ring buffers after adb root has restarted adbd.
+# Dump them only after the connect attempt, avoiding a long-lived adb/logcat pipe.
+adb -s "$SERIAL" wait-for-device
+ADB_READY=false
+for attempt in $(seq 1 30); do
+  if adb -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' | grep -qx "1"; then
+    ADB_READY=true
+    break
+  fi
+  sleep 1
+done
+if [[ "$ADB_READY" != "true" ]]; then echo "::error::adb shell did not recover after adb root."; exit 16; fi
+adb -s "$SERIAL" shell id -u > "$OUT_DIR/adb-shell-ready.txt" 2>&1 || { echo "::error::adb shell is not ready after root."; exit 16; }
+adb -s "$SERIAL" shell logcat -G 16M > "$OUT_DIR/logcat-buffer-size.txt" 2>&1 || true
+adb -s "$SERIAL" shell logcat -b all -c > "$OUT_DIR/logcat-clear.txt" 2>&1 || { echo "::error::Could not clear Android log buffers."; exit 16; }
+LOGCAT_DUMPED=false
+echo "android_logcat_capture=all_buffers_ringbuffer_16m"
+adb -s "$SERIAL" shell pidof com.oneftunnel.app > "$OUT_DIR/engineb-app-pid.txt" 2>/dev/null || true
+
+# Import through the supported in-app path: Config > Import File.
+# The prior explicit MainActivity VIEW intent only returned to Home and never
+# populated the config list.
+ui_tap id nav_config after-language-selection || ui_tap id nav_config first-launch-window || {
+  echo "::error::Could not open the Config tab."
+  exit 19
+}
+sleep 2
+ui_snapshot config-before-import || true
+
+# Config actions are collapsed by default on the Home/Config UI. Expand this
+# section before expecting the Import File control to be present in the tree.
+if ! grep -Fq 'importFileButton' "$OUT_DIR/config-before-import.xml" 2>/dev/null; then
+  if grep -Fq 'configActionsToggleButton' "$OUT_DIR/config-before-import.xml" 2>/dev/null; then
+    ui_tap id configActionsToggleButton config-before-import || {
+      echo "::error::Could not expand Config actions."
+      exit 19
+    }
+    sleep 2
+    ui_snapshot config-actions-expanded || true
+  fi
+fi
+
+IMPORT_ACTIONS_TAG="config-actions-expanded"
+if [[ ! -f "$OUT_DIR/config-actions-expanded.xml" ]]; then
+  IMPORT_ACTIONS_TAG="config-before-import"
+fi
+if ! grep -Fq 'importFileButton' "$OUT_DIR/$IMPORT_ACTIONS_TAG.xml" 2>/dev/null; then
+  echo "::error::Import File control remains unavailable after expanding Config actions."
+  exit 19
+fi
+ui_tap id importFileButton "$IMPORT_ACTIONS_TAG" || {
+  echo "::error::Could not open the in-app Import File picker."
+  exit 19
+}
+sleep 3
+ui_snapshot import-file-picker || true
+PICKER_TAG="import-file-picker"
+
+# DocumentsUI may start in Recent or open its roots list directly.
+if ui_tap_text_node "Downloads" "$PICKER_TAG" || ui_tap_text_node "Download" "$PICKER_TAG"; then
+  sleep 2
+  ui_snapshot import-downloads || true
+  PICKER_TAG="import-downloads"
+elif ui_tap contains "roots" "$PICKER_TAG" ||
+     ui_tap contains "navigation" "$PICKER_TAG" ||
+     ui_tap label "Browse" "$PICKER_TAG" ||
+     ui_tap label "Jelajahi" "$PICKER_TAG"; then
+  sleep 2
+  ui_snapshot import-picker-roots || true
+  PICKER_TAG="import-picker-roots"
+  if ui_tap_text_node "Downloads" "$PICKER_TAG" || ui_tap_text_node "Download" "$PICKER_TAG"; then
+    sleep 2
+    ui_snapshot import-downloads || true
+    PICKER_TAG="import-downloads"
+  fi
+fi
+
+# Open the app-specific backup folder where the native .1ftnl file was staged.
+if ui_tap_text_node "1FTunnel" "$PICKER_TAG"; then
+  sleep 2
+  ui_snapshot import-download-1ftunnel || true
+  PICKER_TAG="import-download-1ftunnel"
+fi
+if ! ui_tap_text_node "$CONFIG_NAME" "$PICKER_TAG"; then
+  echo "config_import_state=backup_not_selectable_in_document_picker" | tee "$OUT_DIR/profile-import-result.txt"
+  echo "::error::The in-app document picker did not expose the staged .1ftnl backup."
+  exit 20
+fi
+sleep 5
+ui_snapshot import-file-selected || true
+
+# A provider may require a separate Open/Choose confirmation after row selection.
+if ui_tap label "Open" import-file-selected || ui_tap label "Buka" import-file-selected || ui_tap label "Pilih" import-file-selected; then
+  sleep 6
+  ui_snapshot native-backup-import-result || true
+else
+  cp "$OUT_DIR/import-file-selected.xml" "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null || true
+fi
+
+dismiss_android_anr
+if grep -Eiq 'Import password is required|password required|kata sandi|masukkan password|kata sandi impor' "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null; then
+  echo "config_import_state=password_required" | tee "$OUT_DIR/profile-import-result.txt"
+  echo "::error::The native backup requires an import password."
+  exit 12
+fi
+
+# Confirm an app-level Import/Restore dialog, if the app presents one.
+for action_label in Import Impor Restore Pulihkan; do
+  if ! grep -Fq "$CONFIG_LABEL" "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null; then
+    if ui_tap contains "$action_label" native-backup-import-result; then
+      sleep 4
+      ui_snapshot native-backup-import-result || true
+    fi
+  fi
+done
+
+PROFILE_READY_TAG=""
+if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null; then
+  PROFILE_READY_TAG="native-backup-import-result"
+else
+  ui_snapshot config-after-import || true
+  if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/config-after-import.xml" 2>/dev/null; then
+    PROFILE_READY_TAG="config-after-import"
+  else
+    ui_tap id nav_home config-after-import || true
+    sleep 2
+    ui_snapshot home-after-import || true
+    if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/home-after-import.xml" 2>/dev/null; then
+      PROFILE_READY_TAG="home-after-import"
+    else
+      if ui_tap id configSpinner home-after-import; then
+        sleep 2
+        ui_snapshot config-spinner || true
+        if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/config-spinner.xml" 2>/dev/null; then
+          ui_tap contains "$CONFIG_LABEL" config-spinner
+          sleep 2
+          ui_snapshot home-profile-selected || true
+          PROFILE_READY_TAG="home-profile-selected"
+        fi
+      fi
+    fi
+  fi
+fi
+
+if [[ -z "$PROFILE_READY_TAG" ]]; then
+  echo "config_import_state=profile_not_found_in_app_storage" | tee "$OUT_DIR/profile-import-result.txt"
+  echo "connect_skipped=import_not_confirmed" | tee -a "$OUT_DIR/profile-import-result.txt"
+  exit 13
+fi
+echo "config_import_state=profile_persisted_and_selectable" | tee "$OUT_DIR/profile-import-result.txt"
+
+ui_tap id nav_home "$PROFILE_READY_TAG" || true
+sleep 2
+ui_snapshot home-before-connect || true
+SELECTED_TAG="home-before-connect"
+if [[ "$PROFILE_READY_TAG" == "home-profile-selected" ]]; then
+  SELECTED_TAG="home-profile-selected"
+elif ! grep -Fq "$CONFIG_LABEL" "$OUT_DIR/home-before-connect.xml" 2>/dev/null; then
+  if ui_tap id configSpinner home-before-connect; then
+    sleep 2
+    ui_snapshot config-spinner || true
+    ui_tap contains "$CONFIG_LABEL" config-spinner || { echo "connect_skipped=profile_not_selectable" | tee -a "$OUT_DIR/profile-import-result.txt"; exit 14; }
+    sleep 2
+    ui_snapshot home-profile-selected || true
+    SELECTED_TAG="home-profile-selected"
+  else
+    echo "connect_skipped=profile_not_on_home" | tee -a "$OUT_DIR/profile-import-result.txt"
+    exit 15
+  fi
+fi
+if ! grep -Fq 'connectButton' "$OUT_DIR/$SELECTED_TAG.xml" 2>/dev/null; then echo "::error::Connect control not visible."; exit 15; fi
+
+# Turn on every entry in the app's own Log panel and remove startup-only lines.
+enable_verbose_app_logs "$SELECTED_TAG"
+capture_internal_log pre-connect-log || true
+ui_snapshot before-clear-logs || true
+ui_tap id clearLogsButton before-clear-logs || true
+sleep 1
+capture_internal_log app-log-cleared || true
+ui_snapshot ready-to-connect || true
+
+# Observe the exact app-launched subprocess and its mappings; do not invoke libdnstt.so
+# with guessed arguments or a different SELinux/environment context.
+start_native_process_monitor
+ui_tap id connectButton ready-to-connect
+echo "connect_button_pressed=true" | tee -a "$OUT_DIR/profile-import-result.txt"
+sleep 5
+ui_snapshot vpn-consent-or-connecting || true
+if grep -Eiq 'wants to set up a VPN connection|connection request|permintaan koneksi' "$OUT_DIR/vpn-consent-or-connecting.xml" 2>/dev/null; then
+  if ui_tap label "OK" vpn-consent-or-connecting || ui_tap label "Izinkan" vpn-consent-or-connecting; then
+    echo "vpn_system_consent=accepted" | tee -a "$OUT_DIR/profile-import-result.txt"
+  fi
+fi
+
+# Poll the app's actual header status and internal log. The Connect button
+# changes to "Putuskan"/"Disconnect" as soon as a VPN attempt starts; that is
+# NOT a connected indicator. Only the dedicated headerStatusText value counts.
+CONNECTED_SEEN=false
+for attempt in $(seq 1 12); do
+  sleep 5
+  capture_internal_log "connection-live-$attempt" || true
+  dismiss_android_anr || true
+  HEADER_STATUS="$(python3 - "$OUT_DIR/connection-live-$attempt.xml" <<'PY'
+import sys, xml.etree.ElementTree as ET
+root = ET.parse(sys.argv[1]).getroot()
+for node in root.iter("node"):
+    if node.attrib.get("resource-id", "").endswith("/headerStatusText"):
+        print(node.attrib.get("text", "").strip())
+        raise SystemExit(0)
+raise SystemExit(1)
+PY
+)" || HEADER_STATUS=""
+  echo "connection_header_status_attempt_$attempt=$HEADER_STATUS"
+  if [[ "$HEADER_STATUS" == "Terhubung" || "$HEADER_STATUS" == "Connected" ]]; then
+    if ! grep -Eiq 'WARN SlowDNS engine exited before connecting|SlowDNS belum merespons' "$APP_LOG_RAW" 2>/dev/null; then
+      CONNECTED_SEEN=true
+      break
+    fi
+  fi
+done
+capture_internal_log connection-state || true
+HEADER_STATUS="$(python3 - "$OUT_DIR/connection-state.xml" <<'PY'
+import sys, xml.etree.ElementTree as ET
+root = ET.parse(sys.argv[1]).getroot()
+for node in root.iter("node"):
+    if node.attrib.get("resource-id", "").endswith("/headerStatusText"):
+        print(node.attrib.get("text", "").strip())
+        raise SystemExit(0)
+raise SystemExit(1)
+PY
+)" || HEADER_STATUS=""
+echo "connection_header_status_final=$HEADER_STATUS" | tee -a "$OUT_DIR/profile-import-result.txt"
+if [[ "$CONNECTED_SEEN" == "true" ]]; then
+  echo "connection_state=connected-header-status-confirmed" | tee -a "$OUT_DIR/profile-import-result.txt"
+elif grep -Eiq 'WARN SlowDNS engine exited before connecting|SlowDNS belum merespons' "$APP_LOG_RAW" 2>/dev/null; then
+  echo "connection_state=slowdns-engine-failed-before-connect" | tee -a "$OUT_DIR/profile-import-result.txt"
+elif [[ "$HEADER_STATUS" == "Sambung Ulang" || "$HEADER_STATUS" == "Menghubungkan" || "$HEADER_STATUS" == "Connecting" ]]; then
+  echo "connection_state=reconnecting-or-still-connecting" | tee -a "$OUT_DIR/profile-import-result.txt"
+else
+  echo "connection_state=no-connected-header-status" | tee -a "$OUT_DIR/profile-import-result.txt"
+fi
+
+adb -s "$SERIAL" shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity|ResumedActivity' > "$OUT_DIR/resumed-activity.txt" || true
+sleep 3
+stop_capture
+# Pull the exact pubkey to a private runner-temp file for the native ARM64 job.
+# It is intentionally outside OUT_DIR, so upload-artifact cannot expose it.
+if adb -s "$SERIAL" shell test -s /data/local/tmp/engineb-native-pubkey.raw >/dev/null 2>&1; then
+  if adb -s "$SERIAL" exec-out cat /data/local/tmp/engineb-native-pubkey.raw > "$RUNNER_TEMP/engineb-native-pubkey.txt" 2> "$OUT_DIR/native-pubkey-capture.stderr"; then
+    chmod 600 "$RUNNER_TEMP/engineb-native-pubkey.txt"
+    echo "native_pubkey_capture=success" | tee "$OUT_DIR/native-pubkey-capture-status.txt"
+  else
+    rm -f "$RUNNER_TEMP/engineb-native-pubkey.txt"
+    echo "native_pubkey_capture=failed" | tee "$OUT_DIR/native-pubkey-capture-status.txt"
+  fi
+else
+  echo "native_pubkey_capture=not_found" | tee "$OUT_DIR/native-pubkey-capture-status.txt"
+fi
+adb -s "$SERIAL" shell rm -f /data/local/tmp/engineb-native-pubkey.raw >/dev/null 2>&1 || true
+finalize_diagnostics
+if grep -Eiq 'CANNOT LINK EXECUTABLE.*libdnstt\.so|liblog\.so.*EM_X86_64.*EM_AARCH64' "$OUT_DIR/logcat-redacted.txt" 2>/dev/null; then
+  echo "native_exec_failure=wrong_abi_or_linker" | tee -a "$OUT_DIR/profile-import-result.txt"
+else
+  echo "native_exec_failure=not_detected_in_logcat" | tee -a "$OUT_DIR/profile-import-result.txt"
+fi
+if grep -Eiq 'WARN SlowDNS engine exited before connecting|SlowDNS belum merespons' "$APP_LOG_RAW" 2>/dev/null; then
+  echo "slowdns_engine_failure=confirmed_before_dns_carrier" | tee -a "$OUT_DIR/profile-import-result.txt"
+fi
+SLOWDNS_SEEN=false
+if [[ -f "$OUT_DIR/engineb-android-qemu-dns.pcap" ]]; then
+  tcpdump -nn -r "$OUT_DIR/engineb-android-qemu-dns.pcap" > "$OUT_DIR/pcap-decoded.txt" 2>&1 || true
+  if grep -Fqi "$SLOWDNS_NS" "$OUT_DIR/pcap-decoded.txt"; then
+    SLOWDNS_SEEN=true
+    echo "slowdns_nameserver_seen_in_pcap=true" | tee -a "$OUT_DIR/profile-import-result.txt"
+  else
+    echo "slowdns_nameserver_seen_in_pcap=false" | tee -a "$OUT_DIR/profile-import-result.txt"
+  fi
+else
+  echo "slowdns_nameserver_seen_in_pcap=false" | tee -a "$OUT_DIR/profile-import-result.txt"
+fi
+echo "Integrated native backup import and Android DNS test completed."
+if [[ "$SLOWDNS_SEEN" != "true" ]]; then
+  echo "::warning::No packet containing the profile SlowDNS suffix was observed. The uploaded artifact still records whether the app failed before starting the DNS carrier."
+  echo "capture_result=no_slowdns_name_observed"
+  exit 0
+fi
+if [[ "$CONNECTED_SEEN" == "true" ]]; then
+  echo "capture_result=slowdns_traffic_and_connected_indicator"
+else
+  echo "capture_result=slowdns_traffic_captured_without_connected_indicator"
+  echo "ssh_login_success_required_for_m2=false"
+fi
+echo "android_handshake_capture=complete"
+ <<< "$MOUNT_SERVICE_CHECK" &&
+       find_adoptable_disk "$wait_attempt"; then
+      MOUNT_SERVICE_RECOVERED=true
+      echo "adoptable_storage_mount_service_recovered_after_partition_error=true"
+      break
+    fi
+    sleep 2
+  done
+
+  if [[ "$MOUNT_SERVICE_RECOVERED" != "true" ]]; then
+    echo "adoptable_storage_mount_service_recovered_after_partition_error=false"
+    break
+  fi
+done
+
+if [[ "$PARTITION_OK" != "true" ]]; then
+  cat "$OUT_DIR/adoptable-storage-partition.txt" >&2 2>/dev/null || true
+  collect_adoptable_disk_diagnostics
+  echo "::error::Could not partition the emulator's virtual storage as private adoptable storage after bounded Binder recovery attempts."
+  exit 17
+fi
 
 ADOPT_UUID=""
 ADOPT_VOLUME_ID=""
