@@ -997,3 +997,35 @@ Interpretation:
 - If the authoritative server gives no carrier response or a DNS-level error, record that separately; it is not equivalent to an XQ REJECT.
 
 No C source or protocol behavior was changed by Runs #8/#9. They do not pass Noise authentication, smux startup, or the SSH banner gate. M2 remains blocked.
+
+
+## Direct authoritative DNS live C probe — Run #10 (2026-12-28)
+
+[Run #10 — 52155298803](https://github.com/winpotatoaja/slowdnsC/actions/runs/52155298803) tested the discriminating path recommended above. It used the delegated authoritative server itself as the resolver: `129.226.95.101:53`, with the same suffix `ns-sgt.vipreem.my.id`, selector `1F` / QTYPE 64 SVCB, one path, and Noise NK. The profile validation, native C build, DNS delegation preflight, and direct live session startup all completed; the job failed only at the live Noise/XQ session.
+
+### Direct authoritative response trace
+
+- The DNS delegation trace reached `sgt.vipreem.my.id` at `129.226.95.101:53`.
+- DNS ID 1 (control-only XQ preamble) reached the C UDP socket. DNS flags were `0x8400` (QR + AA, authoritative answer), RCODE=NOERROR, one answer. XQ decoded a valid control response and opened the gate.
+- DNS ID 2 (DATA seq=0, payload `00 30`) reached the socket with the same authoritative DNS flags and decoded as XQ ACK=1.
+- DNS ID 3 (initial DATA seq=1, 48-byte Noise message) was transmitted to `129.226.95.101:53`; no corresponding `RX_UDP` event was logged before the tail-probe/retry.
+- DNS ID 4 (seq=1 retry/tail-probe) arrived directly from `129.226.95.101:53`, as a one-answer NOERROR authoritative SVCB response. Its XQ payload decoded to REJECT flag `0x04`; the client stopped while waiting for the responder Noise message.
+
+### Interpretation
+
+This direct-authority result reproduces the same seq=1 failure seen through recursive resolvers `1.1.1.1` and `8.8.8.8`. The direct authoritative server successfully handled the control preamble and prefix frame, then the retry of the 48-byte Noise message received a terminal XQ REJECT. This strongly rules out a problem specific to either recursive resolver as the primary cause of the rejection. The absence of an `RX_UDP` for the first seq=1 transaction is still only an observation within the interval before the retry; the terminal rejection does not prove why that first request had no observed response.
+
+The rejection is therefore at the authoritative Engine B service/XQ handling path or a component directly behind it. It is not a local DNS SVCB decode failure and not evidence that the recursive resolver changed the payload. However, the generic XQ REJECT still does not reveal whether the server rejected Noise_NK due to App-Lock, server-side XQ session state, per-client policy, or another server condition. The public companion implementation's default NK fallback is not proof of the configuration or exact binary running at this endpoint.
+
+### M2 stop condition and next evidence required
+
+Do not run another identical NK probe through a different resolver, and do not alter C DNS/XQ/Noise framing, counters, retransmission behavior, or QTYPE based only on this generic REJECT. Do not switch to KK without a separately provisioned, authorized matching client identity.
+
+The next meaningful discriminator requires server-side evidence from the operator of `129.226.95.101` for this exact test interval / client attempt:
+- whether `SLOWDNS_APP_LOCK` is enabled and the running server has the matching app public key;
+- the server XQ receive/reject reason for DATA seq=1, including whether it accepted and assembled the complete Noise message;
+- whether the server's per-client/session state or admission policy rejected the request.
+
+If NK fallback is confirmed enabled and server logs show the 48-byte Noise body was received, continue by checking server XQ reassembly/session admission and Noise responder errors. If strict App-Lock is confirmed, obtain a matching client identity only via legitimate operator provisioning and use KK. Without one of those server-side facts, M2 is blocked and further blind live probes would not provide new evidence.
+
+No C source or wire-protocol behavior was changed by Run #10. The run does not authenticate Noise, open smux, or reach the SSH banner. M2 remains blocked.
