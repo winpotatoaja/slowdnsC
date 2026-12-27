@@ -967,3 +967,33 @@ Before changing retry or XQ behavior, run one controlled live C comparison again
 - If ID 3 itself returns REJECT, that is direct evidence that the endpoint rejects the initial NK Noise-body packet, though the server's precise reason still requires operator logs/policy confirmation.
 
 No XQ/DNS/Noise source behavior was changed as a result of this run. M2 remains blocked; no smux or SSH live gate is passed.
+
+
+## Repeated live C probe through recursive DNS resolvers — Runs #8 and #9 (2026-12-28)
+
+Two consecutive manual live-probe runs were executed on source commit `7a181808eca5aaceb07d2784c63ad898dede543e` with the same active suffix, QTYPE 64/SVCB selector `1F`, one path, and Noise NK:
+
+- [Run #8 — 52154844837](https://github.com/winpotatoaja/slowdnsC/actions/runs/52154844837) used recursive resolver `1.1.1.1`.
+- [Run #9 — 52154976857](https://github.com/winpotatoaja/slowdnsC/actions/runs/52154976857) used recursive resolver `8.8.8.8`.
+
+Both runs passed input validation, compiled the native C probe, and reached the live-session step. Both then failed at the same protocol boundary:
+
+1. DNS ID 1 (control-only XQ preamble) arrived at the UDP socket, decoded as a valid response, and opened the XQ gate.
+2. DNS ID 2 (DATA seq=0 with payload `00 30`) arrived and decoded as ACK=1.
+3. DNS ID 3 (DATA seq=1 with the 48-byte Noise message) was transmitted, but no matching `RX_UDP` event was logged before the next tail-probe/retransmission.
+4. DNS ID 4 (the retry/tail-probe for seq=1) arrived as a valid one-answer NOERROR SVCB DNS response. The XQ payload decoded to REJECT flag `0x04`, and the C handshake stopped while waiting for the responder Noise message.
+
+The same result through two different recursive resolvers makes a resolver-specific failure less likely, but does not eliminate shared recursive-cache/forwarding behavior. The missing ID 3 receive event is not proof that ID 3 would never have arrived: the terminal REJECT for ID 4 stopped the session before the original request's full correlation deadline. The REJECT is a generic XQ control response and does not identify the server-side reason; it does not by itself prove strict App-Lock or a required Noise_KK identity.
+
+Both `dig +trace` diagnostics independently reached the delegated nameserver `sgt.vipreem.my.id` at `129.226.95.101:53`. However, the actual C tunnel sessions still used the configured recursive resolvers (`1.1.1.1:53` and `8.8.8.8:53`), not that authoritative server directly.
+
+### Next discriminating test — direct authoritative DNS path
+
+Run exactly one controlled live C attempt with the workflow's `resolvers` input set to `129.226.95.101`, retaining the same active suffix, `1F`, one path, and Noise NK. Do not change the DNS/SVCB framing, XQ counters, retry policy, Noise prefix/body boundary, or switch to KK without authorized client identity and server-policy confirmation.
+
+Interpretation:
+- If the direct-authority session receives a valid responder XQ/Noise DATA sequence where the recursive-resolver sessions did not, investigate recursive resolver forwarding, caching, or timing.
+- If the direct-authority session also receives XQ REJECT for seq=1, the rejection is at the authoritative Engine B endpoint or its XQ handling; obtain server-side logs or the operator's App-Lock policy before changing the client.
+- If the authoritative server gives no carrier response or a DNS-level error, record that separately; it is not equivalent to an XQ REJECT.
+
+No C source or protocol behavior was changed by Runs #8/#9. They do not pass Noise authentication, smux startup, or the SSH banner gate. M2 remains blocked.
