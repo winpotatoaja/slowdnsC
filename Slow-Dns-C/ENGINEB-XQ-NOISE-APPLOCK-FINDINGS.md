@@ -102,3 +102,39 @@ The XQ/Noise experiment remains host-side and is not linked into `build/slowdns`
 This live result is consistent with, but does not prove, the app-lock distinction documented above: the inspected Android build's normal XQ path selects KK when its baked application identity is present, whereas this C attempt used NK. The server's deployed strict/fallback setting remains unknown, and the first seq=1 transaction's response is absent from the C log. Server-side diagnostics are needed to establish whether the REJECT is due to strict KK identity policy or another endpoint/retry condition.
 
 A profile-only C client can proceed only if anonymous NK fallback is enabled. A KK attempt requires a matching client static identity through a legitimate authorized provisioning path. The server public key is not the client identity. Do not extract or reconstruct the APK-baked private identity.
+
+
+## Run #70 adoptable-storage preconditions and C KK readiness — 2026-12-28
+
+The complete Run #70 Android diagnostics artifact was rechecked, including `native-runtime-info.txt`, `native-process-monitor.txt`, and the captured PCAP.
+
+### What the Android artifact proves
+
+- The package UID was `10148`, satisfying the `uid >= 10000` prerequisite in the inspected `scOwnsSandbox()` function.
+- Package Manager reported the installed APK at `/mnt/expand/<adopted-volume>/app/.../base.apk`, satisfying the function's `/mnt/expand/` path-prefix prerequisite.
+- The native `libdnstt.so` process was actually launched as a child of `com.oneftunnel.app`, with the same ARM64 library SHA-256 recorded above.
+- The official Android session completed the XQ/Noise exchange and proceeded to SSH authentication.
+
+These observations establish that the two visible UID/path preconditions were met in Run #70. They do **not** expose the final return value of `scOwnsSandbox()`, the result of the subsequent APK path/ownership/signer validation, or the selected Noise pattern in that process. The runtime monitor intentionally redacts command-line values and did not capture private key material or a pattern-selection event. Thus this artifact still does not prove that the baked app static identity was activated for that particular session.
+
+### Existing C KK session path is ready
+
+A source review confirms that no additional C wiring is needed to attempt an authorized KK session:
+
+- `sd_engineb_xq_session_open_kk_with_timeout()` passes the caller-supplied client static private key into the actual Engine B XQ session.
+- `sd_engineb_run_handshake()` executes `sd_noise_client_handshake_kk()` over the XQ byte stream, then passes the established Noise transport into `sd_smux_session_open_transport()`.
+- The CLI accepts the client key only through `--client-static-key-file`; the file must be regular, opened without following symlinks where supported, and not accessible to group/other users. The secret is not placed in argv.
+- The probe clears its key buffer; the handshake worker also clears its private-key copy after completion.
+- The manual live workflow already supports `noise_mode=kk`. It reads the separate `ENGINEB_CLIENT_STATIC_KEY` Actions secret, writes a temporary key file under the runner temp directory with mode 0600, unsets the environment variable, and deletes the file through an EXIT trap. The value is never printed.
+
+The local C KK-to-reference-Go handshake/record test passed in source-integrated Run #10. This verifies the local KK state machine and framing; it does not prove that the live Engine B server has the matching authorized client identity.
+
+### Decision
+
+No additional C source or workflow change is justified at this point. Re-running NK or changing the XQ/Noise frame format would not answer the remaining question. The only decisive external facts are:
+
+1. Whether the active server is running strict `SLOWDNS_APP_LOCK` and has the expected app-lock public key.
+2. Whether the official client in Run #70 passed its complete signer/key-loading gate (or, alternatively, an authorized identity provisioned for the C client).
+3. If NK fallback is enabled, the server's receive/reassembly/admission reason for DATA seq=1 from the direct-authority C attempt.
+
+M2 remains blocked on those external facts. No APK private key or obfuscation material was extracted, reconstructed, printed, or stored.
