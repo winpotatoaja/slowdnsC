@@ -1,7 +1,7 @@
 CC ?= cc
 CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Wpedantic
 CPPFLAGS += -Ivendor/kcp
-.PHONY: test clean engineb-xq-runtime
+.PHONY: test clean engineb-xq-runtime test-engineb-xq-integration
 all: build/test_blake2s build/slowdns build/test_httpcustom build/test_autosc_carriers build/test_autosc_dns build/test_autosc_udp_interop build/test_autosc_go_udp_client build/autosc_reference_server build/test_autosc_calibration build/test_xq_packet build/test_xq_receiver build/test_xq_sender build/test_xq_endpoint build/test_xq_paths build/test_xq_upload_window build/test_xq_record_type build/test_xq_carrier build/test_xq_qname build/test_xq_dns_query build/test_xq_dns_response build/test_xq_runtime_stress build/test_httpcustom_udp build/test_kcp build/test_kcp_interop build/test_kcp_tunnel build/test_noise_kcp build/test_noise build/test_noise_kk build/test_smux build/test_smux_session build/test_smux_keepalive
 
 test: all
@@ -159,6 +159,16 @@ build/test_smux_keepalive: src/blake2s.c src/httpcustom.c src/carrier_registry.c
 
 build/test_kcp: vendor/kcp/ikcp.c vendor/kcp/ikcp.h tests/test_kcp.c | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) vendor/kcp/ikcp.c tests/test_kcp.c -o $@
+
+
+# Test-only Engine B probe. SD_XQ_TESTING permits a loopback DNS port override;
+# it is not used by the production runtime target above.
+build/engineb-xq-probe-test: src/engineb_xq_probe.c src/engineb_xq_session.c src/xq_tunnel.c src/xq_packet.c src/xq_receiver.c src/xq_sender.c src/xq_paths.c src/xq_upload_window.c src/xq_record_type.c src/xq_carrier.c src/xq_qname.c src/xq_dns_query.c src/xq_dns_response.c src/noise.c src/blake2s.c src/smux_session.c src/smux_v2.c src/noise_kcp.c src/kcp_tunnel.c src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c vendor/kcp/ikcp.c include/engineb_xq_session.h include/xq_tunnel.h include/smux_session.h | build
+	$(CC) -Iinclude -Ivendor/kcp $(CFLAGS) -DSD_XQ_TESTING -Wno-unused-parameter -Werror src/engineb_xq_probe.c src/engineb_xq_session.c src/xq_tunnel.c src/xq_packet.c src/xq_receiver.c src/xq_sender.c src/xq_paths.c src/xq_upload_window.c src/xq_record_type.c src/xq_carrier.c src/xq_qname.c src/xq_dns_query.c src/xq_dns_response.c src/noise.c src/blake2s.c src/smux_session.c src/smux_v2.c src/noise_kcp.c src/kcp_tunnel.c src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c vendor/kcp/ikcp.c -lcrypto -lpthread -o $@
+
+# Explicit opt-in end-to-end loopback test; intentionally excluded from all/test.
+test-engineb-xq-integration: build/engineb-xq-probe-test
+	./tests/run_engineb_xq_dns_smux_interop.sh
 
 clean:
 	rm -rf build
