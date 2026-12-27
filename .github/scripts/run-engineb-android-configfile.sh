@@ -95,6 +95,7 @@ ui_snapshot() {
   fi
   if ! adb_bounded 30 pull "$remote" "$raw" > "$OUT_DIR/$tag-pull.txt" 2>&1; then
     echo "ui_snapshot_pull_failed tag=$tag"
+    rm -f "$raw"
   fi
   # The ADB sync pull can fail on a slow or freshly restarted ARM64 guest even
   # when uiautomator successfully wrote the hierarchy. Read that same file via
