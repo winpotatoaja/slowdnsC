@@ -8,11 +8,6 @@ on:
         type: boolean
         required: false
         default: true
-  push:
-    branches:
-      - main
-    paths:
-      - ".github/engineb-exact-key-probe.trigger"
 
 permissions:
   contents: read
