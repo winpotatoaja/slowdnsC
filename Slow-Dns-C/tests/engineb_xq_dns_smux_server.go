@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"encoding/base32"
 	"encoding/binary"
 	"errors"
@@ -438,7 +439,7 @@ func buildSVCBResponse(query *parsedDNSQuery, xqValue []byte) ([]byte, error) {
 }
 
 func run(address string) error {
-	serverStatic, err := noise.DH25519.GenerateKeypair(nil)
+	serverStatic, err := noise.DH25519.GenerateKeypair(rand.Reader)
 	if err != nil {
 		return fmt.Errorf("generate Noise responder keypair: %w", err)
 	}
