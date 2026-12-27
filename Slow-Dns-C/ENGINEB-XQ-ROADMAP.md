@@ -896,3 +896,18 @@ No workflow run was started because the presence and authorization of that separ
 3. If neither server policy nor a legitimately provisioned KK identity is available, M2 remains blocked. Do not repeat the same NK probe, alter XQ/DNS framing, or start M3–M6 work on the assumption that KK is proven to be the cause.
 
 This is workflow capability preparation only. It does not close the M2 live Noise gate or establish server interoperability.
+
+## Push-triggered source-integrated validation — 2026-12-28
+
+After the scoped push trigger was enabled in commit [045f4ec5](https://github.com/winpotatoaja/slowdnsC/commit/045f4ec5f62920517b361f8aa067441bf51c7ca0), the first automatic run [#52143905982](https://github.com/winpotatoaja/slowdnsC/actions/runs/52143905982) completed successfully on commit `045f4ec5f62920517b361f8aa067441bf51c7ca0`.
+
+All validation steps passed:
+- Complete native Engine B XQ + Noise + smux C runtime compiled with `-Wall -Wextra -Wpedantic -Werror`.
+- Engine B AUTO DNS query packet tests: PASS.
+- Integrated XQ runtime stress/lifecycle: PASS, including four resolver paths with DNS timeout and paced fallback, receive-queue saturation with four blocked producers, dispatcher recovery/drain, and shutdown releasing blocked producers/workers.
+- smux v2 C-to-reference-Go interoperability: PASS.
+
+The stress harness printed two intentionally rejected malformed DNS responses (`dns_decode_reject=2`); it reported that these were not accepted as ACK/DATA and pending requests expired/retried normally. The overall stress assertions passed.
+
+**Milestone boundary:** this is a successful host-side build/regression/reference-interoperability gate. It does not contact the live Engine B endpoint, authenticate Noise against that server, demonstrate server-side XQ DATA, or pass the smux/SSH live-server gate. M2 therefore remains blocked on the NK-fallback versus authorized-KK identity question documented above. No M3–M6 milestone is advanced by this run.
+
