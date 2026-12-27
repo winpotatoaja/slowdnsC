@@ -8,6 +8,11 @@ on:
         type: boolean
         required: false
         default: true
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/engineb-exact-key-probe.trigger"
 
 permissions:
   contents: read
@@ -378,7 +383,7 @@ jobs:
           bash .github/scripts/run-engineb-android-configfile.sh
 
       - name: Install OpenSSL for the native C parity probe
-        if: ${{ inputs.run_exact_key_c_nk_probe }}
+        if: ${{ github.event_name == 'push' || inputs.run_exact_key_c_nk_probe }}
         run: |
           set -Eeuo pipefail
           if ! brew list --versions openssl@3 >/dev/null 2>&1; then
@@ -391,7 +396,7 @@ jobs:
           echo "native_c_probe_openssl_path=$OPENSSL_PREFIX"
 
       - name: Run C NK with the exact server public key used by Android
-        if: ${{ inputs.run_exact_key_c_nk_probe }}
+        if: ${{ github.event_name == 'push' || inputs.run_exact_key_c_nk_probe }}
         run: |
           set -Eeuo pipefail
           OUT_DIR="$RUNNER_TEMP/engineb-android-emulator"
