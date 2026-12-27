@@ -833,7 +833,7 @@ At the time of Run #5, no protocol behavior had been changed. The later source c
 
 Detailed source comparison found a concrete ordering mismatch. Before the correction, `sd_xq_tunnel_pump_main()` could call `sd_xq_pipeline_fill_outbound()` first; the later control-only branch was considered only after the sender's active-request check. With the Noise stream prefix already queued, C could therefore send DATA sequence 0 as its first XQ transaction. The Android PCAP instead proves that the first transaction is control-only, and the server ACKs that control exchange before the prefix DATA.
 
-The correction is in [`src/xq_tunnel.c`](https://github.com/winpotatoaja/slowdnsC/blob/main/Slow-Dns-C/src/xq_tunnel.c), commit [`2ff00bc6`](https://github.com/winpotatoaja/slowdnsC/commit/2ff00bc6de5e6aea4b33871c8dac9870c3e43dc8):
+The initial control-first gate and primary DATA hold were added in [`a1e830ec`](https://github.com/winpotatoaja/slowdnsC/commit/a1e830ec7b4bcc5e20bfb61f4efbf4df2fda69fe); the lower-watermark DATA guard and trace-literal follow-up completed the correction in [`2ff00bc6`](https://github.com/winpotatoaja/slowdnsC/commit/2ff00bc6de5e6aea4b33871c8dac9870c3e43dc8). The final code is in [`src/xq_tunnel.c`](https://github.com/winpotatoaja/slowdnsC/blob/main/Slow-Dns-C/src/xq_tunnel.c):
 
 - While `gate_open` is false and the first stream bytes are queued, send a COUNTER-only XQ control packet before any DATA.
 - Require `gate_open` for both the normal DATA pump and the lower-watermark DATA pass.
