@@ -746,40 +746,49 @@ if [[ "$VIRTUAL_DISK_PROPERTY" != "true" ]]; then
   exit 17
 fi
 
-# Accept only the actual AOSP loop image. A disk's major number alone is not
-# an identity: virtio_blk and device-mapper may also receive dynamic majors.
-# The whole-disk entry must resolve to /block/loopN, have the exact vold
-# backing file, be writable, and expose the expected 512 MiB sector count.
+# Validate the AOSP emulator virtual disk through Android's storage framework.
+# vold creates this disk with Loop::create(), then publishes it as a synthetic
+# DiskInfo with sysPath=/sys/virtual, label=Virtual, ADOPTABLE|SD and size 512 MiB.
+# Android 17 SELinux denies the unprivileged adb shell access to sysfs_loop and
+# /data/misc/vold, so reading loop/backing_file or the image path from shell is
+# not a valid health check. StorageManager's DiskInfo plus sm's adoptable list
+# are the supported, observable identity for this emulator-only virtual disk.
 find_adoptable_disk() {
-  local attempt="$1" candidate candidate_major candidate_minor sysfs block_name backing ro size loop_major_ok
+  local attempt="$1" candidate candidate_major candidate_minor
+  if ! adb_bounded 20 shell sm has-adoptable > "$OUT_DIR/adoptable-storage-has-adoptable.txt" 2>&1; then
+    return 1
+  fi
+  tr -d '\r' < "$OUT_DIR/adoptable-storage-has-adoptable.txt" |
+    grep -Fxq "true" || return 1
+
   if ! adb_bounded 20 shell sm list-disks adoptable > "$OUT_DIR/adoptable-storage-disks-adoptable.txt" 2>&1; then
     return 1
   fi
+  if ! adb_bounded 25 shell dumpsys mount > "$OUT_DIR/adoptable-storage-framework-disk-info.txt" 2>&1; then
+    return 1
+  fi
+
   while IFS= read -r candidate; do
-    [[ "$candidate" == disk:* ]] || continue
-    IFS=':,' read -r _ candidate_major candidate_minor <<< "$candidate"
+    candidate="$(printf '%s' "$candidate" | tr -d '\r')"
+    [[ "$candidate" =~ ^disk:([0-9]+),([0-9]+)$ ]] || continue
+    candidate_major="\${BASH_REMATCH[1]}"
+    candidate_minor="\${BASH_REMATCH[2]}"
+    # AOSP Loop::create() exposes the virtual disk through the loop block major.
     [[ "$candidate_major" == "7" ]] || continue
 
-    sysfs="$(adb_bounded 12 shell readlink -f "/sys/dev/block/$candidate_major:$candidate_minor" 2>/dev/null | tr -d '\r' || true)"
-    [[ "$sysfs" =~ /block/loop[0-9]+$ ]] || continue
-    block_name="${sysfs##*/}"
-    backing="$(adb_bounded 12 shell cat "/sys/block/$block_name/loop/backing_file" 2>/dev/null | tr -d '\r' || true)"
-    ro="$(adb_bounded 12 shell cat "/sys/block/$block_name/ro" 2>/dev/null | tr -d '\r' || true)"
-    size="$(adb_bounded 12 shell cat "/sys/block/$block_name/size" 2>/dev/null | tr -d '\r' || true)"
-    loop_major_ok="$(adb_bounded 12 shell cat /proc/devices 2>/dev/null |
-      awk '$1 == 7 && $2 == "loop" { found=1 } END { if (found) print "true"; else print "false" }' | tr -d '\r' || true)"
-
-    if [[ "$loop_major_ok" == "true" &&
-          "$backing" == "/data/misc/vold/virtual_disk" &&
-          "$ro" == "0" && "$size" == "1048576" ]]; then
+    if awk -v disk="$candidate" '
+      index($0, "DiskInfo{" disk "}:") { in_disk=1; found=1; next }
+      in_disk && /^[[:space:]]*DiskInfo\{/ { in_disk=0 }
+      in_disk && /^[[:space:]]*Volumes:/ { in_disk=0 }
+      in_disk && /flags=ADOPTABLE[|]SD/ &&
+        /size=536870912/ && /label=Virtual/ { metadata=1 }
+      in_disk && /sysPath=\/sys\/virtual([[:space:]]|$)/ { virtual_path=1 }
+      END { exit !(found && metadata && virtual_path) }
+    ' "$OUT_DIR/adoptable-storage-framework-disk-info.txt"; then
       ADOPT_DISK="$candidate"
       ADOPT_MAJOR="$candidate_major"
       ADOPT_MINOR="$candidate_minor"
-      ADOPT_SYSFS_DEVICE="$sysfs"
-      ADOPT_BLOCK_NAME="$block_name"
-      ADOPT_LOOP_BACKING="$backing"
-      ADOPT_LOOP_RO="$ro"
-      ADOPT_LOOP_SIZE="$size"
+      ADOPT_SYSFS_DEVICE="/sys/virtual"
       echo "adoptable_storage_disk_detected_at_attempt=$attempt"
       return 0
     fi
@@ -809,7 +818,7 @@ done
 collect_adoptable_disk_diagnostics() {
   {
     echo "== adoptable control commands =="
-    for diagnostic_file in adoptable-storage-mount-service.txt adoptable-storage-virtual-disk.txt; do
+    for diagnostic_file in adoptable-storage-mount-service.txt adoptable-storage-virtual-disk.txt adoptable-storage-has-adoptable.txt; do
       echo "--- $diagnostic_file ---"
       cat "$OUT_DIR/$diagnostic_file" 2>/dev/null || true
     done
@@ -824,67 +833,17 @@ collect_adoptable_disk_diagnostics() {
     adb_bounded 12 shell sm has-adoptable 2>&1 || true
     adb_bounded 12 shell sm list-disks 2>&1 || true
     adb_bounded 12 shell sm list-disks adoptable 2>&1 || true
-    adb_bounded 12 shell sm list-disks all 2>&1 || true
     adb_bounded 12 shell sm list-volumes all 2>&1 || true
     echo
-    echo "== kernel block driver registry (/proc/devices) =="
-    adb_bounded 12 shell cat /proc/devices 2>&1 || true
+    echo "== StorageManager disk identity =="
+    adb_bounded 25 shell dumpsys mount 2>&1 || true
     echo
-    echo "== AOSP vold loop virtual disk and backing file =="
-    adb_bounded 12 shell ls -l /data/misc/vold/virtual_disk 2>&1 || true
-    adb_bounded 12 shell stat /data/misc/vold/virtual_disk 2>&1 || true
-    adb_bounded 12 shell 'for d in /sys/block/loop*; do
-      [ -e "$d" ] || continue
-      echo "DEVICE=$d"
-      cat "$d/dev" 2>/dev/null || true
-      cat "$d/ro" 2>/dev/null || true
-      cat "$d/size" 2>/dev/null || true
-      cat "$d/loop/backing_file" 2>/dev/null || true
-      cat "$d/loop/offset" 2>/dev/null || true
-      for h in "$d"/holders/*; do [ -e "$h" ] && echo "HOLDER=$h"; done
-      for s in "$d"/slaves/*; do [ -e "$s" ] && echo "SLAVE=$s"; done
-    done' 2>&1 || true
-    echo
-    echo "== loop device nodes ==" 
-    adb_bounded 12 shell ls -l /dev/block/loop* /dev/loop* 2>&1 || true
-    echo
-    echo "== sysfs block device links ==" 
-    adb_bounded 12 shell 'for d in /sys/dev/block/*; do
-      [ -e "$d" ] || continue
-      target="$(readlink -f "$d" 2>/dev/null)"
-      case "$target" in */loop*|*/vd*|*/dm-*) echo "$d -> $target";; esac
-    done' 2>&1 || true
-    echo
-    echo "== device mapper names and holder/slave relationships =="
-    adb_bounded 12 shell dmsetup ls --tree 2>&1 || true
-    adb_bounded 12 shell 'for d in /sys/block/dm-*; do
-      [ -e "$d" ] || continue
-      echo "DEVICE=$d"
-      cat "$d/dev" 2>/dev/null || true
-      cat "$d/dm/name" 2>/dev/null || true
-      for h in "$d"/holders/*; do [ -e "$h" ] && echo "HOLDER=$h"; done
-      for s in "$d"/slaves/*; do [ -e "$s" ] && echo "SLAVE=$s"; done
-    done' 2>&1 || true
-    echo
-    echo "== adoptable disk sysfs identity =="
-    if [[ -n "${ADOPT_DISK:-}" ]]; then
-      IFS=':,' read -r _ DIAG_DISK_MAJOR DIAG_DISK_MINOR <<< "$ADOPT_DISK"
-      echo "disk_id=$ADOPT_DISK"
-      echo "disk_sysfs_target=$(adb_bounded 12 shell readlink -f "/sys/dev/block/$DIAG_DISK_MAJOR:$DIAG_DISK_MINOR" 2>&1 | tr -d '\r' || true)"
-    fi
-    echo
-    echo "== mount service and vold =="
-    adb_bounded 20 shell dumpsys vold 2>&1 || true
-    adb_bounded 20 shell dumpsys mount 2>&1 || true
-    echo
-    echo "== partition, filesystem, dm and vold errors =="
+    echo "== relevant storage and vold logcat =="
     adb_bounded 25 shell logcat -b all -d -v threadtime 2>&1 |
       grep -Ei 'PrivateVolume|DM_DEV_REMOVE|Cannot remove dm device|failed to (create|format|read metadata|setup metadata|mount)|VolumeManager|StorageManagerService|PackageManager|installd|vold|device mapper|device or resource busy|adopt' |
       tail -n 1000 || true
     echo
-    echo "== kernel block errors =="
-    adb_bounded 20 shell dmesg 2>&1 |
-      grep -Ei 'virtio|vd[a-z]|device-mapper|dm-[0-9]+|loop|I/O error|busy' | tail -n 300 || true
+    echo "== kernel and SELinux messages are captured in emulator-startup.log =="
   } > "$OUT_DIR/adoptable-storage-diagnostics.txt" 2>&1
 }
 
@@ -899,11 +858,9 @@ echo "adoptable_storage_disk_detected=true"
 echo "$ADOPT_DISK" > "$OUT_DIR/adoptable-storage-disk-id.txt"
 echo "adoptable_storage_disk_major=$ADOPT_MAJOR"
 echo "adoptable_storage_disk_minor=$ADOPT_MINOR"
-echo "adoptable_storage_disk_sysfs=$ADOPT_SYSFS_DEVICE"
-echo "adoptable_storage_loop_backing_file=$ADOPT_LOOP_BACKING"
-echo "adoptable_storage_loop_read_only=$ADOPT_LOOP_RO"
-echo "adoptable_storage_loop_sectors=$ADOPT_LOOP_SIZE"
-echo "adoptable_storage_disk_backend=aosp_loop_virtual_disk_verified"
+echo "adoptable_storage_disk_framework_path=$ADOPT_SYSFS_DEVICE"
+echo "adoptable_storage_disk_size_bytes=536870912"
+echo "adoptable_storage_disk_backend=aosp_vold_virtual_disk_framework_verified"
 
 # Mirror CTS waitForVolumeReady(): don't partition while any volume is still
 # checking or ejecting after the new virtual disk appears.
