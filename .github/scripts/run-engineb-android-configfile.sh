@@ -1920,9 +1920,36 @@ fi
 # changes to "Putuskan"/"Disconnect" as soon as a VPN attempt starts; that is
 # NOT a connected indicator. Only the dedicated headerStatusText value counts.
 CONNECTED_SEEN=false
+SSH_AUTH_FAILURE_AFTER_TRANSPORT=false
 for attempt in $(seq 1 12); do
   sleep 5
   capture_internal_log "connection-live-$attempt" || true
+  # Stop waiting for the UI's Connected banner once the official client has
+  # completed the SlowDNS transport and has reached the SSH authentication
+  # layer. A generic SSH login error is later than the Noise/XQ transport gate;
+  # it must not block collection of the exact -pubkey argument for the C probe.
+  if python3 - "$APP_LOG_RAW" <<'PY'
+import re, sys
+try:
+    raw = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+except OSError:
+    raise SystemExit(1)
+headers = list(re.finditer(r"(?m)^===== [^\n]+ =====\n", raw))
+latest = raw[headers[-1].end():] if headers else raw
+transport = latest.find("Transport SlowDNS tersambung")
+if transport < 0:
+    raise SystemExit(1)
+auth = latest.find("Mengautentikasi", transport + len("Transport SlowDNS tersambung"))
+if auth < 0:
+    raise SystemExit(1)
+failure = latest.find("ERR Login SSH gagal", auth + len("Mengautentikasi"))
+raise SystemExit(0 if failure >= 0 else 1)
+PY
+  then
+    SSH_AUTH_FAILURE_AFTER_TRANSPORT=true
+    echo "ssh_auth_failure_after_slowdns_transport=true"
+    break
+  fi
   dismiss_android_anr || true
   HEADER_STATUS="$(python3 - "$OUT_DIR/connection-live-$attempt.xml" <<'PY'
 import sys, xml.etree.ElementTree as ET
@@ -1956,6 +1983,9 @@ PY
 echo "connection_header_status_final=$HEADER_STATUS" | tee -a "$OUT_DIR/profile-import-result.txt"
 if [[ "$CONNECTED_SEEN" == "true" ]]; then
   echo "connection_state=connected-header-status-confirmed" | tee -a "$OUT_DIR/profile-import-result.txt"
+elif [[ "$SSH_AUTH_FAILURE_AFTER_TRANSPORT" == "true" ]]; then
+  echo "connection_state=ssh-authentication-failed-after-slowdns-transport" | tee -a "$OUT_DIR/profile-import-result.txt"
+  echo "slowdns_transport_and_noise_exchange=app-reached-ssh-authentication" | tee -a "$OUT_DIR/profile-import-result.txt"
 elif grep -Eiq 'WARN SlowDNS engine exited before connecting|SlowDNS belum merespons' "$APP_LOG_RAW" 2>/dev/null; then
   echo "connection_state=slowdns-engine-failed-before-connect" | tee -a "$OUT_DIR/profile-import-result.txt"
 elif [[ "$HEADER_STATUS" == "Sambung Ulang" || "$HEADER_STATUS" == "Menghubungkan" || "$HEADER_STATUS" == "Connecting" ]]; then
@@ -2010,6 +2040,10 @@ if [[ "$SLOWDNS_SEEN" != "true" ]]; then
 fi
 if [[ "$CONNECTED_SEEN" == "true" ]]; then
   echo "capture_result=slowdns_traffic_and_connected_indicator"
+elif [[ "$SSH_AUTH_FAILURE_AFTER_TRANSPORT" == "true" ]]; then
+  echo "capture_result=slowdns_transport_reached_ssh_authentication"
+  echo "ssh_login_success_required_for_m2=false"
+  echo "native_pubkey_capture_required_for_c_probe=true"
 else
   echo "capture_result=slowdns_traffic_captured_without_connected_indicator"
   echo "ssh_login_success_required_for_m2=false"
