@@ -1,0 +1,81 @@
+name: Engine B direct SSH authentication probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engineb-direct-ssh-auth-probe
+  cancel-in-progress: false
+
+jobs:
+  direct-ssh-auth:
+    name: Verify supplied profile credentials against SSH host port 22
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Install SSH password probe dependency
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y openssh-client sshpass
+
+      - name: Authenticate directly to the profile SSH endpoint
+        env:
+          SSH_HOST: sgt.vipreem.my.id
+          SSH_PORT: "22"
+          SSH_USER: bansos5
+          SSH_PASSWORD: ${{ secrets.ENGINEB_SSH_PASSWORD }}
+        run: |
+          set -Eeuo pipefail
+          LOG_FILE="$RUNNER_TEMP/engineb-direct-ssh-auth.log"
+          KNOWN_HOSTS="$RUNNER_TEMP/engineb-ssh-known-hosts"
+
+          if [[ -z "${SSH_PASSWORD:-}" ]]; then
+            echo "ssh_auth_probe=NOT_RUN_MISSING_SECRET"
+            echo "required_secret=ENGINEB_SSH_PASSWORD"
+            echo "::error::Add the SSH password as the repository Actions secret ENGINEB_SSH_PASSWORD, then rerun this workflow."
+            exit 20
+          fi
+
+          echo "::add-mask::$SSH_PASSWORD"
+          export SSHPASS="$SSH_PASSWORD"
+          unset SSH_PASSWORD
+
+          set +e
+          timeout --signal=TERM --kill-after=2s 8s \
+            sshpass -e ssh -vv -N \
+              -p "$SSH_PORT" \
+              -o ConnectTimeout=8 \
+              -o ConnectionAttempts=1 \
+              -o StrictHostKeyChecking=accept-new \
+              -o UserKnownHostsFile="$KNOWN_HOSTS" \
+              -o GlobalKnownHostsFile=/dev/null \
+              -o PreferredAuthentications=password,keyboard-interactive \
+              -o PubkeyAuthentication=no \
+              -o PasswordAuthentication=yes \
+              -o KbdInteractiveAuthentication=yes \
+              -o NumberOfPasswordPrompts=1 \
+              "$SSH_USER@$SSH_HOST" >"$LOG_FILE" 2>&1
+          SSH_EXIT=$?
+          set -e
+
+          unset SSHPASS
+
+          AUTH_LINE="$(grep -E 'Authenticated to .* using "' "$LOG_FILE" | tail -n 1 || true)"
+          if [[ -n "$AUTH_LINE" ]]; then
+            AUTH_METHOD="$(printf '%s\n' "$AUTH_LINE" | sed -E 's/.* using "([^"]+)".*/\1/')"
+            echo "ssh_dns_resolution=PASS"
+            echo "ssh_tcp_endpoint=$SSH_HOST:$SSH_PORT"
+            echo "ssh_authentication=PASS"
+            echo "ssh_auth_method=$AUTH_METHOD"
+            echo "ssh_connection_closed_by_probe_timeout=true"
+            exit 0
+          fi
+
+          echo "ssh_authentication=FAIL"
+          echo "ssh_exit_code=$SSH_EXIT"
+          grep -E 'Permission denied|Authentications that can continue|Connection timed out|Connection refused|Could not resolve hostname|No route to host|kex_exchange_identification|Connection closed|Connection reset' "$LOG_FILE" | tail -n 8 || true
+          exit 1
