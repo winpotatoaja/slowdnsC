@@ -420,7 +420,7 @@ jobs:
           fi
           OPENSSL_PREFIX="$(brew --prefix openssl@3)"
           if ! make -C Slow-Dns-C build/engineb-xq-probe \
-            "CC=clang -I$OPENSSL_PREFIX/include -L$OPENSSL_PREFIX/lib" \
+            "CC=clang -I$OPENSSL_PREFIX/include -L$OPENSSL_PREFIX/lib -Wl,-rpath,$OPENSSL_PREFIX/lib" \
             "CFLAGS=-O2 -std=c11 -Wall -Wextra -Wpedantic" \
             > "$BUILD_LOG" 2>&1; then
             cat "$BUILD_LOG"
