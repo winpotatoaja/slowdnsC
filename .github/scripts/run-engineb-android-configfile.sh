@@ -605,6 +605,7 @@ PY
   if [[ "$SSH_AUTH_FAILURE_AFTER_TRANSPORT" == "true" ]]; then
     echo "app_services_capture=skipped_after_ssh_authentication"
     echo "connectivity_capture=skipped_after_ssh_authentication"
+    : > "$RUNNER_TEMP/connectivity.raw"
   else
     adb_bounded 12 shell dumpsys activity services com.oneftunnel.app 2>&1 |
       python3 -c 'import re,sys; s=sys.stdin.read(); s=re.sub(r"(?i)(password|passwd|slowdnskey|authorization|access[_ -]?token)(\s*[:=]\s*)[^\s,;]+",r"\1\2[REDACTED]",s); sys.stdout.write(s)' > "$OUT_DIR/app-services-redacted.txt" || true
