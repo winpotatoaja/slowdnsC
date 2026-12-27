@@ -47,6 +47,17 @@ jobs:
             echo "$(dirname "$LLVM_OBJDUMP")" >> "$GITHUB_PATH"
           fi
           echo "gpu_backend=swiftshader_indirect"
+          HOST_CORES="$(sysctl -n hw.ncpu 2>/dev/null || echo 2)"
+          case "$HOST_CORES" in ''|*[!0-9]*) HOST_CORES=2 ;; esac
+          if [ "$HOST_CORES" -ge 4 ]; then
+            EMU_CORES=4
+          elif [ "$HOST_CORES" -ge 3 ]; then
+            EMU_CORES=3
+          else
+            EMU_CORES=2
+          fi
+          echo "emulator_host_logical_cpus=$HOST_CORES"
+          echo "android_guest_vcpus=$EMU_CORES"
 
       - name: Validate diagnostic script syntax
         run: bash -n .github/scripts/run-engineb-android-configfile.sh
@@ -208,7 +219,7 @@ jobs:
             -gpu swiftshader_indirect \
             -no-metrics -no-window -no-audio -no-boot-anim \
             -no-snapshot -no-snapshot-save \
-            -cores 2 -memory 4096 \
+            -cores "$EMU_CORES" -memory 4096 \
             -port 5554 \
             -verbose -show-kernel \
             > "$OUT_DIR/emulator-startup.log" 2>&1 &
@@ -272,8 +283,50 @@ jobs:
             echo "::error::ADB did not register emulator-5554 before the bounded startup deadline."
             exit 5
           fi
+          # Set the framework Watchdog timeout as soon as ADB is available.
+          # The API 37 Watchdog observes Settings.Global.system_server_watchdog_timeout_ms;
+          # write it before boot completes so an early TCG stall cannot kill system_server.
+          WATCHDOG_TIMEOUT_MS=300000
+          WATCHDOG_SETTING_APPLIED=false
+          WATCHDOG_SETTING_OUTPUT="$OUT_DIR/watchdog-timeout-setting.txt"
+          : > "$WATCHDOG_SETTING_OUTPUT"
+          for attempt in $(seq 1 120); do
+            if (( attempt == 1 || attempt % 5 == 0 )); then
+              if adb_timeout 12 -s emulator-5554 shell settings put global system_server_watchdog_timeout_ms "$WATCHDOG_TIMEOUT_MS" >> "$WATCHDOG_SETTING_OUTPUT" 2>&1; then
+                WATCHDOG_SETTING_VALUE="$(adb_timeout 10 -s emulator-5554 shell settings get global system_server_watchdog_timeout_ms 2>/dev/null | tr -d '\r' || true)"
+                if [ "$WATCHDOG_SETTING_VALUE" = "$WATCHDOG_TIMEOUT_MS" ]; then
+                  WATCHDOG_SETTING_APPLIED=true
+                  echo "android_watchdog_timeout_setting_verified=true"
+                  echo "android_watchdog_timeout_ms=$WATCHDOG_SETTING_VALUE"
+                  break
+                fi
+              fi
+            fi
+            if ! kill -0 "$EMULATOR_PID" 2>/dev/null; then
+              break
+            fi
+            if (( attempt % 15 == 0 )); then
+              echo "android_watchdog_setting_wait_attempt=$attempt"
+              tail -n 20 "$WATCHDOG_SETTING_OUTPUT" || true
+            fi
+            sleep 2
+          done
+          if [ "$WATCHDOG_SETTING_APPLIED" != "true" ]; then
+            echo "android_watchdog_timeout_setting_verified=false"
+            echo "::warning::The Watchdog timeout setting was not writable yet; the boot loop will retry it."
+          fi
           BOOTED=false
           for attempt in $(seq 1 240); do
+            if [ "$WATCHDOG_SETTING_APPLIED" != "true" ] && (( attempt % 10 == 0 )); then
+              if adb_timeout 12 -s emulator-5554 shell settings put global system_server_watchdog_timeout_ms "$WATCHDOG_TIMEOUT_MS" >> "$WATCHDOG_SETTING_OUTPUT" 2>&1; then
+                WATCHDOG_SETTING_VALUE="$(adb_timeout 10 -s emulator-5554 shell settings get global system_server_watchdog_timeout_ms 2>/dev/null | tr -d '\r' || true)"
+                if [ "$WATCHDOG_SETTING_VALUE" = "$WATCHDOG_TIMEOUT_MS" ]; then
+                  WATCHDOG_SETTING_APPLIED=true
+                  echo "android_watchdog_timeout_setting_verified=true"
+                  echo "android_watchdog_timeout_ms=$WATCHDOG_SETTING_VALUE"
+                fi
+              fi
+            fi
             BOOT_PROP="$(adb_timeout 15 -s emulator-5554 shell getprop sys.boot_completed 2>"$OUT_DIR/adb-boot-poll.stderr" | tr -d '\r' || true)"
             if [ "$BOOT_PROP" = "1" ]; then
               BOOTED=true
@@ -297,6 +350,24 @@ jobs:
             exit 6
           fi
           echo "android_guest_boot_completed=true"
+          if [ "$WATCHDOG_SETTING_APPLIED" != "true" ]; then
+            for attempt in $(seq 1 15); do
+              if adb_timeout 12 -s emulator-5554 shell settings put global system_server_watchdog_timeout_ms "$WATCHDOG_TIMEOUT_MS" >> "$WATCHDOG_SETTING_OUTPUT" 2>&1; then
+                WATCHDOG_SETTING_VALUE="$(adb_timeout 10 -s emulator-5554 shell settings get global system_server_watchdog_timeout_ms 2>/dev/null | tr -d '\r' || true)"
+                if [ "$WATCHDOG_SETTING_VALUE" = "$WATCHDOG_TIMEOUT_MS" ]; then
+                  WATCHDOG_SETTING_APPLIED=true
+                  break
+                fi
+              fi
+              sleep 2
+            done
+          fi
+          echo "android_watchdog_timeout_setting_verified=$WATCHDOG_SETTING_APPLIED"
+          if [ "$WATCHDOG_SETTING_APPLIED" = "true" ]; then
+            echo "android_watchdog_timeout_ms=$WATCHDOG_TIMEOUT_MS"
+          else
+            echo "::warning::System-server Watchdog timeout remains at the build default."
+          fi
           "$ADB" -s emulator-5554 shell getprop ro.product.cpu.abilist | tee "$OUT_DIR/guest-abi-list.txt"
           bash .github/scripts/run-engineb-android-configfile.sh
 
