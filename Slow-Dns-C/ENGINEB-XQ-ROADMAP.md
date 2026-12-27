@@ -1029,3 +1029,23 @@ The next meaningful discriminator requires server-side evidence from the operato
 If NK fallback is confirmed enabled and server logs show the 48-byte Noise body was received, continue by checking server XQ reassembly/session admission and Noise responder errors. If strict App-Lock is confirmed, obtain a matching client identity only via legitimate operator provisioning and use KK. Without one of those server-side facts, M2 is blocked and further blind live probes would not provide new evidence.
 
 No C source or wire-protocol behavior was changed by Run #10. The run does not authenticate Noise, open smux, or reach the SSH banner. M2 remains blocked.
+
+
+## Noise reference-interoperability gate added to scoped CI — 2026-12-28
+
+Review of the current C test suite found that the repository already contains independent Noise reference interoperability tests, but the scoped push-triggered Engine B C validation workflow was not invoking them. The live failure currently occurs while the client waits for the responder's first Noise message, so validating the C Noise implementation against the independent `github.com/flynn/noise` reference is a high-value local discriminator before attributing the failure solely to the live server.
+
+Commit [a345e67](https://github.com/winpotatoaja/slowdnsC/commit/a345e67d5a2e8fab39c9c9d63569971dcda6c271) updates `.github/workflows/engineb-c-source-integrated-validation.yml` to invoke both existing integration scripts:
+- `tests/run_noise_interop.sh`: C Noise_NK handshake plus encrypted record round-trip against an independent Go responder.
+- `tests/run_noise_kk_interop.sh`: C Noise_KK handshake plus encrypted record round-trip against an independent Go responder with a test-generated local client identity.
+
+The scripts use loopback TCP and a reference server; they do not contact the Engine B deployment and do not use or extract the application's embedded static identity. The KK test verifies the C KK pattern/state machine using a generated test identity only; it does not prove that the deployed server has provisioned or trusts that identity.
+
+The scoped push trigger queued [Run #10 — 52155674054](https://github.com/winpotatoaja/slowdnsC/actions/runs/52155674054) on commit `a345e67d5a2e8fab39c9c9d63569971dcda6c271`. Its result is pending at the time of this note.
+
+Interpretation once completed:
+- If NK and KK both pass, the C Noise cryptographic implementation and length-framed stream adapter are consistent with the independent reference. That narrows the live seq=1 failure toward the Engine B XQ/server admission path, active server key/policy, or deployment-specific behavior; it still does not prove which one.
+- If NK fails, investigate the specific local C/Go handshake or encrypted-record mismatch before further live server tests.
+- A local KK pass does not establish the authorized app identity or server App-Lock configuration.
+
+No C source, DNS/XQ wire format, Noise pattern, resolver behavior, retry policy, or live workflow was changed by this commit. The direct-authority Run #10 result remains unchanged, and M2 stays blocked pending this new validation plus server-side evidence if the C Noise NK oracle passes.
