@@ -2,16 +2,15 @@ name: Engine B Android QEMU emulator capture
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - '.github/engineb-exact-key-probe.trigger'
     inputs:
       run_exact_key_c_nk_probe:
         description: "After the Android session, run C NK against the authoritative server using the exact -pubkey captured from that Android process"
         type: boolean
         required: false
         default: true
-
+  push:
+    paths:
+      - '.github/engineb-exact-key-probe.trigger'
 permissions:
   contents: read
 
