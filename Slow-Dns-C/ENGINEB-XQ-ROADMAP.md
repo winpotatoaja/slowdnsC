@@ -1073,3 +1073,39 @@ The remaining live issue is deployment/session-specific: the authoritative Engin
 **Next action:** do not repeat the same resolver variations or alter C Noise/XQ wire behavior. Obtain server-side logs for the tested ClientID/time window, including whether DATA seq=1 was received, whether its 48-byte body was reassembled into a complete Noise first message, and the exact XQ rejection/admission reason. Confirm whether `SLOWDNS_APP_LOCK` is enabled and whether the running server has the matching app public key. Only use KK for the live endpoint when the corresponding client private identity is provisioned and authorized by the operator. If NK fallback is confirmed enabled, inspect server XQ/Noise logs for the seq=1 receive path rather than assuming the problem is an NK/KK mismatch.
 
 The successful source-integrated run validates the client locally; it does not pass live M2. No live authentication, smux session, or SSH banner has been demonstrated. M2 remains blocked pending server-side evidence or authorized identity provisioning.
+
+
+## Run #70 PCAP re-decode: XQ parity and app-lock preconditions — 2026-12-28
+
+The official Android artifact [Run #70 — 52122773462](https://github.com/winpotatoaja/slowdnsC/actions/runs/52122773462) was downloaded again and its PCAP independently decoded. The full analysis is in [ENGINEB-ANDROID-SESSION-CAPTURE.md](ENGINEB-ANDROID-SESSION-CAPTURE.md).
+
+### Directly verified Android client XQ sequence
+
+The first three QTYPE64/SVCB queries have DNS wire lengths 75, 81, and 156 bytes, respectively:
+- Control COUNTER packet 1 / ACK 0, no DATA.
+- DATA|COUNTER packet 2 / ACK 0 / seq=0, two-byte Noise length prefix `00 30`.
+- DATA|COUNTER packet 3 / ACK 0 / seq=1, 48-byte Noise message 1.
+
+The requests use RD=1, one IN question, an empty OPT record advertising 4096, and the normal `0` carrier label. Decoding the carrier envelope confirms the eight-byte ClientID + low DNS-ID seed + masked XQ packet layout. The captured ClientID's process-tag digest prefix matches the SHA-256 stamp implemented in `src/xq_tunnel.c`.
+
+The server answered client seq=1 with DATA seq=0 containing its own `00 30` Noise response prefix (ACK=2), then DATA seq=1 containing the 48-byte responder Noise message (ACK=2). The app proceeded into SSH authentication.
+
+### C parity assessment
+
+The C source constructs the same DNS/XQ envelope, uses the same device-tag stamp, QTYPE64/SVCB, EDNS 4096, `0` carrier label, control-first sequence, counters, ACK values, DATA sequence values, and separate 2-byte prefix / 48-byte Noise write. Run #10's direct-authority trace recorded the same 75-byte control query length as Android. The first-flight Noise bytes themselves are fresh per run and the same 48-byte length does not establish the same Noise pattern.
+
+This cross-check does not support changing XQ packet framing, ClientID stamping, carrier encoding, EDNS size, QTYPE, or write splitting to address the live REJECT.
+
+### New app-lock evidence and limits
+
+The Run #70 diagnostic artifact reports the official APK installed under `/mnt/expand/<adopted-volume>/app/.../base.apk` with app UID `10148`. Static ARM64 analysis of the same APK shows an app-lock initializer whose `scOwnsSandbox()` check requires UID >= 10000 and APK path prefix `/mnt/expand/`, followed by APK path/ownership/signer checks. The XQ call-site invokes `SetClientAppLock(true)`; when the baked app static keypair has been accepted and loaded, the client selects Noise_KK.
+
+Run #70 therefore satisfies the known UID/path-prefix preconditions, making KK materially more likely for the successful official session. The artifact does not report the final signer/key activation result or the actual selected Noise pattern, so KK is not conclusively proven for that specific process. No app private key or reconstruction material was extracted.
+
+### Updated M2 decision
+
+The C NK/KK local reference tests pass, and the DNS/XQ envelope and packet sequence now match the official capture at the structural level. The most likely remaining discrepancy is the Android app's baked KK identity versus the C profile-only NK probe, or the deployed server's session/admission state.
+
+Do not change C XQ/Noise framing or run another identical NK resolver probe. The only useful next gate is server/operator confirmation of `SLOWDNS_APP_LOCK` and the server's app public key, plus the exact XQ/Noise server log for the direct-authority seq=1 attempt. If strict KK is active, the matching client identity must come from an authorized provisioning channel; never extract/reconstruct it from the APK. If NK fallback is enabled, investigate the server's receive/reassembly/admission path for seq=1.
+
+M2 remains blocked pending one of those server-side facts or authorized KK provisioning. No C source, live workflow, or production integration was changed by this PCAP audit.
