@@ -1802,7 +1802,7 @@ static int sd_xq_pipeline_send_control(sd_xq_tunnel *t,
                 char peer[160];
                 sd_xq_peer_text(t->paths[i].fd, peer, sizeof(peer));
                 fprintf(stderr,
-                        "XQTRACE TX_CONTROL mono_ns=%llu dns_id=%u path=%zu peer=%s qtype=%u flags=0x%02x counter=%u ack=%u xq_len=%zu query_len=%zu\\n",
+                        "XQTRACE TX_CONTROL mono_ns=%llu dns_id=%u path=%zu peer=%s qtype=%u flags=0x%02x counter=%u ack=%u xq_len=%zu query_len=%zu\n",
                         (unsigned long long)now_ns, (unsigned int)dns_id,
                         i, peer, (unsigned int)t->qtype,
                         (unsigned int)wire[0],
@@ -2614,9 +2614,9 @@ sd_xq_tunnel *sd_xq_tunnel_open(const char *resolvers_csv,
     if (t->diagnostic_trace) {
         const char *device_tag = getenv("SC_DEVICE_TAG");
         fprintf(stderr,
-                "XQTRACE SESSION mono_ns=%llu client_id=redacted device_tag_present=%s qtype=%u single_flight=%s maxout=%zu\\n",
+                "XQTRACE SESSION mono_ns=%llu client_id=redacted device_tag_present=%s qtype=%u single_flight=%s maxout=%zu\n",
                 (unsigned long long)sd_xq_now_ns(),
-                device_tag != NULL && *device_tag != '\\0' ? "yes" : "no",
+                device_tag != NULL && *device_tag != '\0' ? "yes" : "no",
                 (unsigned int)t->qtype,
                 t->diagnostic_single_flight ? "yes" : "no",
                 t->maxout_bytes);
