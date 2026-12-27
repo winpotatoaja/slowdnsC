@@ -1189,3 +1189,16 @@ The native process monitor observed `libdnstt.so` and its `-pubkey` argument (64
 The Android script currently polls the header status twelve times looking only for `Connected`, even after the app log has reached `Mengautentikasi` and `ERR Login SSH gagal`. For M2, SSH login success is not a prerequisite. The next workflow change should classify that log sequence as successful tunnel/Noise evidence, stop capture immediately, pull the private 64-hex `-pubkey` file into runner temp, and allow the already-existing C NK exact-key probe to execute. Keep the secret suppressed and remove the temp key on exit. Do not extract the app's private KK identity or change XQ/Noise protocol framing.
 
 This run is valuable Android confirmation but makes no progress on the C live M2 gate because the C step did not run. No production C source change is justified by these results.
+
+
+## Run #73 — early SSH-auth gate works; key handoff was blocked by unbounded ADB diagnostics — 2026-12-28
+
+[Run #52164169575](https://github.com/winpotatoaja/slowdnsC/actions/runs/52164169575) emitted `ssh_auth_failure_after_slowdns_transport=true` and `connection_state=ssh-authentication-failed-after-slowdns-transport`. This confirms the intended early-stop detector is functioning: the official Android client reached SSH authentication after SlowDNS transport/Noise exchange, so waiting for a `Connected` header is unnecessary.
+
+The output then stopped before `stop_capture` and `native_pubkey_capture=...`. Inspection of the script identified an unbounded `adb shell dumpsys activity activities` directly after classification, before key transfer. The finalizer also ran optional ADB diagnostics and postmortem collection that were not required to run the exact-key test.
+
+Follow-up workflow-only commits `4dd600f00a6a17c40cae807dab076cd020a3e57f` and `9e4221c08ee7a306a7c824e808a40d47d5152353` now stop the native process monitor and copy the exact Android `-pubkey` into private runner temp immediately after the state gate. The copy, cleanup and optional activity dump are bounded; optional app-service/connectivity/tombstone work is skipped once SSH authentication has been reached. Essential logs are still redacted and retained. The workflow's public key is never added to its artifact or printed.
+
+The in-progress Run #73 was created from an earlier script revision and cannot pick up these changes. Cancel that stale run before starting a new test from the latest `main`. Expected next evidence: `native_pubkey_capture=success`, then execution of **Run C NK with the exact server public key used by Android**. If the capture reports not found/failed, do not fall back to the unrelated repository `SERVER_PUBKEY` secret.
+
+No C production implementation, QTYPE/SVCB encoding, XQ state machine or Noise framing was changed. M2 remains blocked pending the exact-key C NK result.
