@@ -21,6 +21,14 @@ on:
         required: true
         type: string
         default: "1.1.1.1"
+      noise_mode:
+        description: "Noise pattern; KK requires a separately provisioned authorized client identity secret"
+        required: true
+        type: choice
+        options:
+          - "nk"
+          - "kk"
+        default: "nk"
 
 permissions:
   contents: read
@@ -40,12 +48,23 @@ jobs:
           SERVER_PUBKEY: ${{ secrets.SERVER_PUBKEY }}
           RESOLVERS: ${{ inputs.resolvers }}
           RECORD_TYPE: ${{ inputs.record_type }}
+          NOISE_MODE: ${{ inputs.noise_mode }}
+          ENGINEB_CLIENT_STATIC_KEY: ${{ secrets.ENGINEB_CLIENT_STATIC_KEY }}
         run: |
           set -euo pipefail
           case "${RECORD_TYPE}" in
             1F|AUTO) ;;
             *) echo "::error::Unsupported Engine B record selector."; exit 2 ;;
           esac
+          case "${NOISE_MODE}" in
+            nk|kk) ;;
+            *) echo "::error::Unsupported Noise mode."; exit 2 ;;
+          esac
+          if [ "${NOISE_MODE}" = "kk" ] &&
+             ! printf '%s' "${ENGINEB_CLIENT_STATIC_KEY}" | grep -Eq '^[0-9A-Fa-f]{64}$'; then
+            echo "::error::KK mode requires the ENGINEB_CLIENT_STATIC_KEY Actions secret (64 hex characters), provisioned by the server operator."
+            exit 2
+          fi
           python3 - "${SLOWDNS_SUFFIX}" "${SERVER_PUBKEY}" <<'PY'
           import re
           import sys
@@ -76,7 +95,12 @@ jobs:
           else
             echo "Carrier mapping: AUTO = sequential TXT then NULL discovery."
           fi
-          echo "Noise mode: nk (profile-only; no client private key required)"
+          echo "Noise mode: ${NOISE_MODE}"
+          if [ "${NOISE_MODE}" = "kk" ]; then
+            echo "Authorized KK identity secret is configured; its value is suppressed."
+          else
+            echo "NK mode uses the profile server key only."
+          fi
           echo "Resolvers: ${RESOLVERS}"
           echo "The public key value is intentionally not printed."
 
@@ -170,6 +194,8 @@ jobs:
           RECORD_TYPE: ${{ inputs.record_type }}
           RESOLVERS: ${{ inputs.resolvers }}
           SC_XQ_TRACE: "1"
+          NOISE_MODE: ${{ inputs.noise_mode }}
+          ENGINEB_CLIENT_STATIC_KEY: ${{ secrets.ENGINEB_CLIENT_STATIC_KEY }}
         run: |
           set -euo pipefail
           suffix="${SLOWDNS_SUFFIX%.}"
@@ -179,10 +205,20 @@ jobs:
             "${SERVER_PUBKEY}"
             "${RECORD_TYPE}"
             --paths 1
-            --noise-mode nk
+            --noise-mode "${NOISE_MODE}"
             --noise-timeout-ms 60000
           )
 
+          if [ "${NOISE_MODE}" = "kk" ]; then
+            key_file="${RUNNER_TEMP}/engineb-client-static-key"
+            trap 'rm -f -- "${key_file}"' EXIT
+            (umask 077; printf '%s' "${ENGINEB_CLIENT_STATIC_KEY}" > "${key_file}")
+            chmod 600 "${key_file}"
+            unset ENGINEB_CLIENT_STATIC_KEY
+            args+=(--client-static-key-file "${key_file}")
+          fi
+
+          echo "Noise mode: ${NOISE_MODE}"
           echo "Resolver paths per session: 1"
           echo "XQ trace: enabled; transient ClientID is redacted"
           timeout --signal=TERM --kill-after=5s 120s \
