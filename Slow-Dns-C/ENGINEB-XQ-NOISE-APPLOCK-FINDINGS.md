@@ -93,3 +93,12 @@ No application private key, XOR pad, or reconstructed key bytes are committed to
 - This verifies C KK interoperability with the independent Go Noise implementation. It does not prove live Engine B server interoperability or that a deployed server is configured with the matching app public key.
 
 The XQ/Noise experiment remains host-side and is not linked into `build/slowdns`, OpenWrt packages, or production DNSTT/KCP.
+
+
+## Live C comparison — Run #6 (2026-12-27)
+
+[Run #6](https://github.com/winpotatoaja/slowdnsC/actions/runs/52141846186) used the profile-only C Noise_NK path against the same `1F` / QTYPE64 SVCB suffix and one resolver/path. The corrected initial XQ sequence is now accepted: control counter 1 receives a valid response, then DATA seq=0 / counter 2 / payload `00 30` receives ACK=1. The subsequent 48-byte DATA seq=1 / counter 3 does not receive a correlated answer in the job log; its retry receives a DNS NOERROR/SVCB answer whose XQ payload is REJECT `0x04`. The client therefore does not receive or authenticate Noise message 2.
+
+This live result is consistent with, but does not prove, the app-lock distinction documented above: the inspected Android build's normal XQ path selects KK when its baked application identity is present, whereas this C attempt used NK. The server's deployed strict/fallback setting remains unknown, and the first seq=1 transaction's response is absent from the C log. Server-side diagnostics are needed to establish whether the REJECT is due to strict KK identity policy or another endpoint/retry condition.
+
+A profile-only C client can proceed only if anonymous NK fallback is enabled. A KK attempt requires a matching client static identity through a legitimate authorized provisioning path. The server public key is not the client identity. Do not extract or reconstruct the APK-baked private identity.
