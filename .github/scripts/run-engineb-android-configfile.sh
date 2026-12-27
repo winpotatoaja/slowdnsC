@@ -1550,31 +1550,110 @@ PY
   echo "::error::Could not open the Config tab after eight fresh UI snapshots."
   exit 19
 fi
-sleep 2
-ui_snapshot config-before-import || true
+# The Config tab may be visible before its contents finish rendering under
+# QEMU TCG. Keep taking fresh snapshots; never inspect the stale navigation XML.
+IMPORT_ACTIONS_TAG=""
+IMPORT_CONTROL_MODE=""
+IMPORT_CONTROL_NEEDLE=""
+CONFIG_ACTIONS_EXPANDED=false
+CONFIG_TAB_RESELECTED=false
+LAST_CONFIG_TAG=""
 
-# Config actions are collapsed by default on the Home/Config UI. Expand this
-# section before expecting the Import File control to be present in the tree.
-if ! grep -Fq 'importFileButton' "$OUT_DIR/config-before-import.xml" 2>/dev/null; then
-  if grep -Fq 'configActionsToggleButton' "$OUT_DIR/config-before-import.xml" 2>/dev/null; then
-    ui_tap id configActionsToggleButton config-before-import || {
-      echo "::error::Could not expand Config actions."
-      exit 19
-    }
-    sleep 2
-    ui_snapshot config-actions-expanded || true
+for attempt in $(seq 1 8); do
+  sleep 3
+  dismiss_android_anr || true
+  TAG="config-check-$attempt"
+  if ! ui_snapshot "$TAG"; then
+    echo "config_ui_snapshot_failed tag=$TAG"
+    continue
   fi
-fi
+  LAST_CONFIG_TAG="$TAG"
 
-IMPORT_ACTIONS_TAG="config-actions-expanded"
-if [[ ! -f "$OUT_DIR/config-actions-expanded.xml" ]]; then
-  IMPORT_ACTIONS_TAG="config-before-import"
-fi
-if ! grep -Fq 'importFileButton' "$OUT_DIR/$IMPORT_ACTIONS_TAG.xml" 2>/dev/null; then
-  echo "::error::Import File control remains unavailable after expanding Config actions."
+  if grep -Fq 'importFileButton' "$OUT_DIR/$TAG.xml"; then
+    IMPORT_ACTIONS_TAG="$TAG"
+    IMPORT_CONTROL_MODE="id"
+    IMPORT_CONTROL_NEEDLE="importFileButton"
+    break
+  fi
+
+  # Resource IDs can differ between the app's localized layouts/builds.
+  # Accept the exact visible label as a fallback, but keep the ID preferred.
+  if grep -Eiq 'Import File|Impor File|Impor Berkas' "$OUT_DIR/$TAG.xml"; then
+    IMPORT_ACTIONS_TAG="$TAG"
+    IMPORT_CONTROL_MODE="label"
+    if grep -Eiq 'Impor Berkas' "$OUT_DIR/$TAG.xml"; then
+      IMPORT_CONTROL_NEEDLE="Impor Berkas"
+    elif grep -Eiq 'Impor File' "$OUT_DIR/$TAG.xml"; then
+      IMPORT_CONTROL_NEEDLE="Impor File"
+    else
+      IMPORT_CONTROL_NEEDLE="Import File"
+    fi
+    break
+  fi
+
+  if grep -Fq 'configActionsToggleButton' "$OUT_DIR/$TAG.xml"; then
+    if [[ "$CONFIG_ACTIONS_EXPANDED" != "true" ]]; then
+      if ui_tap id configActionsToggleButton "$TAG"; then
+        CONFIG_ACTIONS_EXPANDED=true
+        echo "config_actions_expanded=true attempt=$attempt"
+        continue
+      fi
+    fi
+  fi
+
+  # Re-select Config once if the first navigation transition did not populate
+  # the tab. Tapping the selected bottom-navigation item is safe and idempotent.
+  if [[ "$CONFIG_TAB_RESELECTED" != "true" ]] && (( attempt >= 2 )) &&
+     grep -Fq 'nav_config' "$OUT_DIR/$TAG.xml"; then
+    if ui_tap id nav_config "$TAG"; then
+      CONFIG_TAB_RESELECTED=true
+      echo "config_tab_reselected=true attempt=$attempt"
+      continue
+    fi
+  fi
+
+  # If the controls are below the first viewport, scroll the content upward.
+  if (( attempt >= 4 )); then
+    adb_bounded 15 shell input swipe 360 1250 360 420 450 >/dev/null 2>&1 || true
+    echo "config_content_scroll_attempt=$attempt"
+  fi
+done
+
+if [[ -z "$IMPORT_ACTIONS_TAG" ]]; then
+  echo "== last Config UI nodes ($LAST_CONFIG_TAG) =="
+  if [[ -n "$LAST_CONFIG_TAG" && -s "$OUT_DIR/$LAST_CONFIG_TAG.xml" ]]; then
+    python3 - "$OUT_DIR/$LAST_CONFIG_TAG.xml" <<'PY' 2>/dev/null || true
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except (OSError, ET.ParseError) as exc:
+    print(f"config_ui_xml_unavailable={exc}")
+    raise SystemExit(0)
+for node in root.iter("node"):
+    a = node.attrib
+    rid, txt, desc = a.get("resource-id", ""), a.get("text", ""), a.get("content-desc", "")
+    if rid or txt or desc:
+        print(
+            f"pkg={a.get('package','')} id={rid} class={a.get('class','')} "
+            f"text={txt!r} desc={desc!r} clickable={a.get('clickable','')} "
+            f"enabled={a.get('enabled','')} bounds={a.get('bounds','')}"
+        )
+PY
+  else
+    echo "config_ui_snapshot_missing=$LAST_CONFIG_TAG"
+  fi
+  echo "== focused window =="
+  adb_bounded 20 shell dumpsys window windows 2>&1 |
+    grep -E 'mCurrentFocus|mFocusedApp|Window #[0-9]+' | tail -n 40 || true
+  echo "== resumed activity =="
+  adb_bounded 20 shell dumpsys activity activities 2>&1 |
+    grep -E 'mResumedActivity|topResumedActivity|ResumedActivity' | tail -n 20 || true
+  echo "::error::Import File control was not visible after eight fresh Config snapshots."
   exit 19
 fi
-ui_tap id importFileButton "$IMPORT_ACTIONS_TAG" || {
+
+echo "import_file_control_ready=true snapshot=$IMPORT_ACTIONS_TAG mode=$IMPORT_CONTROL_MODE"
+if ! ui_tap "$IMPORT_CONTROL_MODE" "$IMPORT_CONTROL_NEEDLE" "$IMPORT_ACTIONS_TAG"; then
   echo "::error::Could not open the in-app Import File picker."
   exit 19
 }
