@@ -1297,3 +1297,45 @@ Interpretation:
 - Do not classify the account as expired solely from this result. The server-side SSH authentication log or operator confirmation is needed to identify the rejection reason.
 
 The reusable workflow `.github/workflows/engineb-direct-ssh-auth.yml` is restored to manual-only (`workflow_dispatch`). The temporary push trigger and marker were removed. No production C protocol/framing code was changed.
+
+
+## Reopened official-client identity analysis — baked Noise app key and server policy — 2026-12-28
+
+The official native library was re-opened from the Run #72 Android diagnostic artifact, and its static disassembly artifact was re-inspected. This is the exact ARM64 library pulled from the installed official 1FTunnel v0.7.26 (build 152) package; its SHA-256 is `d4159e146a04cf8a9f1efa06efdcb41b6194effa30b1c8ecfb0e0db62c6c6527`. The APK itself was not re-downloaded in this pass; the installed APK's native library and the previously captured DEX/profile analysis were used.
+
+### Confirmed client-side mechanism
+
+The binary function map contains `noise.scReconstructKey`, `noise.scClientStaticKeypair`, `noise.scMatchesSigner`, `noise.scOwnApkPath`, `noise.scOwnApkPathFromExe`, `noise.scParseOwnApkCertSha256`, `noise.scParseApkCertSha256`, `noise.scOwnsSandbox`, and `noise.init.0`. The source-line map ties these functions to the client AppLock/key-binding code. Static control-flow inspection of `noise.init.0` shows it checks the Android sandbox predicate and then performs the signer-matching path before making the embedded identity available.
+
+The companion client source at [commit b1d0604](https://github.com/BeatricKiersten/slow/blob/b1d0604eddaaf8c112af214d0c836a8f79e19414/re/dnstt-build/www.bamsoftware.com/git/dnstt.git@v1.20260501.0/noise/sc_applock.go) documents the key behavior:
+- The client has a build-time-injected static Curve25519 private identity and its public half. The private half is XOR-obfuscated in the native library and reconstructed internally; it is not generated anew for every connection.
+- `SetClientAppLock(true)` activates the client lock only when a valid 32-byte baked private key exists.
+- `NewClient` selects Noise_KK and installs the static client keypair when that gate succeeds; otherwise it remains on Noise_NK.
+- The key is a separate long-term client identity. It is not the URI's `slowdnskey` (server Noise public key), and it is not the SSH username/password.
+
+The binary's signer/sandbox routines are additional client-side restrictions around use of the baked identity. The Run #72 runtime evidence met the first visible sandbox conditions (UID 10148 and installed APK under `/mnt/expand/`), but no runtime event records the final signer-gate result or selected Noise pattern. The PCAP proves that the official session received the responder Noise message and progressed to SSH authentication; it does not, by itself, distinguish KK from NK.
+
+### Confirmed server-side policy semantics, but not the live host setting
+
+The companion server implementation at [sc_applock_server.go](https://github.com/BeatricKiersten/slow/blob/b1d0604eddaaf8c112af214d0c836a8f79e19414/re/dnstt-build/www.bamsoftware.com/git/dnstt.git@v1.20260501.0/dnstt-server/sc_applock_server.go) applies strict AppLock for `SLOWDNS_APP_LOCK=1|on|true|yes` only when the server binary also has the app public key baked in. When strict mode is active, the server omits anonymous Noise_NK fallback and accepts the app-identity Noise_KK path. When strict mode is off, its Noise server tries KK first and then still allows anonymous NK. A server build without the baked app public key cannot activate this lock and stays on the NK-compatible behavior.
+
+This explains the key distinction:
+- AppLock is not an SSH/port-22 setting. It authenticates the client at the Noise layer before smux/SSH.
+- The server does not cryptographically inspect the Android APK signer. It verifies proof of possession of the pre-shared client static key in Noise_KK. The APK signer/sandbox checks are local controls intended to restrict when the official client releases/uses that embedded identity.
+- A non-official C client is not inherently impossible. It can use NK if the deployed server allows NK fallback, or use a separately provisioned client identity if the server is configured to trust that identity.
+- If the deployed server is strict and pins only the official app public identity, a C client without the corresponding authorized private identity cannot complete KK. A different C key will not match that pinned identity unless the server is changed/rebuilt to authorize it (the inspected companion implementation has one baked app public identity, not a generic multi-client allowlist).
+
+### Applied to current C evidence
+
+The C profile-key NK live attempt reached XQ control and ACKed DATA seq=0, then got XQ REJECT at DATA seq=1. That is consistent with a strict AppLock server rejecting anonymous NK, but the REJECT carries no policy reason and the running server's environment/binary has not been inspected. It is therefore **not proof** that `SLOWDNS_APP_LOCK` is enabled. The different resolver path between the Android guest and the direct-authority C probe also remains a comparison variable.
+
+The C implementation already has a KK session entry point, but it requires a legitimate 32-byte client static private identity whose public half is accepted by the server. The repository's `ENGINEB_CLIENT_STATIC_KEY` preflight was empty, so no KK packet was sent. Do not extract, reconstruct, print, or repurpose the APK-baked private identity; do not send a random KK key; do not repeat the identical NK probe or change XQ framing without new evidence.
+
+### Current decision
+
+1. The official APK does contain a build-time app static identity with local signer/sandbox restrictions; this is no longer merely a generic AppLock hypothesis.
+2. The exact live value of `SLOWDNS_APP_LOCK` on `sgt.vipreem.my.id` remains unknown.
+3. The next useful evidence is a server-operator confirmation of the active flag and whether the deployed server binary contains the matching app public key, or an operator-provisioned alternate C client identity accepted by the server.
+4. The supplied SSH account is confirmed by the user to be expired. No more SSH password/authentication probes are needed; that fact is independent of the Noise/XQ compatibility gate.
+
+No production C protocol/framing code was changed by this analysis.
