@@ -214,3 +214,66 @@ Do not change the C XQ or Noise framing. Do not extract or reconstruct the APK's
 3. If the server confirms NK fallback is enabled, obtain the server XQ/Noise log for the direct-authority seq=1 attempt and investigate the endpoint's rejection reason or session state.
 
 M2 remains blocked; this analysis changes documentation only.
+
+
+## Run #71 — repeated official Android session reached SSH authentication; exact-key handoff not completed — 2026-12-28
+
+Run [#52158765174](https://github.com/winpotatoaja/slowdnsC/actions/runs/52158765174) repeated the official Android v0.7.26 build 152 profile import and one live connection attempt. The user cancelled the run after the UI remained at `Gagal`; the workflow artifact [engineb-android-qemu-diagnostics](https://github.com/winpotatoaja/slowdnsC/actions/runs/52158765174/artifacts/17996333707) uploaded successfully. The workflow conclusion is `cancelled`, not a test assertion failure.
+
+### Android log stage
+
+The captured app-internal log shows this sequence:
+
+```text
+SlowDNS auto resolver using 1 device DNS path(s).
+Memulai transport SlowDNS.
+SlowDNS memilih 1F.
+Transport SlowDNS tersambung.
+Menyambungkan SSH.
+Mengautentikasi.
+ERR Login SSH gagal. Periksa akun.
+```
+
+Thus the visible terminal `Gagal` state occurred **after** the app reported that the SlowDNS transport had connected and SSH authentication had begun. The message is generic; it does not prove the account is expired and does not identify whether username/password, expiry, account policy, or another SSH authentication rule caused rejection.
+
+### PCAP decode
+
+The uploaded PCAP contains 150 matching DNS packets over 8.13 seconds: 75 client queries and 75 responses. All 75 queries use QTYPE 64/SVCB; all 75 responses have RCODE=NOERROR and one answer. The first XQ/Noise exchange is:
+
+| Direction | XQ flags | ACK | DATA seq | Payload |
+|---|---:|---:|---:|---|
+| Client → server | COUNTER | 0 | — | Control; counter 1 |
+| Client → server | DATA+COUNTER | 0 | 0 | `00 30` Noise length prefix; counter 2 |
+| Client → server | DATA+COUNTER | 0 | 1 | 48-byte Noise message 1; counter 3 |
+| Server → client | SACK | 0 | — | SACK acknowledges the received sequence |
+| Server → client | DATA | 2 | 0 | `00 30` responder Noise length prefix |
+| Server → client | DATA | 2 | 1 | 48-byte Noise message 2 |
+
+After this exchange, the capture shows continued bidirectional XQ DATA. The client advances beyond DATA seq=1, and server DATA advances beyond its Noise response. This independently confirms that the official Android session passed the same critical seq=1 boundary that blocked the earlier C NK attempts. The subsequent application log proceeds to SSH authentication.
+
+The capture is from the emulator DNS path (guest `192.168.64.16` to emulator DNS forwarder `192.168.64.1`), not a direct authoritative-side PCAP. The responses carry SVCB private parameter 65280.
+
+### Why the C exact-key comparison did not run
+
+The step summary confirms:
+- Android emulator boot, APK installation to adopted storage, profile import, and the Android capture step all started successfully.
+- The final app header status was `Gagal`.
+- The user cancellation terminated the Android capture step.
+- The OpenSSL setup step and **Run C NK with the exact server public key used by Android** step were both skipped.
+- The artifact does not contain `native-pubkey-capture-status.txt`; therefore the exact `-pubkey` value was not confirmed as transferred from the device to runner temp, and the C exact-key probe did not execute.
+
+The device-side monitor did observe the native `libdnstt.so` process and its `-pubkey` argument (64 hex characters). Its collector is designed to place the value in a mode-restricted temporary file, but the final host-side retrieval/status step was not reached before cancellation. The actual key value is not included in the artifact.
+
+### Updated interpretation
+
+- The Android official path again proves the DNS/SVCB carrier, XQ reliability exchange, Noise handshake response, and continuation into SSH authentication.
+- The SSH `Gagal` state is not evidence of DNS, XQ, or Noise failure; nor does it prove an expired account.
+- This run does not resolve NK versus KK because both patterns have a 48-byte empty-payload first flight and the artifact does not log the selected pattern.
+- This run does not test C with the exact Android server public key. The intended discriminating C step was skipped because the capture script did not finish.
+- The current Android capture script waits through all 12 header-status polls even when the app already logs `Mengautentikasi` followed by `ERR Login SSH gagal`. That wastes time and makes cancellation likely before the exact-key handoff.
+
+### Next action
+
+Adjust the Android capture script so that `Transport SlowDNS tersambung` followed by `Mengautentikasi` and the generic SSH login failure is treated as a **successful transport/handshake evidence gate**, not as a reason to keep waiting for `Connected`. Stop the process monitor and DNS capture immediately, retrieve the exact 64-hex server public key from its private runner-temp file, then continue to the existing C NK exact-key probe. Preserve the key suppression and cleanup behavior. Do not require a successful SSH login. Do not switch to KK or extract the app's private client identity.
+
+This run adds repeatable Android-side confirmation but does not change the M2 C live gate.
