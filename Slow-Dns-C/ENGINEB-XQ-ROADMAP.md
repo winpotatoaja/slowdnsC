@@ -1156,3 +1156,36 @@ This is a new discriminating probe, not a repeat using the repository secret: it
 - If the Android key capture or C build fails, the artifact records that separately and no public key is exposed.
 
 The workflow remains `workflow_dispatch` only; no push trigger was added and no run was started by this commit. M2 remains blocked until this manually dispatched parity probe provides a result or the server operator supplies app-lock/server XQ evidence.
+
+
+## Run #71 — Android confirms Noise/XQ path, but exact-key C probe skipped after cancellation — 2026-12-28
+
+[Run #52158765174](https://github.com/winpotatoaja/slowdnsC/actions/runs/52158765174) booted the Android 15 ARM64 guest, installed the official APK on adopted storage, imported the same profile, launched `libdnstt.so`, and captured one connection attempt. The user cancelled after the app remained at `Gagal`; artifact [engineb-android-qemu-diagnostics](https://github.com/winpotatoaja/slowdnsC/actions/runs/52158765174/artifacts/17996333707) uploaded successfully. The overall workflow conclusion is cancelled.
+
+### What the app and PCAP prove
+
+The app log records:
+- `SlowDNS memilih 1F`;
+- `Transport SlowDNS tersambung`;
+- `Menyambungkan SSH`;
+- `Mengautentikasi`;
+- `ERR Login SSH gagal. Periksa akun.`.
+
+The PCAP has 75 QTYPE64/SVCB queries and 75 corresponding NOERROR one-answer responses over 8.13 seconds. It decodes to the same control-first XQ sequence:
+- Client control COUNTER 1;
+- client DATA seq=0 / counter 2 with `00 30`;
+- client DATA seq=1 / counter 3 with the 48-byte Noise message 1;
+- server DATA seq=0 with `00 30`, ACK=2;
+- server DATA seq=1 with its 48-byte Noise message 2, ACK=2.
+
+Further bidirectional XQ DATA continues after the responder Noise message. The Android session again passes the XQ seq=1 boundary and progresses into SSH authentication. The generic SSH error does not prove the account is expired or identify the credential/policy reason.
+
+### Exact-key C probe status
+
+The native process monitor observed `libdnstt.so` and its `-pubkey` argument (64 hex characters). However, the final host-side retrieval stage did not finish: `native-pubkey-capture-status.txt` is absent from the artifact. The C exact-key probe is explicitly `skipped` in the GitHub Actions job because cancellation terminated the Android capture step. Do not claim this run compared server keys or tested C against the Android key.
+
+### Workflow fix required before another run
+
+The Android script currently polls the header status twelve times looking only for `Connected`, even after the app log has reached `Mengautentikasi` and `ERR Login SSH gagal`. For M2, SSH login success is not a prerequisite. The next workflow change should classify that log sequence as successful tunnel/Noise evidence, stop capture immediately, pull the private 64-hex `-pubkey` file into runner temp, and allow the already-existing C NK exact-key probe to execute. Keep the secret suppressed and remove the temp key on exit. Do not extract the app's private KK identity or change XQ/Noise protocol framing.
+
+This run is valuable Android confirmation but makes no progress on the C live M2 gate because the C step did not run. No production C source change is justified by these results.
