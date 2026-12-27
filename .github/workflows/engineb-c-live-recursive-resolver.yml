@@ -1,10 +1,6 @@
 name: Engine B C live NK probe via recursive resolver
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/engineb-c-live-recursive-resolver.yml'
   workflow_dispatch:
 
 permissions:
