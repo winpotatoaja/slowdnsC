@@ -155,3 +155,62 @@ Thus the control-first startup mismatch is resolved and live-validated. The rema
 The separate static APK analysis in [ENGINEB-XQ-NOISE-APPLOCK-FINDINGS.md](ENGINEB-XQ-NOISE-APPLOCK-FINDINGS.md) confirms that build 152 enables its baked app-lock identity on the normal XQ path and uses Noise_KK when that identity is available. Run #6's C probe used anonymous Noise_NK. This makes strict KK/app-lock policy a leading hypothesis, not a confirmed server-side diagnosis: the XQ REJECT packet has no reason field, and the first seq=1 query's reply is absent from the job log. The deployed server may allow anonymous NK fallback or may require KK; its runtime setting is unknown.
 
 Do not repeat the same NK test without new server-side evidence, and do not alter XQ framing or SVCB decoding. The next investigation is the server's anonymous-NK fallback policy. If it is disabled, use only a matching client identity delivered through an authorized provisioning route; the APK-baked private key must not be extracted or reconstructed.
+
+
+## Run #70 deeper C-parity and app-lock-gate review — 2026-12-28
+
+The Run #70 artifact `engineb-android-qemu-diagnostics` was downloaded again and its PCAP decoded independently. This provides a more direct comparison with the latest C traces.
+
+### Android client request fields decoded from the PCAP
+
+The first three Engine B requests decode as follows (encoded QNAMEs, full ClientID and Noise payload bytes are deliberately omitted):
+
+| Request | QTYPE | DNS wire length | XQ fields | DATA |
+|---|---:|---:|---|---|
+| Control | 64 | 75 bytes | COUNTER, counter 1, ACK 0 | none |
+| Noise length prefix | 64 | 81 bytes | DATA+COUNTER, counter 2, ACK 0, seq 0 | `00 30` |
+| Noise message 1 | 64 | 156 bytes | DATA+COUNTER, counter 3, ACK 0, seq 1 | 48 bytes |
+
+The PCAP confirms RD=1, one question, QCLASS=IN, one empty EDNS OPT record advertising UDP payload 4096, and the normal carrier label `0` before the configured suffix. The base32 carrier envelope decodes to an eight-byte ClientID plus a seed equal to the low byte of the DNS transaction ID, followed by the masked XQ packet.
+
+The observed ClientID's first three bytes are a process tag; the next two bytes match the first two bytes of SHA-256(`sc-slowdns-device-v1` || tag). This confirms the exact device-tag stamp rule implemented by `sd_xq_stamp_device_tag()`; the remaining ClientID bytes are per-session random material and are not reproduced.
+
+### Server response after the body
+
+The answer to the client seq=1 request carried server XQ DATA seq=0 with cumulative ACK=2 and the two-byte Noise response length prefix `00 30`. The next client poll received server XQ DATA seq=1 with cumulative ACK=2 and the 48-byte responder Noise message. Subsequent bidirectional XQ traffic continued. This is the successful boundary that the C live probe has not reached.
+
+### Comparison against the C live probe
+
+The current C trace and source use the same external packet contract:
+- QTYPE 64 / SVCB and private SvcParam key 65280;
+- normal `0` carrier label and base32 envelope with ClientID + DNS-ID seed + masked XQ packet;
+- control-only COUNTER packet 1;
+- DATA+COUNTER packet 2, seq=0, two-byte Noise length prefix;
+- DATA+COUNTER packet 3, seq=1, 48-byte Noise message 1;
+- matching device-tag ClientID stamp formula and EDNS UDP size 4096.
+
+Run #10's C direct-authority trace also recorded a 75-byte control DNS query, matching Android's first request length. The C implementation's generated Noise 48-byte message is naturally different per run because its ephemeral key and authentication tag are freshly generated; size equality alone does not prove the handshake pattern is equal. The generic XQ REJECT occurs after this body request, while the local C NK and KK reference oracles both pass.
+
+No XQ carrier, DNS envelope, counter, sequence, or packet builder change is supported by this comparison.
+
+### New app-lock context from the same Android artifact
+
+The same Run #70 diagnostics report:
+- package path under `/mnt/expand/<adopted-volume>/app/.../base.apk`;
+- app UID `10148`;
+- exact APK checksum matching the inspected 1FTunnel v0.7.26 build 152.
+
+The inspected ARM64 binary's `scOwnsSandbox()` precondition checks a UID of at least 10000 and an APK path beginning with `/mnt/expand/`, before later APK path/ownership/signer validation. Run #70 therefore satisfies the UID and path-prefix prerequisites for the app-lock identity initialization. The binary's `main.xqDial` call-site enables `SetClientAppLock(true)`; when its baked client static keypair has been accepted/loaded, `scClientStaticKeypair()` selects Noise_KK.
+
+This makes it materially more likely that Run #70 used the app's Noise_KK identity, and that the C profile-only NK probe is not testing the same Noise pattern. It is **not yet definitive**: the Android artifact does not log the result of the APK signer/ownership gate or the actual selected Noise pattern, so this review cannot claim that the app private key was definitely activated in that run.
+
+### Updated conclusion and next gate
+
+The control/XQ framing and ClientID stamp are now strongly cross-checked against the official capture. The remaining live discrepancy is most plausibly at the Noise identity/pattern boundary or the deployed server's admission policy, not the common DNS/XQ envelope.
+
+Do not change the C XQ or Noise framing. Do not extract or reconstruct the APK's baked client private identity. To prove the live mode and unblock C:
+1. The server operator must confirm whether strict `SLOWDNS_APP_LOCK` is enabled and whether the running server has the corresponding app public key.
+2. If strict KK is required, the matching client identity must be provided through an authorized provisioning channel before the existing workflow's KK mode can be used.
+3. If the server confirms NK fallback is enabled, obtain the server XQ/Noise log for the direct-authority seq=1 attempt and investigate the endpoint's rejection reason or session state.
+
+M2 remains blocked; this analysis changes documentation only.
