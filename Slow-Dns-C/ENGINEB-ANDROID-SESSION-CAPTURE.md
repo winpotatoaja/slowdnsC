@@ -122,3 +122,18 @@ The C response decoder already has an SVCB/HTTPS branch for private SvcParam key
 ### Artifact and privacy
 
 The evidence came from the uploaded Run #70 artifact `engineb-android-qemu-diagnostics`. The PCAP was captured on the macOS runner interface and observed the Android guest's DNS exchanges through the emulator DNS forwarder. The decoded carrier payloads, client ID, profile credentials, and key material are not reproduced here. Keep the original artifact private and do not publish full tunnel QNAMEs or payload bytes.
+
+
+### Initial XQ control and DATA packet ordering — decoded from Run #70 PCAP
+
+A follow-up decode of the first normal QTYPE64/SVCB exchanges makes the startup order explicit:
+
+| Client request | XQ flags | Counter | Cumulative ACK | DATA sequence | DATA payload |
+|---|---:|---:|---:|---:|---|
+| Startup control | `0x10` (COUNTER) | 1 | 0 | — | none |
+| Noise length prefix | `0x11` (COUNTER|DATA) | 2 | 0 | 0 | `00 30` |
+| Noise message 1 | `0x11` (COUNTER|DATA) | 3 | 0 | 1 | 48 bytes |
+
+The corresponding server responses first return control ACK 0, then cumulative ACK 1 for client DATA sequence 0. After client sequence 1, the server responds with DATA sequence 0 carrying its two-byte length prefix, followed by its 48-byte Noise responder message in server DATA sequence 1. This confirms that the control-only request precedes the two distinct client Noise writes; the two-byte prefix and 48-byte body are not coalesced.
+
+The decoded ClientID's device-tag digest prefix is consistent with the C stamp rule in `src/xq_tunnel.c`. The packet sequence and field values are recorded here without reproducing the full ClientID, encoded QNAMEs, or Noise payload.
