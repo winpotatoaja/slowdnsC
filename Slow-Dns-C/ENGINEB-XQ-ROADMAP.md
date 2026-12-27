@@ -934,3 +934,10 @@ Commit [12cd996](https://github.com/winpotatoaja/slowdnsC/commit/12cd99652a179af
 - `XQTRACE DNS_EXPIRE`: emitted when an outstanding DNS correlation reaches its deadline; records DNS ID, whether it carried DATA, sequence, and age.
 
 No DNS/QTYPE/XQ/Noise wire bytes, retry policy, path selection or request lifetime behavior were changed. The scoped push-triggered source-integrated workflow was automatically queued for commit `12cd996`; its result is pending. Once that build passes, one instrumented live C attempt can determine whether the first seq=1 response is absent at the UDP socket, received but not correlated, or received and rejected by DNS/XQ decoding. This improves diagnosis but does not itself resolve the live server's NK/KK policy or pass M2.
+
+
+### Source-integrated validation of raw receive telemetry — Run #9
+
+[Run #9](https://github.com/winpotatoaja/slowdnsC/actions/runs/52153566964) completed with conclusion **success** on source commit `12cd99652a179afd3a017e54dc3ba00081c17534`. All job steps passed: native Engine B XQ + Noise + smux build, AUTO DNS query packet tests, integrated XQ runtime stress/lifecycle, and smux v2 C-to-reference-Go interoperability. The logs contain `Engine B XQ DNS query packet tests: PASS`, `ENGINEB_XQ_RUNTIME_STRESS_OK`, and `smux v2 C/Go interoperability: PASS`. A Go dependency-cache restore warning appeared because the repository has no `go.sum`; it was non-fatal and the Go reference toolchain/interoperability step succeeded.
+
+This confirms the trace additions compile and do not break the integrated host checks. It does not execute a live DNS session, so no `RX_UDP` or `DNS_EXPIRE` runtime trace exists yet. The next diagnostic remains one manual live C probe with `SC_XQ_TRACE=1`, selector `1F`, the same active suffix/server public key, resolver `1.1.1.1`, one path, and Noise NK as the controlled baseline. The sole purpose is to observe raw UDP arrival and request expiry around DATA seq=1; it is not intended to retest protocol interoperability or imply that NK is known to be accepted. The manual workflow has not been dispatched.
