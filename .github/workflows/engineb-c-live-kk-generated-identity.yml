@@ -1,0 +1,134 @@
+name: Engine B C live KK probe with generated client identity
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/engineb-c-live-kk-generated-identity.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engineb-c-live-kk-generated-identity
+  cancel-in-progress: false
+
+jobs:
+  c-live-kk:
+    name: Build C runtime and probe KK with a fresh C identity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install native build dependencies
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y build-essential libssl-dev xxd
+          gcc --version
+          openssl version
+
+      - name: Build native Engine B XQ + Noise + smux probe
+        run: |
+          set -Eeuo pipefail
+          make -C Slow-Dns-C build/engineb-xq-probe
+
+      - name: Generate temporary C identity and run Noise KK
+        env:
+          PROFILE_SERVER_PUBKEY_FILE: Slow-Dns-C/testdata/engineb-profile-server-pubkey.hex
+        run: |
+          set -Eeuo pipefail
+          OUT_DIR="$RUNNER_TEMP/engineb-c-live-kk-generated"
+          mkdir -p "$OUT_DIR"
+          chmod 700 "$OUT_DIR"
+          BUILD_LOG="$OUT_DIR/build-info.txt"
+          PROBE_LOG="$OUT_DIR/c-live-kk-probe.log"
+          PRIV_PEM="$RUNNER_TEMP/engineb-c-client-static.pem"
+          PRIV_DER="$RUNNER_TEMP/engineb-c-client-static.der"
+          PUB_DER="$RUNNER_TEMP/engineb-c-client-static-pub.der"
+          KEY_FILE="$RUNNER_TEMP/engineb-c-client-static.hex"
+          SERVER_KEY_FILE="$RUNNER_TEMP/engineb-profile-server-pubkey.txt"
+          PROBE="$GITHUB_WORKSPACE/Slow-Dns-C/build/engineb-xq-probe"
+          RESOLVER="1.1.1.1"
+          DOMAIN="ns-sgt.vipreem.my.id"
+
+          cleanup() {
+            unset SERVER_PUBKEY CLIENT_PRIVATE_KEY CLIENT_PUBLIC_KEY
+            rm -f -- "$PRIV_PEM" "$PRIV_DER" "$PUB_DER" "$KEY_FILE" "$SERVER_KEY_FILE"
+          }
+          trap cleanup EXIT
+
+          test -s "$PROFILE_SERVER_PUBKEY_FILE"
+          SERVER_PUBKEY="$(tr -d '[:space:]' < "$PROFILE_SERVER_PUBKEY_FILE")"
+          if [[ ! "$SERVER_PUBKEY" =~ ^[0-9A-Fa-f]{64}$ ]]; then
+            echo "::error::Profile slowdnskey is not exactly 64 hexadecimal characters."
+            exit 21
+          fi
+          echo "::add-mask::$SERVER_PUBKEY"
+          printf '%s\n' "$SERVER_PUBKEY" > "$SERVER_KEY_FILE"
+          chmod 600 "$SERVER_KEY_FILE"
+
+          # Generate a one-run X25519 identity. The private key is never printed,
+          # committed, cached, or uploaded. Only its public fingerprint is recorded.
+          openssl genpkey -algorithm X25519 -out "$PRIV_PEM"
+          chmod 600 "$PRIV_PEM"
+          openssl pkey -in "$PRIV_PEM" -outform DER -out "$PRIV_DER"
+          openssl pkey -in "$PRIV_PEM" -pubout -outform DER -out "$PUB_DER"
+          CLIENT_PRIVATE_KEY="$(tail -c 32 "$PRIV_DER" | xxd -p -c 64 | tr -d '\n')"
+          CLIENT_PUBLIC_KEY="$(tail -c 32 "$PUB_DER" | xxd -p -c 64 | tr -d '\n')"
+          if [[ ! "$CLIENT_PRIVATE_KEY" =~ ^[0-9a-f]{64}$ ]] ||
+             [[ ! "$CLIENT_PUBLIC_KEY" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Could not derive a valid 32-byte X25519 identity."
+            exit 22
+          fi
+          echo "::add-mask::$CLIENT_PRIVATE_KEY"
+          printf '%s\n' "$CLIENT_PRIVATE_KEY" > "$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+          CLIENT_PUBLIC_FINGERPRINT="$(printf '%s' "$CLIENT_PUBLIC_KEY" | sha256sum | cut -d' ' -f1)"
+
+          {
+            echo "probe=Engine B native C live KK with generated client identity"
+            echo "client_identity=ephemeral X25519 generated on runner"
+            echo "client_public_key_sha256=$CLIENT_PUBLIC_FINGERPRINT"
+            echo "client_private_key=not printed, not committed, not uploaded"
+            echo "server_key_source=profile slowdnskey supplied by user"
+            echo "resolver=$RESOLVER (Cloudflare recursive DNS)"
+            echo "slowdns_suffix=$DOMAIN"
+            echo "qtype=1F/SVCB"
+            echo "paths=1"
+            echo "noise_mode=kk"
+            echo "noise_timeout_ms=20000"
+            echo "ssh_username_password_used=false"
+            echo "server_registration_status=unknown; generated key has not been registered"
+          } | tee "$BUILD_LOG"
+
+          test -x "$PROBE"
+          set +e
+          timeout --signal=TERM --kill-after=5s 110s \
+            env SC_XQ_TRACE=1 "$PROBE" "$RESOLVER" "$DOMAIN" "$SERVER_PUBKEY" \
+              "1F" 1 3000 --noise-mode kk --client-static-key-file "$KEY_FILE" \
+              --noise-timeout-ms 20000 > "$PROBE_LOG" 2>&1
+          PROBE_STATUS=$?
+          set -e
+
+          cat "$PROBE_LOG"
+          echo "c_live_kk_probe_exit=$PROBE_STATUS" | tee -a "$BUILD_LOG"
+          if [[ "$PROBE_STATUS" -eq 0 ]] &&
+             grep -Fq "ENGINEB_XQ_SMUX_SSH_BANNER_OK" "$PROBE_LOG"; then
+            echo "c_live_kk_probe=PASS" | tee -a "$BUILD_LOG"
+          else
+            echo "c_live_kk_probe=FAIL" | tee -a "$BUILD_LOG"
+            exit "$PROBE_STATUS"
+          fi
+
+      - name: Upload non-secret KK diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: engineb-c-live-kk-generated-identity
+          path: ${{ runner.temp }}/engineb-c-live-kk-generated/
+          if-no-files-found: warn
+          retention-days: 7
