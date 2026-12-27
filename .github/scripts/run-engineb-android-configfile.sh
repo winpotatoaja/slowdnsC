@@ -1035,16 +1035,47 @@ LAST_MOUNTED_VOLUME=""
 LAST_MOUNTED_UUID=""
 VOLUME_READY=false
 VOLUME_QUERY_FAILURES=0
+UNMOUNTABLE_STREAK=0
+REMOUNT_TRIED=false
 
-# Android 17's Disk::createPrivateVolume() already formats a newly-partitioned
-# private volume internally (create -> format("auto") -> destroy -> create).
-# Match CTS: never issue repeated "sm format" or "sm mount" commands. TCG may
-# take several minutes for dm-crypt and filesystem initialization, so allow
-# bounded 30-second queries and poll for up to six minutes.
+collect_unmountable_diagnostics() {
+  local stage="$1"
+  local diagnostics_file="$OUT_DIR/adoptable-storage-unmountable-$stage-diagnostics.txt"
+  local logcat_file="$OUT_DIR/adoptable-storage-unmountable-logcat.txt"
+  {
+    echo "stage=$stage"
+    echo "== private volume state =="
+    adb_bounded 20 shell sm list-volumes private 2>&1 || true
+    echo
+    echo "== all volume state =="
+    adb_bounded 20 shell sm list-volumes all 2>&1 || true
+    echo
+    echo "== StorageManager / vold dump =="
+    adb_bounded 25 shell dumpsys mount 2>&1 || true
+    adb_bounded 20 shell dumpsys vold 2>&1 || true
+    echo
+    echo "== relevant vold and filesystem logcat =="
+    adb_bounded 40 shell logcat -b all -d -t 8000 -v threadtime 2>&1 |
+      grep -Ei 'PrivateVolume|Disk::createPrivateVolume|createPrivateVolume|StorageManagerService|vold|f2fs|dm-6|expand|unmountable|failed to|Permission denied|avc:|fscrypt|restorecon|PrepareDir|device-mapper' |
+      tail -n 250 | tee "$logcat_file" || true
+    echo
+    echo "== kernel device-mapper messages =="
+    adb_bounded 25 shell dmesg 2>&1 |
+      grep -Ei 'device-mapper|dm-6|loop50|F2FS-fs|I/O error|busy' | tail -n 150 || true
+  } > "$diagnostics_file" 2>&1
+  echo "adoptable_storage_unmountable_diagnostics=$diagnostics_file"
+  echo "adoptable_storage_unmountable_logcat=$logcat_file"
+  cat "$diagnostics_file"
+}
+
+# Android 17's Disk::createPrivateVolume() formats a new private volume as
+# part of sm partition. Do not reformat it. A single explicit mount request is
+# allowed only after repeated unmountable states; preserve the vold log first.
 for attempt in $(seq 1 180); do
   if ! adb_bounded 30 shell sm list-volumes private > "$OUT_DIR/adoptable-storage-volumes.txt" 2>&1; then
     echo "adoptable_storage_volume_query=failed attempt=$attempt"
     VOLUME_QUERY_FAILURES=$((VOLUME_QUERY_FAILURES + 1))
+    UNMOUNTABLE_STREAK=0
     MOUNTED_STREAK=0
     LAST_MOUNTED_VOLUME=""
     LAST_MOUNTED_UUID=""
@@ -1058,6 +1089,7 @@ for attempt in $(seq 1 180); do
     MOUNTED_INFO="$(printf '%s\n' "$VOLUME_LIST" |
       awk -v major="$ADOPT_MAJOR" '$1 ~ ("^private:" major ",") && $2 == "mounted" && $3 != "" && $3 != "null" { print $1, $3; exit }')"
     if [[ -n "$MOUNTED_INFO" ]]; then
+      UNMOUNTABLE_STREAK=0
       read -r CURRENT_VOLUME_ID CURRENT_UUID <<< "$MOUNTED_INFO"
       if [[ "$CURRENT_VOLUME_ID" == "$LAST_MOUNTED_VOLUME" &&
             "$CURRENT_UUID" == "$LAST_MOUNTED_UUID" ]]; then
@@ -1083,6 +1115,29 @@ for attempt in $(seq 1 180); do
       ADOPT_VOLUME_STATE=""
       if [[ -n "$UNMOUNTED_INFO" ]]; then
         read -r ADOPT_VOLUME_ID ADOPT_VOLUME_STATE <<< "$UNMOUNTED_INFO"
+      fi
+      if [[ "$ADOPT_VOLUME_STATE" == "unmountable" ]]; then
+        UNMOUNTABLE_STREAK=$((UNMOUNTABLE_STREAK + 1))
+        if (( UNMOUNTABLE_STREAK == 1 )); then
+          echo "adoptable_storage_private_volume_unmountable=true volume=$ADOPT_VOLUME_ID"
+        fi
+        if [[ "$REMOUNT_TRIED" != "true" ]] && (( UNMOUNTABLE_STREAK >= 5 )); then
+          REMOUNT_TRIED=true
+          echo "adoptable_storage_private_unmountable_retry_mount=true volume=$ADOPT_VOLUME_ID"
+          collect_unmountable_diagnostics "before-remount"
+          adb_bounded 60 shell sm mount "$ADOPT_VOLUME_ID" > "$OUT_DIR/adoptable-storage-remount.txt" 2>&1 || true
+          cat "$OUT_DIR/adoptable-storage-remount.txt" 2>/dev/null || true
+          UNMOUNTABLE_STREAK=0
+          sleep 3
+          continue
+        fi
+        if [[ "$REMOUNT_TRIED" == "true" ]] && (( UNMOUNTABLE_STREAK >= 10 )); then
+          echo "adoptable_storage_unmountable_streak=$UNMOUNTABLE_STREAK"
+          collect_unmountable_diagnostics "stuck-after-remount"
+          break
+        fi
+      else
+        UNMOUNTABLE_STREAK=0
       fi
     fi
   fi
