@@ -196,3 +196,39 @@ Interpretation:
 - Do not classify the account as expired solely from this result. The server-side SSH authentication log or operator confirmation is needed to identify the rejection reason.
 
 The reusable workflow `.github/workflows/engineb-direct-ssh-auth.yml` is restored to manual-only (`workflow_dispatch`). The temporary push trigger and marker were removed. No production C protocol/framing code was changed.
+
+
+## Reopened official-client binary review — static identity is baked and gated — 2026-12-28
+
+The exact ARM64 `libdnstt.so` pulled from the installed official 1FTunnel v0.7.26 (build 152) package was rechecked via the Run #72 artifact and the static disassembly artifact. SHA-256: `d4159e146a04cf8a9f1efa06efdcb41b6194effa30b1c8ecfb0e0db62c6c6527`. The APK file itself was not re-downloaded in this pass; analysis used the native library from the installed APK plus the earlier DEX/profile findings.
+
+### Binary-level observations
+
+The ARM64 function map contains:
+- `noise.scReconstructKey` and `noise.scClientStaticKeypair`;
+- `noise.scMatchesSigner`, `scOwnApkPath`, `scOwnApkPathFromExe`;
+- `scParseOwnApkCertSha256` and `scParseApkCertSha256`;
+- `scOwnsSandbox` and `noise.init.0`.
+
+The source-line map ties them to `sc_applock.go`, `sc_applock_bind.go`, `sc_applock_key.go`, and `sc_owner_android.go`. The inspected `noise.init.0` control flow calls the sandbox check and then the signer-match path before allowing the embedded app identity to be used. The sandbox function's visible early predicates include Android app UID >= 10000 and an installed executable/APK path under `/mnt/expand/`; Run #72 met those two preconditions (UID 10148 and APK under `/mnt/expand/`). The final signer check was not separately logged at runtime.
+
+### Companion-source behavior
+
+The matching companion source [sc_applock.go](https://github.com/BeatricKiersten/slow/blob/b1d0604eddaaf8c112af214d0c836a8f79e19414/re/dnstt-build/www.bamsoftware.com/git/dnstt.git@v1.20260501.0/noise/sc_applock.go) explicitly documents a build-time-injected Curve25519 client static keypair. Its private half is XOR-obfuscated in the native library and reconstructed internally. It is a persistent app identity, not a fresh key generated per connection. The client activates AppLock only when that private key is present and 32 bytes long; its Noise client then chooses KK. If the gate is unavailable, the client uses NK.
+
+This app identity is distinct from the profile's `slowdnskey`, which is the server public key. It is also distinct from SSH credentials. The signer/sandbox binding is a client-side protection around use of the embedded identity; the Noise server authenticates possession of the client static key, not the APK certificate itself.
+
+The companion server's [AppLock policy](https://github.com/BeatricKiersten/slow/blob/b1d0604eddaaf8c112af214d0c836a8f79e19414/re/dnstt-build/www.bamsoftware.com/git/dnstt.git@v1.20260501.0/dnstt-server/sc_applock_server.go) confirms that `SLOWDNS_APP_LOCK` only takes effect when set to `1/on/true/yes` and the server binary has the app public key baked in. Strict mode rejects anonymous NK; non-strict mode retains NK fallback after trying KK. This source describes the implementation, not the current runtime configuration of `sgt.vipreem.my.id`.
+
+### What this means for compatibility
+
+- It is **not inherently necessary** to run the official APK to speak to an Engine B server.
+- A client can connect with NK if that server allows anonymous NK fallback.
+- If the deployed server is strict and authorizes only the official app static public key, a C implementation without the matching authorized private identity cannot complete KK.
+- A C-specific identity can work only if the operator authorizes its public key server-side. The companion server implementation currently has one built-in app public identity; supporting multiple client identities may require a server-side allowlist/rebuild change.
+- The current C NK REJECT is consistent with strict AppLock, but it does not prove the live setting: no server configuration/log is available, and the direct-authority C test used a different resolver path from Android's device-DNS run.
+- Android Run #72 proves successful responder Noise traffic and progression to SSH, but it did not log the selected Noise pattern or the final signer-gate result. KK is the expected official-client path when the gate succeeds, not a directly runtime-logged fact for that run.
+
+Do not extract or reconstruct the official APK's private identity, attempt to bypass the signer/sandbox restrictions, or send an arbitrary client key. Do not repeat the identical NK probe or alter XQ/Noise framing without new server-side or packet-level evidence. No production C code was modified.
+
+The user has confirmed that the SSH account in the test profile is expired. Stop SSH credential testing; keep the investigation at the DNS/XQ/Noise transport layer.
