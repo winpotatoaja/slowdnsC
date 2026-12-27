@@ -718,7 +718,7 @@ echo "official_apk_sha256_verified=true"
 
 # The native app's own sandbox guard accepts the app only from an adopted
 # private-storage path (/mnt/expand/...). Use only Android's built-in vold
-# virtual disk, matching Android 17 AdoptableHostTest. Do not attach -sdcard.
+# virtual disk supplied by AOSP vold. Do not attach an external -sdcard image.
 # The virtual disk is already kAdoptable; do NOT set-force-adoptable, because
 # that forces every reported disk (including read-only placeholders) adoptable
 # and queues an additional StorageManager reset before virtual-disk creation.
@@ -804,7 +804,7 @@ if [[ "$VIRTUAL_DISK_PROPERTY" != "true" ]]; then
 fi
 
 # The remaining storage checks inspect /sys/block/dm-* and may need to read
-# SELinux labels that Android 17 denies to the regular adb shell UID (2000).
+# SELinux labels that the emulator may deny to the regular adb shell UID (2000).
 # This userdebug emulator already requires adb root later to stage the backup
 # inside the app sandbox, so enable it once before touching adoptable storage.
 if ! adb_bounded 30 root > "$OUT_DIR/adb-root-adoptable.txt" 2>&1; then
@@ -846,7 +846,7 @@ echo "android_adb_root_ready=true"
 # Validate the AOSP emulator virtual disk through Android's storage framework.
 # vold creates this disk with Loop::create(), then publishes it as a synthetic
 # DiskInfo with sysPath=/sys/virtual, label=Virtual, ADOPTABLE|SD and size 512 MiB.
-# Android 17 SELinux denies the unprivileged adb shell access to sysfs_loop and
+# Emulator SELinux policy may deny unprivileged adb shell access to sysfs_loop and
 # /data/misc/vold, so reading loop/backing_file or the image path from shell is
 # not a valid health check. StorageManager's DiskInfo plus sm's adoptable list
 # are the supported, observable identity for this emulator-only virtual disk.
@@ -1212,6 +1212,7 @@ for attempt in $(seq 1 180); do
           fi
           echo "adoptable_storage_forget_all=command_accepted"
           cat "$OUT_DIR/adoptable-storage-forget-all.txt" 2>/dev/null || true
+          sleep 5
 
           # forgetAllVolumes() queues a vold reset. Wait for the emulated/FUSE
           # path to finish remounting before asking vold to create the volume again.
