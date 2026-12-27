@@ -1656,7 +1656,7 @@ echo "import_file_control_ready=true snapshot=$IMPORT_ACTIONS_TAG mode=$IMPORT_C
 if ! ui_tap "$IMPORT_CONTROL_MODE" "$IMPORT_CONTROL_NEEDLE" "$IMPORT_ACTIONS_TAG"; then
   echo "::error::Could not open the in-app Import File picker."
   exit 19
-}
+fi
 sleep 3
 ui_snapshot import-file-picker || true
 PICKER_TAG="import-file-picker"
