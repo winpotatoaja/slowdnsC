@@ -17,10 +17,10 @@ on:
         default: "1F"
       # SERVER_PUBKEY is read from the existing repository Actions secret.
       resolvers:
-        description: "Comma-separated DNS resolver IPs"
+        description: "DNS resolver IP; use one resolver for the Android single-path parity probe"
         required: true
         type: string
-        default: "1.1.1.1,8.8.8.8"
+        default: "1.1.1.1"
 
 permissions:
   contents: read
@@ -169,6 +169,7 @@ jobs:
           SLOWDNS_SUFFIX: ${{ inputs.slowdns_suffix }}
           RECORD_TYPE: ${{ inputs.record_type }}
           RESOLVERS: ${{ inputs.resolvers }}
+          SC_XQ_TRACE: "1"
         run: |
           set -euo pipefail
           suffix="${SLOWDNS_SUFFIX%.}"
@@ -177,9 +178,12 @@ jobs:
             "${suffix}"
             "${SERVER_PUBKEY}"
             "${RECORD_TYPE}"
+            --paths 1
             --noise-mode nk
             --noise-timeout-ms 60000
           )
 
+          echo "Resolver paths per session: 1"
+          echo "XQ trace: enabled; transient ClientID is redacted"
           timeout --signal=TERM --kill-after=5s 120s \
             ./Slow-Dns-C/build/engineb-xq-probe "${args[@]}"
