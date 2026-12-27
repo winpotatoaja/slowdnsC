@@ -137,3 +137,21 @@ A follow-up decode of the first normal QTYPE64/SVCB exchanges makes the startup 
 The corresponding server responses first return control ACK 0, then cumulative ACK 1 for client DATA sequence 0. After client sequence 1, the server responds with DATA sequence 0 carrying its two-byte length prefix, followed by its 48-byte Noise responder message in server DATA sequence 1. This confirms that the control-only request precedes the two distinct client Noise writes; the two-byte prefix and 48-byte body are not coalesced.
 
 The decoded ClientID's device-tag digest prefix is consistent with the C stamp rule in `src/xq_tunnel.c`. The packet sequence and field values are recorded here without reproducing the full ClientID, encoded QNAMEs, or Noise payload.
+
+
+## Run #6 C comparison — control and prefix ACK pass; Noise message 1 is rejected (2026-12-27)
+
+[Run #6](https://github.com/winpotatoaja/slowdnsC/actions/runs/52141846186) tested the corrected C client against the same suffix and QTYPE 64/SVCB with one resolver and one path.
+
+The C trace confirms the exact initial sequence already recovered from this Android capture:
+
+1. C sent control-only COUNTER packet 1 and received a valid control response.
+2. C sent DATA seq=0, counter 2, payload `00 30`; the server acknowledged seq=0 with ACK=1.
+3. C sent DATA seq=1, counter 3, containing a 48-byte Noise message body.
+4. No correlated reply to the first seq=1 transaction appears in the C job log. A retransmission/tail probe with counter 4 received a valid DNS/SVCB answer carrying XQ REJECT `0x04`.
+
+Thus the control-first startup mismatch is resolved and live-validated. The remaining rejection occurs at or after the first Noise message body; C did not receive a responder Noise flight and did not reach smux or SSH.
+
+The separate static APK analysis in [ENGINEB-XQ-NOISE-APPLOCK-FINDINGS.md](ENGINEB-XQ-NOISE-APPLOCK-FINDINGS.md) confirms that build 152 enables its baked app-lock identity on the normal XQ path and uses Noise_KK when that identity is available. Run #6's C probe used anonymous Noise_NK. This makes strict KK/app-lock policy a leading hypothesis, not a confirmed server-side diagnosis: the XQ REJECT packet has no reason field, and the first seq=1 query's reply is absent from the job log. The deployed server may allow anonymous NK fallback or may require KK; its runtime setting is unknown.
+
+Do not repeat the same NK test without new server-side evidence, and do not alter XQ framing or SVCB decoding. The next investigation is the server's anonymous-NK fallback policy. If it is disabled, use only a matching client identity delivered through an authorized provisioning route; the APK-baked private key must not be extracted or reconstructed.
