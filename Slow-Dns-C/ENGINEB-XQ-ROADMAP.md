@@ -875,3 +875,24 @@ Do not change QTYPE/SVCB decoding, DNS framing, XQ counter semantics, or Noise p
 ### Next M2 evidence gate
 
 Resolve whether the active server accepts NK fallback or requires KK app-lock. Then repeat only the live C handshake with the appropriate authorized mode. Success must show server XQ DATA seq=0 carrying the two-byte Noise response prefix, server DATA seq=1 carrying the 48-byte responder Noise flight, C authentication success, smux session open, and an SSH identification banner. Do not proceed to OpenWrt/Passwall integration until those gates pass.
+
+## Authorized Noise_KK live-probe path — 2026-12-28
+
+Run #6 left one important server-side fact unknown: whether the deployed Engine B endpoint accepts anonymous Noise_NK fallback or requires the app-lock Noise_KK identity. The client-side XQ REJECT does not expose that policy, and the repository has no access to the deployed server environment or its logs. A public/source search for the companion strict-mode setting did not reveal the live deployment configuration.
+
+To make the next evidence step executable without changing protocol bytes, commit [f31db9f](https://github.com/winpotatoaja/slowdnsC/commit/f31db9f220b54ffc6e6811a0928e2c84123300e0) updates the existing manual workflow [.github/workflows/engineb-c-live-smux-probe.yml](https://github.com/winpotatoaja/slowdnsC/blob/main/.github/workflows/engineb-c-live-smux-probe.yml):
+
+- Adds a noise_mode choice: nk (still the default) or kk.
+- KK requires the repository Actions secret ENGINEB_CLIENT_STATIC_KEY, containing exactly 64 hexadecimal characters for a matching client static private key supplied through legitimate server/operator provisioning.
+- The workflow writes that value only to a runner-temporary file with mode 0600, passes the file path to the existing C --client-static-key-file option, suppresses the value from logs, and removes the file on exit.
+- NK behavior, the server SERVER_PUBKEY input, the DNS/QTYPE selection, XQ framing, retry logic, and the C runtime are unchanged.
+
+**Security boundary:** ENGINEB_CLIENT_STATIC_KEY is the client identity private key for KK. It is not SERVER_PUBKEY, not the profile slowdnskey, and must not be extracted or reconstructed from the APK. Use KK only with an identity provisioned/authorized by the server operator.
+
+No workflow run was started because the presence and authorization of that separate client identity secret have not been established. The next gate is now explicit:
+
+1. If the server operator confirms anonymous NK fallback is enabled, use the existing NK mode for one controlled live C attempt and preserve the correlated DNS/XQ trace.
+2. If the server requires strict KK, obtain the matching client identity through legitimate provisioning, add it as ENGINEB_CLIENT_STATIC_KEY, and select KK for one live attempt.
+3. If neither server policy nor a legitimately provisioned KK identity is available, M2 remains blocked. Do not repeat the same NK probe, alter XQ/DNS framing, or start M3–M6 work on the assumption that KK is proven to be the cause.
+
+This is workflow capability preparation only. It does not close the M2 live Noise gate or establish server interoperability.
