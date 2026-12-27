@@ -941,3 +941,29 @@ No DNS/QTYPE/XQ/Noise wire bytes, retry policy, path selection or request lifeti
 [Run #9](https://github.com/winpotatoaja/slowdnsC/actions/runs/52153566964) completed with conclusion **success** on source commit `12cd99652a179afd3a017e54dc3ba00081c17534`. All job steps passed: native Engine B XQ + Noise + smux build, AUTO DNS query packet tests, integrated XQ runtime stress/lifecycle, and smux v2 C-to-reference-Go interoperability. The logs contain `Engine B XQ DNS query packet tests: PASS`, `ENGINEB_XQ_RUNTIME_STRESS_OK`, and `smux v2 C/Go interoperability: PASS`. A Go dependency-cache restore warning appeared because the repository has no `go.sum`; it was non-fatal and the Go reference toolchain/interoperability step succeeded.
 
 This confirms the trace additions compile and do not break the integrated host checks. It does not execute a live DNS session, so no `RX_UDP` or `DNS_EXPIRE` runtime trace exists yet. The next diagnostic remains one manual live C probe with `SC_XQ_TRACE=1`, selector `1F`, the same active suffix/server public key, resolver `1.1.1.1`, one path, and Noise NK as the controlled baseline. The sole purpose is to observe raw UDP arrival and request expiry around DATA seq=1; it is not intended to retest protocol interoperability or imply that NK is known to be accepted. The manual workflow has not been dispatched.
+
+
+## Live C telemetry result — Run #52154115921 (2026-12-28)
+
+[Run #52154115921](https://github.com/winpotatoaja/slowdnsC/actions/runs/52154115921) completed with failure at the live Noise stage. Its source head was the telemetry/documentation commit `395b11d116eafbaebe06eac59603c40879ff6d95`. Profile input validation, the native C runtime build, and the DNS preflight all passed. It used suffix `ns-sgt.vipreem.my.id`, record selector `1F` / QTYPE 64 SVCB, resolver `1.1.1.1`, one UDP path, and Noise NK.
+
+### Correlated raw receive facts
+
+- DNS ID 1 (initial control, counter 1) was observed at `RX_UDP`, decoded as a valid XQ control response, and opened the gate.
+- DNS ID 2 (DATA seq=0, counter 2, payload `00 30`) was observed at `RX_UDP`, decoded as XQ ACK=1.
+- DNS ID 3 (initial DATA seq=1, counter 3, 48-byte Noise message 1) was sent successfully by the C socket, but **no `RX_UDP` event for DNS ID 3 appears before the session was stopped**.
+- About 1.6 seconds later, C emitted DNS ID 4 as a tail-probe/retransmission of DATA seq=1 (counter 4, same 48-byte payload). DNS ID 4 reached the socket and was decoded as a valid DNS/SVCB response containing XQ REJECT `0x04`; the client stopped before Noise authentication.
+- No `DNS_EXPIRE` event for DNS ID 3 appears because the terminal REJECT for ID 4 stopped the tunnel before the original 3-second DNS correlation deadline. Therefore this run does not establish that ID 3 never would have received a response; it establishes only that no response arrived at the C UDP socket during the interval before ID 4's REJECT.
+
+The `dig +trace` preflight also reached the delegated authoritative nameserver `sgt.vipreem.my.id` at `129.226.95.101:53` (received the delegation response from that address). The C live session itself still used recursive resolver `1.1.1.1:53`.
+
+### Interpretation and next discriminator
+
+The new trace closes the earlier observability gap. The failure is not a local SVCB decode failure for the ID 4 response: raw UDP arrival, successful DNS decode, and XQ REJECT parsing are all visible. The missing ID 3 datagram leaves a timing ambiguity: it may be lost/delayed on the recursive resolver path, or the endpoint may not answer the first NK Noise-body request; the later tail-probe receives a terminal REJECT. The REJECT remains generic and does not prove strict App-Lock/KK by itself.
+
+Before changing retry or XQ behavior, run one controlled live C comparison against the **delegated authoritative DNS server** `129.226.95.101` as the resolver, keeping the same suffix, QTYPE 1F, single path, server key, and NK mode. The +trace result proves this IP answered the delegation query, but does not yet prove direct Engine B SVCB requests will be accepted. This one-path direct-authority probe separates the recursive-resolver path from endpoint behavior:
+- If DNS ID 3 receives a server XQ/Noise response directly, investigate the recursive resolver path/delay.
+- If DNS ID 3 is still silent and a later request receives REJECT, the issue is at or beyond the authoritative Engine B endpoint; obtain server-side App-Lock/XQ logs or confirmation before trying KK.
+- If ID 3 itself returns REJECT, that is direct evidence that the endpoint rejects the initial NK Noise-body packet, though the server's precise reason still requires operator logs/policy confirmation.
+
+No XQ/DNS/Noise source behavior was changed as a result of this run. M2 remains blocked; no smux or SSH live gate is passed.
