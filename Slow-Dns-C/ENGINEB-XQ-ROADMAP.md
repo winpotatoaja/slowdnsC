@@ -1049,3 +1049,27 @@ Interpretation once completed:
 - A local KK pass does not establish the authorized app identity or server App-Lock configuration.
 
 No C source, DNS/XQ wire format, Noise pattern, resolver behavior, retry policy, or live workflow was changed by this commit. The direct-authority Run #10 result remains unchanged, and M2 stays blocked pending this new validation plus server-side evidence if the C Noise NK oracle passes.
+
+
+### Noise reference interoperability result — Run #10 (2026-12-28)
+
+[Run #10 — 52155674054](https://github.com/winpotatoaja/slowdnsC/actions/runs/52155674054) completed with conclusion **success** on commit `a345e67d5a2e8fab39c9c9d63569971dcda6c271`. Every job step passed.
+
+Relevant independent reference results:
+- `Noise NK C/flynn-noise v1.0.0 interoperability: PASS`
+- `Noise KK C/flynn-noise v1.0.0 interoperability: PASS`
+- `Engine B XQ DNS query packet tests: PASS`
+- `ENGINEB_XQ_RUNTIME_STRESS_OK`, including resolver-path/timeout/fallback, bounded queue backpressure/recovery, and shutdown checks.
+- `smux v2 C/Go interoperability: PASS`
+
+Both Noise tests exercised the existing C Noise implementation against independent Go `github.com/flynn/noise` responders over loopback TCP, including handshake and encrypted record round-trip. The KK oracle uses an ephemeral test-only client identity; it does not use the APK-baked identity and does not prove that the deployed Engine B server is provisioned to accept that identity.
+
+### Updated interpretation
+
+This result establishes that the C implementation's Noise NK and KK handshake state machines, 48-byte empty-payload first flights, length-prefixed stream adapter, and encrypted record transport are interoperable with the independent reference implementation in the tested environment. The direct-authority live Run #10 still failed at the same XQ seq=1 boundary. Therefore, the current evidence does not support changing the C Noise cryptography or message framing as a generic fix.
+
+The remaining live issue is deployment/session-specific: the authoritative Engine B endpoint acknowledges the separate two-byte length-prefix DATA frame, but its subsequent 48-byte Noise body request has no observed initial response and the retry receives generic XQ REJECT. Candidate server-side causes remain App-Lock/client admission, session or ClientID handling, XQ receive/reassembly state, and endpoint-specific policy/configuration. These cannot be distinguished from the client-side generic REJECT alone.
+
+**Next action:** do not repeat the same resolver variations or alter C Noise/XQ wire behavior. Obtain server-side logs for the tested ClientID/time window, including whether DATA seq=1 was received, whether its 48-byte body was reassembled into a complete Noise first message, and the exact XQ rejection/admission reason. Confirm whether `SLOWDNS_APP_LOCK` is enabled and whether the running server has the matching app public key. Only use KK for the live endpoint when the corresponding client private identity is provisioned and authorized by the operator. If NK fallback is confirmed enabled, inspect server XQ/Noise logs for the seq=1 receive path rather than assuming the problem is an NK/KK mismatch.
+
+The successful source-integrated run validates the client locally; it does not pass live M2. No live authentication, smux session, or SSH banner has been demonstrated. M2 remains blocked pending server-side evidence or authorized identity provisioning.
