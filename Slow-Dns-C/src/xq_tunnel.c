@@ -1501,7 +1501,7 @@ static size_t sd_xq_pipeline_refresh(
                         (unsigned int)request->dns_id, request->has_data,
                         (unsigned int)request->sequence,
                         (unsigned long long)(age_ns / UINT64_C(1000000)),
-                        (unsigned int)sd_xq_request_sent_mask(request));
+                        (unsigned long long)(age_ns / UINT64_C(1000000)));
             }
             sd_xq_tunnel_add_pending_send_work(t, 1u);
             sd_xq_pipeline_request_release(request);
