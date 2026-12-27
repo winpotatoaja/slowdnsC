@@ -290,3 +290,40 @@ Do not extract, reconstruct, expose, or reuse the official app's private identit
 - No further random KK key trials are useful; each new random key would still be unknown to a server that pins one identity.
 - Because the user has client-only access, a server operator must either permit NK fallback or authorize a separately generated C public key. If neither is offered, an independent C client cannot authenticate to a server that strictly pins the official app identity.
 - No production C protocol or key-generation code was changed. The generated-identity workflow is manual-only (`workflow_dispatch`).
+
+
+## C-side AppLock call-graph audit — 2026-12-28
+
+A fresh read of the current `main` source confirms that the Engine B C client already has the complete *client-side API path* for a separately authorized Noise_KK identity. This is a source audit; no application private-key bytes or obfuscation arrays were read, copied, printed, or stored.
+
+### Official client identity selection
+
+The companion source snapshot at commit `b1d0604eddaaf8c112af214d0c836a8f79e19414`, file `noise/sc_applock.go`, documents this control flow:
+
+1. The native build injects an app static keypair; the private half is stored as XOR-obfuscated build material.
+2. The client-side helper reconstructs an in-memory private-key buffer from that build material.
+3. `SetClientAppLock(true)` only enables the client lock when the reconstructed private key has the Curve25519 key length (32 bytes).
+4. `scClientStaticKeypair()` returns the pair only when the lock is enabled and both private/public halves have the required length.
+5. `NewClient` uses Noise_KK when that pair is returned; otherwise its initial pattern remains Noise_NK.
+
+This confirms that the application uses a build-time static identity when the gate succeeds; it does not generate a new client static identity for each session. The app's signer/sandbox checks gate local use of that identity. The server authenticates possession of the matching static private key through Noise, not the Android signing certificate itself.
+
+### Existing C client path
+
+The corresponding path in the current `winpotatoaja/slowdnsC` `main` branch is already wired:
+
+- `src/engineb_xq_probe.c:read_client_static_key_file()` opens the supplied key file with `O_CLOEXEC` and `O_NOFOLLOW` where supported, requires a regular file with no group/other permission bits, accepts 32 raw bytes or 64 hexadecimal characters, and clears temporary buffers.
+- The CLI requires `--noise-mode kk` and `--client-static-key-file PATH` together. It does not accept the key in argv and does not accept the file in NK mode.
+- The KK branch calls `sd_engineb_xq_session_open_kk_with_timeout()`.
+- `src/engineb_xq_session.c` copies the caller key into the handshake worker, calls `sd_noise_client_handshake_kk()`, and clears the worker's private-key copy after completion.
+- `src/noise.c` derives the client static public key from the supplied private key. It computes the KK `es` and `ss` contributions for message 1; after receiving message 2 it processes `ee` and `se`, then verifies the responder AEAD tag. Only a successful Noise handshake is handed to `sd_smux_session_open_transport()`.
+
+The 48-byte first Noise message is expected for an empty KK payload: the static keys are KK pre-messages and are not transmitted as extra message bytes. Consequently, a 48-byte M1 or an XQ ACK alone cannot establish that the server accepted the client identity.
+
+### Test interpretation and next gate
+
+The C/Go Noise_KK reference-oracle round-trip already passed in the prior local validation. The fresh generated-identity live probe [Run #52184210480](https://github.com/winpotatoaja/slowdnsC/actions/runs/52184210480) sent a real KK M1 but received XQ REJECT before a responder Noise message. Because that generated public identity was not provisioned on the target server, this result is not a valid test of whether the C KK implementation is correct or whether the server's strict AppLock setting is enabled.
+
+No additional C key loader or KK handshake code is indicated by this audit. Do not repeat random live KK attempts. The meaningful next test is an integrated local/reference XQ responder configured with the public half of a newly generated *test-only* client keypair; this can validate KK over the XQ stream and the subsequent smux handoff. Passing that local test would still not replace the real-server gate. A real-server KK attempt requires the operator to authorize the C client's public key (or to confirm/configure anonymous NK fallback).
+
+The profile's `slowdnskey` remains the **server** Noise public key. It cannot serve as, or derive, the client's static private identity.
