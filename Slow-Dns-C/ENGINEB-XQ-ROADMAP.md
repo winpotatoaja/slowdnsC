@@ -843,3 +843,35 @@ The initial control-first gate and primary DATA hold were added in [`a1e830ec`](
 The earlier instrumentation and one-path workflow remain active: resolver default `1.1.1.1`, `--paths 1`, `SC_XQ_TRACE=1`, with the transient ClientID redacted. The next run must show `XQTRACE TX_CONTROL` (counter 1, no DATA), a valid `XQTRACE RX_XQ` control response, `XQTRACE GATE_OPEN`, then DATA seq=0 carrying `00 30` (counter 2). Only after that should the body appear as DATA seq=1 (counter 3).
 
 **Validation status:** source and workflow changes are committed to `main`; no build or live-server run has yet exercised this correction. The next integrated one-resolver/one-path probe is the M2 C gate. Do not proceed to OpenWrt/Passwall integration until the live Noise, smux and SSH-banner gates pass.
+
+
+## Run #6 — control-first gate passes; DATA seq=1 receives XQ REJECT (2026-12-27)
+
+[Run #6](https://github.com/winpotatoaja/slowdnsC/actions/runs/52141846186) executed commit `950b7a8beeb274b7aa0584b191eb346da57e17a3` after the control-first correction. It used the same active suffix `ns-sgt.vipreem.my.id`, alias `1F` / QTYPE 64 SVCB, one resolver (`1.1.1.1`), and one persistent UDP path. Input validation, the integrated Engine B C runtime build, and the 1F DNS preflight completed successfully.
+
+The apex NS/A/SOA diagnostics returned NXDOMAIN, but those are informational lookups only and do not gate the normal `0.<suffix>` carrier. The delegation trace reached the child nameserver `sgt.vipreem.my.id` at `129.226.95.101`. More importantly, the actual runtime's correlated carrier responses were NOERROR with one SVCB answer.
+
+### Live XQ sequence observed
+
+| C → server / server → C | Result |
+|---|---|
+| Control, DNS ID 1, counter 1, flags `0x10`, no DATA | Server returned a valid control XQ response; C opened `GATE_OPEN`. |
+| DATA seq=0, DNS ID 2, counter 2, payload `00 30` | Server returned valid XQ ACK=1. |
+| DATA seq=1, DNS ID 3, counter 3, 48-byte payload | No correlated DNS response for this transaction appears in the captured job log before the retry. |
+| DATA seq=1 retry/tail probe, DNS ID 4, counter 4 | DNS response was NOERROR with one SVCB answer, but its decoded XQ packet carried REJECT flag `0x04`. |
+
+The C client then failed while reading the responder Noise message. The tunnel stopped on XQ REJECT before Noise authentication, smux startup, or SSH banner exchange.
+
+**M2 progress:** the control-only preamble and the separate two-byte Noise prefix are now live-validated against the active Engine B endpoint. The former seq=0 rejection boundary is resolved. The remaining live boundary is the 48-byte Noise message body at DATA seq=1.
+
+### Noise identity finding and limits
+
+The repository's APK static analysis establishes that the normal XQ path in 1FTunnel v0.7.26 build 152 calls `SetClientAppLock(true)` and selects Noise_KK when the baked application identity is available. That 32-byte client static identity is separate from the profile's `slowdnskey` (the server public key); it is not present in the SSH SlowDNS profile. Run #6's C probe explicitly used profile-only Noise_NK.
+
+This makes an NK-versus-KK/app-lock policy mismatch the leading hypothesis for the seq=1 rejection. It is not yet proven: XQ REJECT is a terminal generic response and does not expose the server's reason; the first DNS transaction for seq=1 has no correlated response in the job log, and the REJECT arrived on its retry. A server-side log or a controlled test using a legitimately provisioned, authorized KK identity would distinguish strict app-lock from other server/XQ rejection causes. The companion server source supports an NK compatibility fallback unless strict app-lock is enabled, but the deployed server's `SLOWDNS_APP_LOCK` setting is unknown.
+
+Do not change QTYPE/SVCB decoding, DNS framing, XQ counter semantics, or Noise prefix/body boundaries based on this result. Do not copy `SERVER_PUBKEY` into a client-private-key input or extract/reconstruct the APK-baked identity. A profile-only C client can interoperate only if the server accepts the anonymous NK compatibility path; a strict KK deployment requires an authorized client identity provisioned through a legitimate channel.
+
+### Next M2 evidence gate
+
+Resolve whether the active server accepts NK fallback or requires KK app-lock. Then repeat only the live C handshake with the appropriate authorized mode. Success must show server XQ DATA seq=0 carrying the two-byte Noise response prefix, server DATA seq=1 carrying the 48-byte responder Noise flight, C authentication success, smux session open, and an SSH identification banner. Do not proceed to OpenWrt/Passwall integration until those gates pass.
