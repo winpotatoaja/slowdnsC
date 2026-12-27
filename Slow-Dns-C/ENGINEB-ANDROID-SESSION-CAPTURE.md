@@ -295,3 +295,14 @@ Follow-up changes in commits `4dd600f00a6a17c40cae807dab076cd020a3e57f` and `9e4
 4. Keep the key outside the upload directory, suppress its value, and delete the device-side and runner-side temporary copies after the C probe.
 
 The existing run uses the older checked-out script revision and cannot benefit from these later commits. It must be cancelled before the next attempt. No C production source or protocol framing was changed. The next valid run must show `native_pubkey_capture=success`, then execute the exact-key C NK step.
+
+
+## Profile public key supplied directly; Android key capture retired for this probe — 2026-12-28
+
+The user supplied the full test profile directly, including its `slowdnskey` field. The 64-hex `slowdnskey` is the server public key needed by the existing C NK live probe; there is no need to launch Android solely to observe `libdnstt.so -pubkey`. Only that public-key field was copied into `Slow-Dns-C/testdata/engineb-profile-server-pubkey.hex`. SSH username/password were not copied into the repository, workflow, log or artifact.
+
+The Android capture workflow's `native_pubkey_capture=not_found` output means its process monitor did not observe a native process command line containing the public key during that attempt. It does not invalidate the user-supplied profile key or require another Android capture. The former Android-only exact-key handoff is no longer the blocker for this C NK probe.
+
+A separate C-only workflow was added: [Engine B C live NK probe with supplied profile server key](https://github.com/winpotatoaja/slowdnsC/actions/workflows/engineb-c-live-profile-key.yml). Run [#1 / 52172585606](https://github.com/winpotatoaja/slowdnsC/actions/runs/52172585606) was started against direct authority `129.226.95.101:53`, profile suffix `ns-sgt.vipreem.my.id`, QTYPE `1F`, one path, Noise NK. The C probe reports whether Noise authenticates, smux becomes active, and an SSH server identification banner is received. This phase intentionally does not use SSH credentials or attempt SSH account login. Key values are masked in Actions output and are not copied into artifacts.
+
+The workflow is manual-only after the trigger commit. No C production implementation or protocol framing was changed for this key-source correction.
