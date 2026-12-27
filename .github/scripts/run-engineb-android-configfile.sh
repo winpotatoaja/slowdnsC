@@ -95,7 +95,20 @@ ui_snapshot() {
   fi
   if ! adb_bounded 30 pull "$remote" "$raw" > "$OUT_DIR/$tag-pull.txt" 2>&1; then
     echo "ui_snapshot_pull_failed tag=$tag"
-    return 1
+  fi
+  # The ADB sync pull can fail on a slow or freshly restarted ARM64 guest even
+  # when uiautomator successfully wrote the hierarchy. Read that same file via
+  # exec-out as a transport fallback; do not lose the onboarding/import screen.
+  if [[ ! -s "$raw" ]]; then
+    if adb_bounded 30 exec-out cat "$remote" > "$raw" 2> "$OUT_DIR/$tag-exec-out.txt" &&
+       [[ -s "$raw" ]]; then
+      echo "ui_snapshot_transport_fallback=exec_out tag=$tag"
+    else
+      echo "ui_snapshot_exec_out_failed tag=$tag"
+      adb_bounded 10 shell ls -l "$remote" > "$OUT_DIR/$tag-remote-file.txt" 2>&1 || true
+      cat "$OUT_DIR/$tag-exec-out.txt" 2>/dev/null || true
+      return 1
+    fi
   fi
   if [[ ! -s "$raw" ]]; then
     echo "ui_snapshot_raw_xml_missing tag=$tag"
@@ -583,6 +596,36 @@ open(sys.argv[2],"w",encoding="utf-8").write(s)
 PY
   rm -f "$RUNNER_TEMP/connectivity.raw"
   collect_postmortem
+}
+collect_import_ui_diagnostics() {
+  {
+    echo "== focused window =="
+    adb_bounded 20 shell dumpsys window windows 2>&1 |
+      grep -E 'mCurrentFocus|mFocusedApp|Window #[0-9]+' || true
+    echo
+    echo "== resumed activity =="
+    adb_bounded 20 shell dumpsys activity activities 2>&1 |
+      grep -E 'mResumedActivity|topResumedActivity|ResumedActivity' || true
+    echo
+    echo "== last ANR =="
+    adb_bounded 20 shell dumpsys activity lastanr 2>&1 || true
+    echo
+    echo "== 1FTunnel process =="
+    adb_bounded 10 shell pidof com.oneftunnel.app 2>&1 || true
+    echo
+    echo "== staged native backup metadata only =="
+    adb_bounded 10 shell ls -lZ "$ANDROID_CONFIG" 2>&1 || true
+    adb_bounded 10 shell sha256sum "$ANDROID_CONFIG" 2>&1 || true
+    echo
+    echo "== import intent result =="
+    cat "$OUT_DIR/native-backup-import-intent.txt" 2>/dev/null || true
+    echo
+    echo "== recent application/import errors =="
+    adb_bounded 30 shell logcat -b all -d -t 5000 -v threadtime 2>&1 |
+      grep -Ei 'com\.oneftunnel\.app|FileUri|Permission Denial|SecurityException|AndroidRuntime|ANR|ActivityTaskManager|ActivityManager|1FTunnel|import|backup' |
+      tail -n 1200 || true
+  } > "$OUT_DIR/native-import-ui-diagnostics.txt" 2>&1
+  echo "native_import_ui_diagnostics_captured=true"
 }
 ANR_RECOVERY_COUNT=0
 dismiss_android_anr() {
@@ -1529,17 +1572,58 @@ if ! adb -s "$SERIAL" shell am start -W -n com.oneftunnel.app/.MainActivity > "$
 fi
 sleep 5
 dismiss_android_anr || true
-ui_snapshot first-launch-window || true
-# Keep the one-time first-run language selection from run #18. The import
-# ACTION_VIEW must be sent only after this optional onboarding screen is gone.
-if grep -Fq 'languageIndonesianButton' "$OUT_DIR/first-launch-window.xml" 2>/dev/null; then
+
+# Complete the same first-run language screen that run #18 handled before
+# sending ACTION_VIEW. If its hierarchy cannot be read, do not send an import
+# intent into an uninitialized MainActivity and then discard it during ANR recovery.
+FIRST_LAUNCH_READY=false
+FIRST_LAUNCH_TAG=""
+for attempt in $(seq 1 3); do
+  TAG="first-launch-window-$attempt"
+  if ui_snapshot "$TAG"; then
+    FIRST_LAUNCH_TAG="$TAG"
+    FIRST_LAUNCH_READY=true
+    break
+  fi
+  sleep 3
+done
+if [[ "$FIRST_LAUNCH_READY" != "true" ]]; then
+  collect_import_ui_diagnostics
+  echo "::error::Could not inspect 1FTunnel's first-run UI; refusing to send the native backup intent before onboarding is resolved."
+  exit 9
+fi
+
+if grep -Fq 'languageIndonesianButton' "$OUT_DIR/$FIRST_LAUNCH_TAG.xml"; then
   echo "android_language_selection_visible=true"
-  ui_tap id languageIndonesianButton first-launch-window || {
+  ui_tap id languageIndonesianButton "$FIRST_LAUNCH_TAG" || {
+    collect_import_ui_diagnostics
     echo "::error::Could not select Indonesian on the first-run screen."
     exit 9
   }
   sleep 4
-  ui_snapshot after-language-selection || true
+  LANGUAGE_SELECTION_CLEARED=false
+  for attempt in $(seq 1 3); do
+    if ui_snapshot after-language-selection; then
+      if ! grep -Fq 'languageIndonesianButton' "$OUT_DIR/after-language-selection.xml" &&
+         grep -Fq 'com.oneftunnel.app:id/mainRoot' "$OUT_DIR/after-language-selection.xml"; then
+        LANGUAGE_SELECTION_CLEARED=true
+        break
+      fi
+    fi
+    sleep 3
+  done
+  if [[ "$LANGUAGE_SELECTION_CLEARED" != "true" ]]; then
+    collect_import_ui_diagnostics
+    echo "::error::1FTunnel's first-run language screen did not transition to its main UI."
+    exit 9
+  fi
+  echo "android_first_run_onboarding_completed=true"
+elif ! grep -Fq 'com.oneftunnel.app:id/mainRoot' "$OUT_DIR/$FIRST_LAUNCH_TAG.xml"; then
+  collect_import_ui_diagnostics
+  echo "::error::1FTunnel first-run UI is neither the language screen nor the main screen; refusing to send the backup intent."
+  exit 9
+else
+  echo "android_first_run_onboarding_completed=already_done"
 fi
 
 # Stage the native backup inside 1FTunnel's private app sandbox, not shared Downloads.
@@ -1643,44 +1727,104 @@ if ! adb_bounded 35 shell am start -W -n com.oneftunnel.app/.MainActivity \
   exit 11
 fi
 echo "native_backup_view_intent_sent=true"
-sleep 8
-dismiss_android_anr || true
-ui_snapshot native-backup-import-result || true
-if grep -Eiq 'Import password is required|password required|kata sandi|masukkan password|kata sandi impor' \
-    "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null; then
+
+# Do not close/relaunch 1FTunnel while its ACTION_VIEW import is in progress:
+# doing so would replace the backup intent with a plain MainActivity launch.
+# If Android raises an ANR dialog during TCG processing, choose Wait so the
+# original activity and its import intent remain alive, then keep polling.
+IMPORT_UI_SEEN=false
+IMPORT_ANR_WAIT_COUNT=0
+IMPORT_PASSWORD_REQUIRED=false
+for attempt in $(seq 1 18); do
+  sleep 5
+  if ! ui_snapshot native-backup-import-result; then
+    echo "native_import_ui_snapshot_retry=$attempt"
+    continue
+  fi
+  IMPORT_UI_SEEN=true
+
+  if grep -Eq 'android:id/aerr_wait' "$OUT_DIR/native-backup-import-result.xml"; then
+    IMPORT_ANR_WAIT_COUNT=$((IMPORT_ANR_WAIT_COUNT + 1))
+    echo "android_anr_during_native_import=true attempt=$IMPORT_ANR_WAIT_COUNT"
+    adb_bounded 20 shell dumpsys activity lastanr > "$OUT_DIR/native-import-last-anr-$IMPORT_ANR_WAIT_COUNT.txt" 2>&1 || true
+    if ui_tap id 'android:id/aerr_wait' native-backup-import-result; then
+      echo "native_import_anr_wait_selected=true"
+      sleep 10
+      continue
+    fi
+    echo "native_import_anr_wait_selected=false"
+    collect_import_ui_diagnostics
+    break
+  fi
+
+  if grep -Eq 'android:id/aerr_close' "$OUT_DIR/native-backup-import-result.xml"; then
+    # Never close/relaunch here: it discards the ACTION_VIEW payload.
+    echo "native_import_anr_close_only_dialog=true"
+    collect_import_ui_diagnostics
+    break
+  fi
+
+  if grep -Eiq 'Import password is required|password required|kata sandi|masukkan password|kata sandi impor' \
+      "$OUT_DIR/native-backup-import-result.xml"; then
+    IMPORT_PASSWORD_REQUIRED=true
+    break
+  fi
+
+  if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/native-backup-import-result.xml"; then
+    break
+  fi
+
+  # Handle an app-level Import/Restore confirmation only when it is actually
+  # visible; avoid blindly tapping labels against a stale or unrelated screen.
+  for action_label in Import Impor Restore Pulihkan; do
+    if grep -Fqi "$action_label" "$OUT_DIR/native-backup-import-result.xml"; then
+      if ui_tap contains "$action_label" native-backup-import-result; then
+        echo "native_backup_confirmation_tapped=$action_label"
+        sleep 4
+        break
+      fi
+    fi
+  done
+done
+
+if [[ "$IMPORT_PASSWORD_REQUIRED" == "true" ]]; then
   echo "config_import_state=password_required" | tee "$OUT_DIR/profile-import-result.txt"
   echo "::error::The native backup requires an import password."
   exit 12
 fi
 
-# Complete the app-level Import/Restore confirmation if it is presented.
-for action_label in Import Impor Restore Pulihkan; do
-  if ! grep -Fq "$CONFIG_LABEL" "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null; then
-    if ui_tap contains "$action_label" native-backup-import-result; then
-      sleep 3
-      ui_snapshot native-backup-import-result || true
-    fi
-  fi
-done
+if [[ "$IMPORT_UI_SEEN" != "true" ]]; then
+  collect_import_ui_diagnostics
+  echo "config_import_state=import_ui_unavailable" | tee "$OUT_DIR/profile-import-result.txt"
+  echo "::error::The import UI could not be read after ACTION_VIEW; the app was not restarted so the intent was preserved."
+  exit 13
+fi
 
 PROFILE_READY_TAG=""
-if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/native-backup-import-result.xml" 2>/dev/null; then
+if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/native-backup-import-result.xml"; then
   PROFILE_READY_TAG="native-backup-import-result"
 else
-  # The profile may be saved but visible only in the home profile selector.
-  if ui_tap id configSpinner native-backup-import-result; then
+  # The profile may be persisted but visible only in the home profile selector.
+  if ui_tap id nav_home native-backup-import-result; then
     sleep 2
-    ui_snapshot config-spinner || true
-    if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/config-spinner.xml" 2>/dev/null; then
-      ui_tap contains "$CONFIG_LABEL" config-spinner
+    ui_snapshot home-after-import || true
+    if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/home-after-import.xml" 2>/dev/null; then
+      PROFILE_READY_TAG="home-after-import"
+    elif ui_tap id configSpinner home-after-import; then
       sleep 2
-      ui_snapshot home-profile-selected || true
-      PROFILE_READY_TAG="home-profile-selected"
+      ui_snapshot config-spinner || true
+      if grep -Fq "$CONFIG_LABEL" "$OUT_DIR/config-spinner.xml" 2>/dev/null; then
+        ui_tap contains "$CONFIG_LABEL" config-spinner
+        sleep 2
+        ui_snapshot home-profile-selected || true
+        PROFILE_READY_TAG="home-profile-selected"
+      fi
     fi
   fi
 fi
 
 if [[ -z "$PROFILE_READY_TAG" ]]; then
+  collect_import_ui_diagnostics
   echo "config_import_state=profile_not_found_in_app_storage" | tee "$OUT_DIR/profile-import-result.txt"
   echo "connect_skipped=import_not_confirmed" | tee -a "$OUT_DIR/profile-import-result.txt"
   exit 13
