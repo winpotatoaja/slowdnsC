@@ -1796,6 +1796,23 @@ static int sd_xq_pipeline_send_control(sd_xq_tunnel *t,
         return -1;
     }
 
+    if (t->diagnostic_trace) {
+        for (i = 0u; i < t->path_count; ++i) {
+            if (request.sent_mask[i] != 0u) {
+                char peer[160];
+                sd_xq_peer_text(t->paths[i].fd, peer, sizeof(peer));
+                fprintf(stderr,
+                        "XQTRACE TX_CONTROL mono_ns=%llu dns_id=%u path=%zu peer=%s qtype=%u flags=0x%02x counter=%u ack=%u xq_len=%zu query_len=%zu\\n",
+                        (unsigned long long)now_ns, (unsigned int)dns_id,
+                        i, peer, (unsigned int)t->qtype,
+                        (unsigned int)wire[0],
+                        (unsigned int)t->packet_counter,
+                        (unsigned int)t->receiver.next_expected,
+                        wire_len, query_len);
+            }
+        }
+    }
+
     request.dns_id = dns_id;
     request.has_data = 0;
     request.sent_at_ns = now_ns;
@@ -2595,16 +2612,11 @@ sd_xq_tunnel *sd_xq_tunnel_open(const char *resolvers_csv,
         goto fail;
     }
     if (t->diagnostic_trace) {
-        size_t client_index;
-        char client_id_hex[17];
-        for (client_index = 0u; client_index < sizeof(t->client_id); ++client_index) {
-            (void)snprintf(client_id_hex + client_index * 2u,
-                           sizeof(client_id_hex) - client_index * 2u,
-                           "%02x", (unsigned int)t->client_id[client_index]);
-        }
+        const char *device_tag = getenv("SC_DEVICE_TAG");
         fprintf(stderr,
-                "XQTRACE SESSION mono_ns=%llu client_id=%s qtype=%u single_flight=%s maxout=%zu\n",
-                (unsigned long long)sd_xq_now_ns(), client_id_hex,
+                "XQTRACE SESSION mono_ns=%llu client_id=redacted device_tag_present=%s qtype=%u single_flight=%s maxout=%zu\\n",
+                (unsigned long long)sd_xq_now_ns(),
+                device_tag != NULL && *device_tag != '\\0' ? "yes" : "no",
                 (unsigned int)t->qtype,
                 t->diagnostic_single_flight ? "yes" : "no",
                 t->maxout_bytes);
