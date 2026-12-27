@@ -1,0 +1,1 @@
+Temporary, narrowly scoped trigger for the manually authorized Engine B Android exact-server-key parity test. This marker is not consumed by the application or runtime.
