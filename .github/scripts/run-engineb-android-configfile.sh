@@ -774,7 +774,7 @@ for attempt in $(seq 1 30); do
   sleep 1
 done
 if [[ "$ADB_ROOT_READY" != "true" ]]; then
-  echo "adb_root_uid=\${ROOT_UID:-unavailable}"
+  echo "adb_root_uid=$ROOT_UID"
   echo "::error::adbd restarted but adb shell did not become uid 0 before storage verification."
   exit 17
 fi
