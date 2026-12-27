@@ -1109,3 +1109,32 @@ The C NK/KK local reference tests pass, and the DNS/XQ envelope and packet seque
 Do not change C XQ/Noise framing or run another identical NK resolver probe. The only useful next gate is server/operator confirmation of `SLOWDNS_APP_LOCK` and the server's app public key, plus the exact XQ/Noise server log for the direct-authority seq=1 attempt. If strict KK is active, the matching client identity must come from an authorized provisioning channel; never extract/reconstruct it from the APK. If NK fallback is enabled, investigate the server's receive/reassembly/admission path for seq=1.
 
 M2 remains blocked pending one of those server-side facts or authorized KK provisioning. No C source, live workflow, or production integration was changed by this PCAP audit.
+
+
+## Run #70 runtime precondition audit and C KK path readiness — 2026-12-28
+
+The complete official Android diagnostics artifact and current C KK workflow/source path were audited after the packet-parity comparison.
+
+### Android runtime conclusion
+
+Run #70 reports app UID `10148` and Package Manager path `/mnt/expand/<adopted-volume>/app/.../base.apk`. These satisfy the first two visible prerequisites in the inspected `scOwnsSandbox()` gate (`uid >= 10000` and `/mnt/expand/` prefix). The native ARM64 `libdnstt.so` process was launched, and the official XQ session reached SSH authentication.
+
+The artifact does not log the final signer/ownership validation result, the return value of `scOwnsSandbox()`, whether `scAppPrivkey()` returned a valid key, or the actual selected Noise pattern. Therefore the statement “Run #70 definitely used KK” remains unproven. KK is plausible from the path and call-site analysis, but must not be treated as confirmed.
+
+### C session path conclusion
+
+The existing code already provides the complete authorized KK path:
+- `sd_engineb_xq_session_open_kk_with_timeout()` invokes `sd_noise_client_handshake_kk()` over the actual XQ byte stream, then opens smux v2 over the resulting Noise transport.
+- The live probe accepts KK identity through a separate private key file; it does not put the secret in argv, enforces restrictive file permissions, and cleanses the in-memory key buffer.
+- The manual live workflow already supports `noise_mode=kk`. The `ENGINEB_CLIENT_STATIC_KEY` Actions secret is placed in a temporary file with mode 0600, unset from the environment, never logged, and removed with an EXIT trap.
+- Source-integrated Run #10 passed the local Noise KK C-to-reference-Go handshake and encrypted record round trip.
+
+No new implementation or workflow change is necessary to run KK once an authorized identity is provisioned. Local oracle PASS is not live server acceptance.
+
+### M2 next gate
+
+Do not repeat the same NK probe, change the XQ carrier/framing, or infer KK solely from the 48-byte flight length. M2 needs one of:
+1. The active server operator confirms `SLOWDNS_APP_LOCK` mode and matching app public-key availability, and supplies an authorized C client identity if strict KK is required; or
+2. The operator confirms NK fallback is enabled, then supplies server-side receive/reassembly/admission logs for the direct-authority DATA seq=1 transaction so the XQ-side rejection can be diagnosed.
+
+Run #70 Android artifact is sufficient to confirm the official client reached SSH authentication; it is not sufficient to identify the exact Noise pattern. No APK private key or obfuscation material was extracted or reconstructed. M2 remains blocked pending the external server facts or authorized key provisioning.
