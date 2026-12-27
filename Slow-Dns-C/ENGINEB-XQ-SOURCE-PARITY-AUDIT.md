@@ -24,6 +24,7 @@ Status meanings:
 - **MISMATCH** — the current C execution path differs from a confirmed target behavior.
 - **NOT IMPLEMENTED** — the required capability is absent from the current Engine B execution path.
 - **UNKNOWN** — C behavior is known, but available native evidence is insufficient to assert parity.
+- **IMPLEMENTED — LIVE VALIDATION PENDING** — a source correction is present, but the integrated live Engine B path has not yet verified it.
 
 | Boundary | Status | C source evidence | Finding / required action |
 |---|---|---|---|
@@ -32,6 +33,7 @@ Status meanings:
 | Stream read and Noise read-exact semantics | **MATCH** | `src/xq_tunnel.c`: `sd_xq_tunnel_read_bytes()`; `src/xq_receiver.c`: `sd_xq_receiver_read()`; `src/noise.c`: `read_all()`, `read_msg()`, `sd_noise_read()` | XQ exposes contiguous reassembled stream bytes; Noise loops until its prefix/body lengths are satisfied. No message-boundary guarantee is assumed from a single read. |
 | Persistent UDP path pool | **MATCH** | `src/xq_tunnel.c`: `sd_xq_open_one_path()`, `sd_xq_parse_resolvers()`, `sd_xq_udp_path_reader_main()`, `sd_xq_tunnel_open()` | UDP sockets are opened once and retained. A reader worker is started per configured path; one dispatcher serializes DNS/XQ state and a sender pump schedules outbound traffic. |
 | DNS-ID response correlation | **MATCH** | `src/xq_tunnel.c`: `sd_xq_pipeline_send_data()`, `sd_xq_pipeline_send_control()`, `sd_xq_pipeline_handle_rx_locked()` | Requests are tracked by DNS ID and the path(s) on which the query was sent. A response is dispatched only to the matching outstanding request/path. |
+| Initial control-only XQ gate before first DATA | **IMPLEMENTED — LIVE VALIDATION PENDING** | `src/xq_tunnel.c`: `sd_xq_tunnel_pump_main()`, `sd_xq_pipeline_send_control()`, `sd_xq_process_answer()` | The pre-fix pump could drain outbound DATA before its later control-only branch. Run #70's Android PCAP shows the required startup order: COUNTER-only flags `0x10` / counter 1 / ACK 0, then DATA seq=0 with `00 30`. The pump now sends control while the gate is closed, blocks both DATA fill passes until a valid XQ response opens the gate, then wakes the sender. The corrected live order remains to be verified. |
 | XQ ACK/SACK and inbound DATA handling | **MATCH at source-contract level** | `src/xq_tunnel.c`: `sd_xq_process_answer()`; `src/xq_sender.c`; `src/xq_receiver.c` | The runtime applies cumulative ACK/SACK state, reassembles inbound DATA, emits SACK/control work and keeps DNS-correlation lifetime separate from XQ sequence-slot lifetime. Live Engine B acceptance remains unverified. |
 | Counter/replay interpretation | **MATCH** | `src/xq_tunnel.c`: `sd_xq_process_answer()`, `sd_xq_build_control_packet()` | The runtime stores the peer STATE bit and does not use received COUNTER as a packet deduplication/replay gate, matching the recovered native behavior. |
 | Noise pattern selected by runnable probe | **PARTIALLY IMPLEMENTED** | `src/engineb_xq_probe.c`; `src/engineb_xq_session.c`; `src/noise.c`; `ENGINEB-XQ-NOISE-APPLOCK-FINDINGS.md` | The profile-only CLI uses NK with the profile's server public key. The generic C API also exposes KK when a caller already has a separate authorized client static identity, but the inspected Android app's baked app-lock identity is not in the profile and is not `SERVER_PUBKEY`. The exact server strict/fallback policy remains unverified. Keep KK optional and compare a successful Android session capture before changing identity selection. |
@@ -63,7 +65,15 @@ The pump completion does not wait for the DNS ACK, but the FIFO chunk boundary r
 
 The inspected APK's app-lock mode is **KK**, not IK. In the inspected build, the Android app obtains its separate client identity from the native application build; it is not part of the SSH profile and is not `slowdnskey`/`SERVER_PUBKEY`. The C library exposes a generic optional KK entry point for a caller that already has an authorized matching client identity, but a profile-only C run uses NK. Do not request a made-up client-key profile field, copy `SERVER_PUBKEY` into the private-key input, or extract/reconstruct the APK identity. The deployed server's strict/fallback policy remains unknown.
 
-### 3. Improve error observability before another live attempt
+### 3. Send the initial control-only packet before Noise DATA
+
+Run #70's decoded Android PCAP establishes the first transaction as a COUNTER-only XQ packet (flags `0x10`, counter 1, ACK 0), followed by the Noise length-prefix DATA packet (flags `0x11`, counter 2, sequence 0, payload `00 30`). Run #5's C trace showed a REJECT correlated to DATA sequence 0.
+
+Source inspection found that the pre-fix pump could call `sd_xq_pipeline_fill_outbound()` before it considered the control-only packet. The later control branch required no active request and existing sender work, so the initial C transaction could be DATA sequence 0 instead of the Android control preamble. This source-order mismatch is consistent with the observed seq=0 REJECT.
+
+The current source now sends a control-only packet while the gate is closed and stream bytes are queued. Both the normal DATA fill and lower-watermark DATA fill require `gate_open`. A valid decoded XQ response opens the gate and wakes the pump. Expected initial counters are control=1, prefix DATA=2, Noise-body DATA=3. The next one-path live probe must confirm these on-wire; do not mark M2 passed from source inspection alone.
+
+### 4. Improve error observability before another live attempt
 
 Implemented correlated-response counters cover:
 - DNS RCODE, including SERVFAIL/REFUSED/NXDOMAIN;
