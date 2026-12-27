@@ -1325,7 +1325,7 @@ static int sd_xq_process_answer(sd_xq_tunnel *t,
         t->sender_pump_wakeup = 1;
         if (t->diagnostic_trace) {
             fprintf(stderr,
-                    "XQTRACE GATE_OPEN mono_ns=%llu dns_id=%u request_has_data=%d request_seq=%u\\n",
+                    "XQTRACE GATE_OPEN mono_ns=%llu dns_id=%u request_has_data=%d request_seq=%u\n",
                     (unsigned long long)now_ns, (unsigned int)dns_id,
                     has_data, (unsigned int)data_sequence);
         }
@@ -2356,8 +2356,9 @@ static void *sd_xq_tunnel_pump_main(void *context) {
          * Only reach this lower-watermark pass if there is genuinely queued
          * sender DATA left and a sequence slot is available.
          */
-        if (!failed && run_sender && !request_capacity_blocked &&
-            work_credits != 0u && t->outbound_head != NULL &&
+        if (!failed && run_sender && t->gate_open &&
+            !request_capacity_blocked && work_credits != 0u &&
+            t->outbound_head != NULL &&
             t->sender.outstanding_count < t->sender.window_size &&
             sd_xq_pipeline_request_count(t) < t->maxout_bytes) {
             uint64_t second_pass_budget = work_credits;
