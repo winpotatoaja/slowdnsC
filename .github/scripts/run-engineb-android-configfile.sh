@@ -918,33 +918,101 @@ echo "adoptable_storage_disk_framework_path=$ADOPT_SYSFS_DEVICE"
 echo "adoptable_storage_disk_size_bytes=536870912"
 echo "adoptable_storage_disk_backend=aosp_vold_virtual_disk_framework_verified"
 
-# Mirror CTS waitForVolumeReady(): don't partition while any volume is still
-# checking or ejecting after the new virtual disk appears.
+# Require the Binder mount service and the emulated user volume to be ready.
+# A volume state of "unmountable" is not ready; the earlier filter missed it.
 VOLUMES_READY=false
-for attempt in $(seq 1 60); do
-  if adb_bounded 20 shell sm list-volumes all > "$OUT_DIR/adoptable-storage-prepartition-volumes.txt" 2>&1; then
-    if ! grep -Eqi '(^|[[:space:]])(checking|ejecting)([[:space:]]|$)' "$OUT_DIR/adoptable-storage-prepartition-volumes.txt"; then
+for attempt in $(seq 1 90); do
+  MOUNT_SERVICE_CHECK="$(adb_bounded 15 shell service check mount 2>&1 | tr -d '\r' || true)"
+  if grep -Eqi '^Service mount:[[:space:]]+found$' <<< "$MOUNT_SERVICE_CHECK" &&
+     adb_bounded 20 shell sm list-volumes all > "$OUT_DIR/adoptable-storage-prepartition-volumes.txt" 2>&1; then
+    tr -d '\r' < "$OUT_DIR/adoptable-storage-prepartition-volumes.txt" > "$OUT_DIR/adoptable-storage-prepartition-volumes.clean.txt"
+    if ! grep -Eqi '(^|[[:space:]])(checking|ejecting|unmountable)([[:space:]]|$)' "$OUT_DIR/adoptable-storage-prepartition-volumes.clean.txt" &&
+       grep -Eqi '^emulated;0[[:space:]]+mounted([[:space:]]|$)' "$OUT_DIR/adoptable-storage-prepartition-volumes.clean.txt"; then
       VOLUMES_READY=true
       break
     fi
   fi
-  sleep 1
+  if (( attempt % 15 == 0 )); then
+    echo "adoptable_storage_prepartition_wait_attempt=$attempt"
+    echo "adoptable_storage_mount_service=$MOUNT_SERVICE_CHECK"
+    cat "$OUT_DIR/adoptable-storage-prepartition-volumes.clean.txt" 2>/dev/null || true
+  fi
+  sleep 2
 done
 if [[ "$VOLUMES_READY" != "true" ]]; then
   echo "adoptable_storage_prepartition_volumes_ready=false"
   collect_adoptable_disk_diagnostics
-  echo "::error::Android storage volumes did not become ready before private partitioning."
+  echo "::error::Android mount service or emulated storage was not ready before private partitioning."
   exit 17
 fi
 echo "adoptable_storage_prepartition_volumes_ready=true"
 
-# partitionPrivate triggers Android 17's internal silent format("auto")
-# sequence through Disk::createPrivateVolume(); do not issue sm format/mount.
-adb_bounded 300 shell sm partition "$ADOPT_DISK" private > "$OUT_DIR/adoptable-storage-partition.txt" 2>&1 || {
-  cat "$OUT_DIR/adoptable-storage-partition.txt" >&2 || true
-  echo "::error::Could not partition the emulator's virtual storage as private adoptable storage."
+# system_server can restart while TCG is overloaded. Retry only Binder/service
+# failures, and check for an already-created private volume before partitioning
+# again so a lost Binder reply cannot cause a destructive second partition.
+PARTITION_OK=false
+for partition_attempt in $(seq 1 3); do
+  PRIVATE_VOLUMES_OUTPUT=""
+  if adb_bounded 20 shell sm list-volumes private > "$OUT_DIR/adoptable-storage-private-volumes-before-partition.txt" 2>&1; then
+    PRIVATE_VOLUMES_OUTPUT="$(tr -d '\r' < "$OUT_DIR/adoptable-storage-private-volumes-before-partition.txt")"
+  fi
+  if grep -Eq "^private:$ADOPT_MAJOR," <<< "$PRIVATE_VOLUMES_OUTPUT"; then
+    echo "adoptable_storage_partition_already_created=true"
+    PARTITION_OK=true
+    break
+  fi
+
+  MOUNT_SERVICE_CHECK="$(adb_bounded 15 shell service check mount 2>&1 | tr -d '\r' || true)"
+  if grep -Eqi '^Service mount:[[:space:]]+found$' <<< "$MOUNT_SERVICE_CHECK" &&
+     adb_bounded 300 shell sm partition "$ADOPT_DISK" private > "$OUT_DIR/adoptable-storage-partition.txt" 2>&1 &&
+     ! grep -Eqi '^(Error:|Exception|java\.lang\.)' "$OUT_DIR/adoptable-storage-partition.txt"; then
+    PARTITION_OK=true
+    echo "adoptable_storage_partition_attempt=$partition_attempt success"
+    break
+  fi
+
+  echo "adoptable_storage_partition_attempt=$partition_attempt failed"
+  cat "$OUT_DIR/adoptable-storage-partition.txt" >&2 2>/dev/null || true
+
+  if adb_bounded 20 shell sm list-volumes private > "$OUT_DIR/adoptable-storage-private-volumes-after-partition-error.txt" 2>&1; then
+    PRIVATE_VOLUMES_OUTPUT="$(tr -d '\r' < "$OUT_DIR/adoptable-storage-private-volumes-after-partition-error.txt")"
+    if grep -Eq "^private:$ADOPT_MAJOR," <<< "$PRIVATE_VOLUMES_OUTPUT"; then
+      echo "adoptable_storage_partition_created_despite_reply_error=true"
+      PARTITION_OK=true
+      break
+    fi
+  fi
+
+  if ! grep -Eqi 'Failed to find running mount service|DeadObjectException|service died|RemoteException|Binder transaction failed|adb_command_timeout' "$OUT_DIR/adoptable-storage-partition.txt" &&
+     grep -Eqi '^Service mount:[[:space:]]+found$' <<< "$MOUNT_SERVICE_CHECK"; then
+    break
+  fi
+
+  MOUNT_SERVICE_RECOVERED=false
+  for wait_attempt in $(seq 1 90); do
+    BOOT_PROP="$(adb_bounded 10 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+    MOUNT_SERVICE_CHECK="$(adb_bounded 15 shell service check mount 2>&1 | tr -d '\r' || true)"
+    if [[ "$BOOT_PROP" == "1" ]] &&
+       grep -Eqi '^Service mount:[[:space:]]+found$' <<< "$MOUNT_SERVICE_CHECK" &&
+       find_adoptable_disk "$wait_attempt"; then
+      MOUNT_SERVICE_RECOVERED=true
+      echo "adoptable_storage_mount_service_recovered_after_partition_error=true"
+      break
+    fi
+    sleep 2
+  done
+  if [[ "$MOUNT_SERVICE_RECOVERED" != "true" ]]; then
+    echo "adoptable_storage_mount_service_recovered_after_partition_error=false"
+    break
+  fi
+done
+
+if [[ "$PARTITION_OK" != "true" ]]; then
+  cat "$OUT_DIR/adoptable-storage-partition.txt" >&2 2>/dev/null || true
+  collect_adoptable_disk_diagnostics
+  echo "::error::Could not partition the emulator's virtual storage as private adoptable storage after bounded Binder recovery attempts."
   exit 17
-}
+fi
 
 ADOPT_UUID=""
 ADOPT_VOLUME_ID=""
