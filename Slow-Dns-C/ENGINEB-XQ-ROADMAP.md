@@ -1138,3 +1138,21 @@ Do not repeat the same NK probe, change the XQ carrier/framing, or infer KK sole
 2. The operator confirms NK fallback is enabled, then supplies server-side receive/reassembly/admission logs for the direct-authority DATA seq=1 transaction so the XQ-side rejection can be diagnosed.
 
 Run #70 Android artifact is sufficient to confirm the official client reached SSH authentication; it is not sufficient to identify the exact Noise pattern. No APK private key or obfuscation material was extracted or reconstructed. M2 remains blocked pending the external server facts or authorized key provisioning.
+
+
+## Exact Android server-key C parity probe prepared — 2026-12-28
+
+A remaining ambiguity in the previous direct-authority C attempts is that they consumed the repository Actions secret `SERVER_PUBKEY`, while the official Android process receives its server public key from its imported profile via native argv `-pubkey`. The Android capture script already reads that exact `-pubkey` argument from `/proc/<pid>/cmdline` into a mode-0600 file under runner temp, without logging or uploading the value. In Run #70 the job was cancelled before the final native-key capture stage, so that exact value was not retained.
+
+The manual Android workflow now has an optional input `run_exact_key_c_nk_probe` (default true). When enabled, after the Android capture finishes it:
+1. Requires the exact 64-hex `-pubkey` captured from the running Android `libdnstt.so`; it explicitly refuses to fall back to `SERVER_PUBKEY`.
+2. Builds the native C `engineb-xq-probe` on the same macOS ARM64 runner using OpenSSL 3.
+3. Runs one C NK session to the direct authoritative endpoint `129.226.95.101:53`, suffix `ns-sgt.vipreem.my.id`, selector `1F`, one path, with `SC_XQ_TRACE=1`.
+4. Keeps the C diagnostic log in the normal Android workflow artifact, but never prints or uploads the server key. The runner-temp key file is removed by an EXIT trap.
+
+This is a new discriminating probe, not a repeat using the repository secret: it fixes the exact Android-vs-C server-public-key parity question while retaining the NK baseline. Outcomes:
+- If C reaches authenticated Noise, smux and SSH banner, previous C failures may have used a mismatched server key or another run-specific setting.
+- If C still receives XQ REJECT at seq=1 with the exact Android key, the server-key mismatch hypothesis is ruled out for this probe; the remaining distinctions are NK/KK app-lock policy and server XQ receive/admission behavior.
+- If the Android key capture or C build fails, the artifact records that separately and no public key is exposed.
+
+The workflow remains `workflow_dispatch` only; no push trigger was added and no run was started by this commit. M2 remains blocked until this manually dispatched parity probe provides a result or the server operator supplies app-lock/server XQ evidence.
