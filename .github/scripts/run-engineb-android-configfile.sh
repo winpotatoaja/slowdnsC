@@ -86,12 +86,29 @@ trap 'stop_capture; if [[ -f "$LOGCAT_RAW" || -f "$APP_LOG_RAW" ]]; then finaliz
 
 ui_snapshot() {
   local tag="$1" remote="/sdcard/engineb-ui-$1.xml" raw="$RUNNER_TEMP/engineb-ui-$1.raw.xml"
-  adb -s "$SERIAL" shell uiautomator dump "$remote" > "$OUT_DIR/$tag-dump.txt" 2>&1 || return 1
-  adb -s "$SERIAL" pull "$remote" "$raw" >/dev/null 2>&1 || return 1
-  python3 - "$raw" "$OUT_DIR/$tag.xml" <<'PY'
+  rm -f "$raw" "$OUT_DIR/$tag.xml"
+  if ! adb_bounded 30 shell uiautomator dump "$remote" > "$OUT_DIR/$tag-dump.txt" 2>&1; then
+    echo "ui_snapshot_dump_failed tag=$tag"
+    return 1
+  fi
+  if ! adb_bounded 30 pull "$remote" "$raw" > "$OUT_DIR/$tag-pull.txt" 2>&1; then
+    echo "ui_snapshot_pull_failed tag=$tag"
+    return 1
+  fi
+  if [[ ! -s "$raw" ]]; then
+    echo "ui_snapshot_raw_xml_missing tag=$tag"
+    cat "$OUT_DIR/$tag-dump.txt" 2>/dev/null || true
+    cat "$OUT_DIR/$tag-pull.txt" 2>/dev/null || true
+    return 1
+  fi
+  if ! python3 - "$raw" "$OUT_DIR/$tag.xml" <<'PY'
 import re, sys, xml.etree.ElementTree as ET
 src, dst = sys.argv[1:]
-tree = ET.parse(src)
+try:
+    tree = ET.parse(src)
+except (OSError, ET.ParseError) as exc:
+    print(f"ui_snapshot_xml_parse_failed={type(exc).__name__}: {exc}", file=sys.stderr)
+    raise SystemExit(1)
 for node in tree.getroot().iter("node"):
     a = node.attrib
     for key in ("text", "content-desc"):
@@ -105,11 +122,22 @@ for node in tree.getroot().iter("node"):
             a[key] = "[REDACTED]"
 tree.write(dst, encoding="utf-8", xml_declaration=True)
 PY
+  then
+    rm -f "$OUT_DIR/$tag.xml"
+    rm -f "$raw"
+    echo "ui_snapshot_normalize_failed tag=$tag"
+    return 1
+  fi
   rm -f "$raw"
+  [[ -s "$OUT_DIR/$tag.xml" ]] || { echo "ui_snapshot_output_missing tag=$tag"; return 1; }
 }
 
 ui_find_center() {
   local mode="$1" needle="$2" tag="$3"
+  [[ -s "$OUT_DIR/$tag.xml" ]] || {
+    echo "ui_find_snapshot_missing tag=$tag mode=$mode target=$needle" >&2
+    return 1
+  }
   python3 - "$OUT_DIR/$tag.xml" "$mode" "$needle" <<'PY'
 import re, sys, xml.etree.ElementTree as ET
 path, mode, needle = sys.argv[1:]
@@ -162,6 +190,10 @@ ui_tap() {
 # accessibility ancestor.
 ui_tap_text_node() {
   local needle="$1" tag="$2" xy
+  [[ -s "$OUT_DIR/$tag.xml" ]] || {
+    echo "ui_text_tap_snapshot_missing tag=$tag target=$needle" >&2
+    return 1
+  }
   xy="$(python3 - "$OUT_DIR/$tag.xml" "$needle" <<'PY'
 import sys, re, xml.etree.ElementTree as ET
 path, needle = sys.argv[1:]
@@ -1407,13 +1439,8 @@ if ! adb -s "$SERIAL" shell am start -W -n com.oneftunnel.app/.MainActivity > "$
   adb -s "$SERIAL" shell am start -W -n com.oneftunnel.app/.MainActivity > "$OUT_DIR/app-first-launch.txt" 2>&1 || { echo "::error::Could not launch 1FTunnel MainActivity."; exit 9; }
 fi
 sleep 5
-dismiss_android_anr
+dismiss_android_anr || true
 ui_snapshot first-launch-window || true
-if grep -Fq 'languageIndonesianButton' "$OUT_DIR/first-launch-window.xml" 2>/dev/null; then
-  ui_tap id languageIndonesianButton first-launch-window
-  sleep 4
-  ui_snapshot after-language-selection || true
-fi
 
 # Stage the native backup inside 1FTunnel's private app sandbox, not shared Downloads.
 # This is only an import staging file; 1FTunnel must parse it and persist the profile itself.
@@ -1459,12 +1486,70 @@ echo "android_logcat_capture=all_buffers_ringbuffer_16m"
 adb -s "$SERIAL" shell pidof com.oneftunnel.app > "$OUT_DIR/engineb-app-pid.txt" 2>/dev/null || true
 
 # Import through the supported in-app path: Config > Import File.
-# The prior explicit MainActivity VIEW intent only returned to Home and never
-# populated the config list.
-ui_tap id nav_config after-language-selection || ui_tap id nav_config first-launch-window || {
-  echo "::error::Could not open the Config tab."
+# Always inspect a fresh hierarchy after ANR recovery; never reuse an optional
+# language-selection snapshot or an earlier first-launch snapshot.
+NAV_CONFIG_OPENED=false
+LAST_UI_TAG=""
+for attempt in $(seq 1 8); do
+  dismiss_android_anr || true
+  TAG="before-nav-config-$attempt"
+  LAST_UI_TAG="$TAG"
+  if ! ui_snapshot "$TAG"; then
+    sleep 3
+    continue
+  fi
+
+  if grep -Fq 'languageIndonesianButton' "$OUT_DIR/$TAG.xml"; then
+    echo "android_language_selection_visible=true attempt=$attempt"
+    ui_tap id languageIndonesianButton "$TAG" || true
+    sleep 4
+    continue
+  fi
+
+  if grep -Fq 'nav_config' "$OUT_DIR/$TAG.xml"; then
+    if ui_tap id nav_config "$TAG"; then
+      NAV_CONFIG_OPENED=true
+      break
+    fi
+  fi
+
+  echo "nav_config_not_found_on_fresh_snapshot=$TAG"
+  adb_bounded 35 shell am start -W -n com.oneftunnel.app/.MainActivity \
+    > "$OUT_DIR/app-main-activity-relaunch-$attempt.txt" 2>&1 || true
+  sleep 4
+done
+
+if [[ "$NAV_CONFIG_OPENED" != "true" ]]; then
+  echo "== last UI hierarchy nodes before nav_config failure =="
+  if [[ -s "$OUT_DIR/$LAST_UI_TAG.xml" ]]; then
+    python3 - "$OUT_DIR/$LAST_UI_TAG.xml" <<'PY' 2>/dev/null || true
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except (OSError, ET.ParseError) as exc:
+    print(f"last_ui_xml_unavailable={exc}")
+    raise SystemExit(0)
+for node in root.iter("node"):
+    a = node.attrib
+    rid = a.get("resource-id", "")
+    text = a.get("text", "")
+    desc = a.get("content-desc", "")
+    cls = a.get("class", "")
+    if rid or text or desc:
+        print(f"pkg={a.get('package','')} id={rid} class={cls} text={text!r} desc={desc!r}")
+PY
+  else
+    echo "last_ui_snapshot_missing=$LAST_UI_TAG"
+  fi
+  echo "== focused window =="
+  adb_bounded 20 shell dumpsys window windows 2>&1 |
+    grep -E 'mCurrentFocus|mFocusedApp|Window #[0-9]+' | tail -n 40 || true
+  echo "== resumed activity =="
+  adb_bounded 20 shell dumpsys activity activities 2>&1 |
+    grep -E 'mResumedActivity|topResumedActivity|ResumedActivity' | tail -n 20 || true
+  echo "::error::Could not open the Config tab after eight fresh UI snapshots."
   exit 19
-}
+fi
 sleep 2
 ui_snapshot config-before-import || true
 
