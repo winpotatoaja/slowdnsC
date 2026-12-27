@@ -120,46 +120,46 @@ jobs:
           else
             carrier_found=0
             for resolver in "${resolver_list[@]}"; do
-            resolver="$(printf '%s' "${resolver}" | xargs)"
-            [ -n "${resolver}" ] || continue
-            echo "===== Resolver ${resolver}: suffix NS/A/SOA ====="
-            for record_type in NS A SOA; do
-              echo "--- ${record_type} ${suffix} ---"
-              dig @"${resolver}" "${suffix}" "${record_type}" \
-                +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
+              resolver="$(printf '%s' "${resolver}" | xargs)"
+              [ -n "${resolver}" ] || continue
+              echo "===== Resolver ${resolver}: suffix NS/A/SOA ====="
+              for record_type in NS A SOA; do
+                echo "--- ${record_type} ${suffix} ---"
+                dig @"${resolver}" "${suffix}" "${record_type}" \
+                  +time=3 +tries=1 +bufsize=1232 +noall +comments +answer +authority +additional || true
+              done
+
+              for record_type in TXT NULL; do
+                # Engine B AUTO: 17 random bytes, unpadded lowercase Base32 (28 chars),
+                # no ordinary XQ carrier label "0", and EDNS UDP size 1232.
+                label="$(python3 -c 'import base64,secrets; print(base64.b32encode(secrets.token_bytes(17)).decode("ascii").rstrip("=").lower())')"
+                qname="${label}.${suffix}"
+                echo "===== AUTO-style ${record_type}: ${qname} via ${resolver} ====="
+                response="$(dig @"${resolver}" "${qname}" "${record_type}" \
+                  +time=3 +tries=1 +bufsize=1232 +noall +comments +answer 2>&1 || true)"
+                printf '%s\n' "${response}"
+
+                status="$(printf '%s\n' "${response}" | sed -n 's/.*status: \([A-Z]*\),.*/\1/p' | head -n 1)"
+                flags="$(printf '%s\n' "${response}" | sed -n 's/.*flags: \([^;]*\);.*/\1/p' | head -n 1)"
+                answer_count="$(printf '%s\n' "${response}" | sed -n 's/.*QUERY: [0-9][0-9]*, ANSWER: \([0-9][0-9]*\),.*/\1/p' | head -n 1)"
+                matching_answers="$(printf '%s\n' "${response}" | awk -v owner="${qname}." -v rr="${record_type}" 'toupper($3) == "IN" && toupper($4) == toupper(rr) && tolower($1) == tolower(owner) { count++ } END { print count+0 }')"
+
+                if [ "${status}" = "NOERROR" ] &&
+                   [ "${answer_count}" = "1" ] &&
+                   [ "${matching_answers}" = "1" ] &&
+                   [[ " ${flags} " != *" tc "* ]]; then
+                  echo "Valid-looking AUTO carrier DNS answer found for ${record_type} via ${resolver}."
+                  carrier_found=1
+                  break 2
+                fi
+                echo "Not an AUTO carrier answer: status=${status:-NO_RESPONSE} answers=${answer_count:-0} matching=${matching_answers} flags=${flags:-none}"
+              done
             done
 
-            for record_type in TXT NULL; do
-              # Engine B AUTO: 17 random bytes, unpadded lowercase Base32 (28 chars),
-              # no ordinary XQ carrier label "0", and EDNS UDP size 1232.
-              label="$(python3 -c 'import base64,secrets; print(base64.b32encode(secrets.token_bytes(17)).decode("ascii").rstrip("=").lower())')"
-              qname="${label}.${suffix}"
-              echo "===== AUTO-style ${record_type}: ${qname} via ${resolver} ====="
-              response="$(dig @"${resolver}" "${qname}" "${record_type}" \
-                +time=3 +tries=1 +bufsize=1232 +noall +comments +answer 2>&1 || true)"
-              printf '%s\n' "${response}"
-
-              status="$(printf '%s\n' "${response}" | sed -n 's/.*status: \([A-Z]*\),.*/\1/p' | head -n 1)"
-              flags="$(printf '%s\n' "${response}" | sed -n 's/.*flags: \([^;]*\);.*/\1/p' | head -n 1)"
-              answer_count="$(printf '%s\n' "${response}" | sed -n 's/.*QUERY: [0-9][0-9]*, ANSWER: \([0-9][0-9]*\),.*/\1/p' | head -n 1)"
-              matching_answers="$(printf '%s\n' "${response}" | awk -v owner="${qname}." -v rr="${record_type}" 'toupper($3) == "IN" && toupper($4) == toupper(rr) && tolower($1) == tolower(owner) { count++ } END { print count+0 }')"
-
-              if [ "${status}" = "NOERROR" ] &&
-                 [ "${answer_count}" = "1" ] &&
-                 [ "${matching_answers}" = "1" ] &&
-                 [[ " ${flags} " != *" tc "* ]]; then
-                echo "Valid-looking AUTO carrier DNS answer found for ${record_type} via ${resolver}."
-                carrier_found=1
-                break 2
-              fi
-              echo "Not an AUTO carrier answer: status=${status:-NO_RESPONSE} answers=${answer_count:-0} matching=${matching_answers} flags=${flags:-none}"
-            done
-          done
-
-          if [ "${carrier_found}" -ne 1 ]; then
-            echo "::error::No exact one-answer NOERROR carrier response was found for AUTO TXT or NULL. The native Noise/smux probe is intentionally skipped."
-            exit 20
-          fi
+            if [ "${carrier_found}" -ne 1 ]; then
+              echo "::error::No exact one-answer NOERROR carrier response was found for AUTO TXT or NULL. The native Noise/smux probe is intentionally skipped."
+              exit 20
+            fi
             echo "DNS preflight found a candidate AUTO carrier response; starting the native C session is permitted."
           fi
 
