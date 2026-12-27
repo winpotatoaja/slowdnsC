@@ -2,10 +2,6 @@ name: Engine B C live NK probe with supplied profile server key
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - '.github/engineb-c-live-profile-key.trigger'
-
 permissions:
   contents: read
 
