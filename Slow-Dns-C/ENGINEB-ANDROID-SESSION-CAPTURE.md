@@ -324,3 +324,13 @@ This rules out the earlier hypothesis that the C live probe was simply using a d
 Do not confuse the profile's `slowdnskey` (server public key) or SSH password with the client static private identity required for KK. The SSH password cannot satisfy that Noise identity requirement. Do not extract the baked private identity from the APK. Next evidence should be a server-side AppLock/NK-vs-KK configuration or log, or a non-secret runtime/static determination of which pattern the official Android client selects. Do not repeat the same C NK live probe or change XQ/Noise framing based on this generic REJECT alone.
 
 Artifact: [engineb-c-live-nk-profile-key](https://github.com/winpotatoaja/slowdnsC/actions/runs/52172585606/artifacts/18001601174). Its logs contain the trace but not the public-key value or SSH credentials.
+
+## AppLock pattern follow-up — companion source confirms the conditional KK client path — 2026-12-28
+
+A cross-check against the companion implementation snapshot at [BeatricKiersten/slow commit b1d0604](https://github.com/BeatricKiersten/slow/tree/b1d0604eddaaf8c112af214d0c836a8f79e19414/re/dnstt-build/www.bamsoftware.com/git/dnstt.git@v1.20260501.0) makes the pattern logic explicit: the normal XQ path calls `SetClientAppLock(true)`; when the app's baked static keypair is available, `noise.NewClient` switches from default NK to `HandshakeKK`. The matching server implementation tries KK first and only includes anonymous NK when `SLOWDNS_APP_LOCK` strict mode is disabled.
+
+This is implementation-level corroboration for why the official Android client can pass the same XQ seq=1 boundary that C NK fails. It does not prove the active `sgt.vipreem.my.id` server's environment setting, nor does the Run #72 UI log directly record a selected pattern. Run #72 did confirm the official native client process ran under UID 10148 from the adopted `/mnt/expand/` installation and reached SSH authentication.
+
+The older static note's temporary IK interpretation has been corrected in `research-artifacts/apk-inspection/engine-b/noise-binary-static-verification-20261224.md`; the established conditional app-lock pattern is KK, not IK.
+
+No client private identity or XOR-obfuscation bytes were extracted or recorded. The `slowdnskey` supplied in the profile is the server public key; it is not the app-lock client identity required for KK.
