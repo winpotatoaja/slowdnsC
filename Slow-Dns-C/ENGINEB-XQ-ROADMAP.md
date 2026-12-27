@@ -1230,3 +1230,12 @@ The correct profile server key therefore does not fix the C NK failure. This com
 Important key distinction: `slowdnskey` is the **server public key**. KK requires a separate authorized client static private identity; the SSH password is not that key. Do not extract the baked private identity from the official APK. Obtain server-side AppLock/NK-vs-KK policy/log evidence or determine the Android pattern through non-secret analysis before deciding on a C KK implementation. No repeat of the identical NK probe and no changes to XQ/Noise framing are justified by this result alone.
 
 Artifact: [engineb-c-live-nk-profile-key](https://github.com/winpotatoaja/slowdnsC/actions/runs/52172585606/artifacts/18001601174).
+
+
+## Android native binary metadata — AppLock implementation is present, selection still unproven — 2026-12-28
+
+The Run #72 artifact's `libdnstt-arm64.so` was inspected without extracting, displaying, or exporting any key material. Its Go build metadata identifies `www.bamsoftware.com/git/dnstt.git/dnstt-client`, Go 1.27.3, `github.com/flynn/noise v1.0.0`, revision `4fb2bfdd89836f31a70e4fa2c85c1afa905ace19`, and `vcs.modified=true`.
+
+Non-secret strings/function metadata include `noise.SetClientAppLock`, `noise.scClientStaticKeypair`, `noise.scOwnsSandbox`, and source paths `noise/sc_applock.go`, `noise/sc_applock_bind.go`, `noise/sc_applock_key.go`, and `noise/sc_owner_android.go`. This confirms the official ARM64 client binary contains a custom AppLock/client-static-key implementation. It does **not** by itself prove AppLock was enabled for this session or that KK was the selected handshake pattern; these functions may be compiled but not activated. The public baseline dnstt Noise package documents NK as its default pattern, but the artifact is a modified build, so baseline behavior must not be assumed for Engine B.
+
+This gives the next analysis a concrete target: statically trace the non-secret AppLock enable/selection branch and its conditions, or obtain the server-side AppLock policy/log. Do not read or export `scClientStaticKeypair` contents or any baked private identity. No further Android QEMU run is required merely to capture the already-supplied server public key.
