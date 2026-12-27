@@ -1,6 +1,6 @@
 # Engine B XQ Roadmap — Slow-Dns-C
 
-**Status date:** 2026-12-26  
+**Status date:** 2026-12-27  
 **Target repository:** `winpotatoaja/slowdnsC`  
 **Working branch:** `main`  
 **Implementation language:** C  
@@ -61,7 +61,7 @@ The following findings are already recorded in the Engine B research documents. 
 - NK and KK first flights are both 48 bytes for an empty payload; the responder's second message is 48 bytes in both patterns. Frame length alone cannot distinguish NK from KK.
 - Engine B profile fields: `slowdns` is the nameserver suffix; `slowdnskey` is the 64-hex-character server Noise public key. These are not QTYPE values.
 - Native XQ uses persistent UDP paths and a stream adapter. Its Noise stream wrapper writes the two-byte big-endian message length and the Noise message in separate writes.
-- Native AUTO discovery is a separate TXT (16), then NULL (10) probe sequence. The C source already contains an AUTO selector; source presence is not live interoperability proof.
+- Native AUTO discovery is a separate TXT (16), then NULL (10) probe sequence. It is distinct from the normal XQ carrier selector. Official Android Run #70 selected alias `1F`, which maps to QTYPE 64/SVCB; the normal carrier QNAME includes the `0` label and the SVCB answer carries XQ bytes in private SvcParam key 65280 (`0xff00`). The C source already has an SVCB decoder for that key; live C interoperability remains to be verified.
 
 ### Current evidence status
 
@@ -72,7 +72,8 @@ The following findings are already recorded in the Engine B research documents. 
 | Python Noise reference oracle | Python NK and IK reference checks passed in [Run #23](https://github.com/winpotatoaja/slowdnsC/actions/runs/51795923630). | The IK check is not relevant to the inspected Engine B app-lock path (KK); neither Python result is a live Engine B handshake. |
 | smux v2 | Keepalive test passed in [Run #23](https://github.com/winpotatoaja/slowdnsC/actions/runs/51795923630). | Does not prove smux works over the real Engine B Noise/XQ stream. |
 | XQ queues and lifecycle | Backpressure, resolver paths, fallback and shutdown stress passed in [Run #21](https://github.com/winpotatoaja/slowdnsC/actions/runs/51792820552). | Local stress is not server interoperability. |
-| Live Engine B C boundary probe | [Run #51821465397](https://github.com/winpotatoaja/slowdnsC/actions/runs/51821465397) passed AUTO, ACKed XQ seq=0 (Noise length prefix), then returned XQ REJECT correlated to the retry of seq=1 (48-byte Noise message 1). | No authenticated Noise response was obtained. The trace does not prove whether the cause is Noise pattern/identity or XQ handling of the seq=1 body/retransmission. |
+| Historical live Engine B C boundary probe | [Run #51821465397](https://github.com/winpotatoaja/slowdnsC/actions/runs/51821465397) used the earlier AUTO/endpoint path, ACKed XQ seq=0, then received REJECT around the retry of seq=1. | It is not a valid comparison against the now-captured active Android session: Run #70 used `1F`/QTYPE64 SVCB on `ns-sgt.vipreem.my.id`. The old trace does not establish a current C-vs-server mismatch. |
+| Official Android ARM64 session | [Run #70](https://github.com/winpotatoaja/slowdnsC/actions/runs/52122773462) used `1F`/QTYPE64 SVCB; 78 Engine B queries received 78 NOERROR one-answer SVCB responses containing private SvcParam 65280. XQ seq=0 carried `00 30` and was ACKed; seq=1 carried the 48-byte Noise message 1 and the server returned a 48-byte second Noise flight. App proceeded to SSH authentication. | Establishes the official Android carrier/XQ/Noise→smux→SSH path reaches the SSH authentication stage. It does not prove the C client authenticates Noise, identify whether Android used NK or KK, or prove SSH credentials are expired. |
 | Integrated live C → Engine B → SSH | **Not achieved.** | This is the final project objective. |
 
 Do not claim the root cause is known until the real server returns a Noise response that can be authenticated, or a source-level mismatch is demonstrated directly.
@@ -115,7 +116,7 @@ Record each item in a single parity table with one of: **MATCH**, **MISMATCH**, 
 
 ### M2 — Close critical Noise and stream-contract gaps in C
 
-**Status: BLOCKED at the XQ/Noise handshake after AUTO — Run #51821465397 passed the current suffix's AUTO TXT discovery and received ACK=1 for the two-byte Noise length prefix (XQ seq=0), but the 48-byte Noise message body (seq=1) had no correlated response on its first request and its retry received XQ REJECT. No authenticated Noise response has been received. Earlier authoritative NXDOMAIN findings apply to earlier suffix/service states and must not be generalized to a later profile without a fresh preflight.**
+**Status: BLOCKED pending the same-profile C live probe. Official Android Run #70 has now established the active carrier path: suffix `ns-sgt.vipreem.my.id`, selector `1F` (QTYPE 64/SVCB), one SVCB answer carrying XQ bytes in private SvcParam 65280, and a successful XQ exchange through the 48-byte server Noise response. The app proceeds to SSH authentication. The old C REJECT trace [#51821465397](https://github.com/winpotatoaja/slowdnsC/actions/runs/51821465397) used the earlier AUTO/endpoint path and must not be treated as evidence against the Run #70 service state. The C client has not yet completed an authenticated Noise handshake against this confirmed profile.
 
 - Preserve the confirmed NK and KK implementations and their existing C/reference coverage.
 - Make the runnable Engine B client choose NK or KK explicitly; do not silently assume NK reproduces the inspected app-lock client. **Implemented:** probe supports `--noise-mode nk|kk`.
@@ -127,7 +128,7 @@ Record each item in a single parity table with one of: **MATCH**, **MISMATCH**, 
 
 **Exit gate:** the real server's Noise response is received and authenticated by the C client; the handshake completes through the production XQ stream adapter. Oracle-only success is insufficient.
 
-**Current validation:** integrated host build and regression Run #24 passed: [51798284064](https://github.com/winpotatoaja/slowdnsC/actions/runs/51798284064). The first native C live run [#51798664032](https://github.com/winpotatoaja/slowdnsC/actions/runs/51798664032) failed during AUTO discovery before Noise. [Run #51799330268](https://github.com/winpotatoaja/slowdnsC/actions/runs/51799330268) confirmed that all 16 UDP paths sent and received datagrams with matching IDs, but TXT produced 8 SERVFAIL + 8 NXDOMAIN and NULL produced 10 SERVFAIL + 6 NXDOMAIN; all responses had ANCOUNT=0. The decoder-reject counter therefore reflects nonzero RCODEs, not a demonstrated C wire-format parsing bug. The active blocker is now the DNS suffix zone/delegation or the server-side wildcard/service configuration. Workflow `.github/workflows/engineb-c-live-smux-probe.yml` now includes NS/A/SOA checks for `ns-hyper.sunekvpn.cc.cd` and `sunekvpn.cc.cd`, plus a delegation trace, before the same native C session probe. No changes have been made to AUTO wire bytes, response acceptance, QTYPE selection, or Noise.
+**Current validation:** integrated host build and NK/KK reference/regression Run #24 passed: [51798284064](https://github.com/winpotatoaja/slowdnsC/actions/runs/51798284064). Earlier live C AUTO runs against previous suffix/service states failed before a valid carrier/Noise exchange and are historical, not evidence about the active Run #70 profile. Run #70 now confirms the official Android path uses `1F`/QTYPE64 SVCB, receives a valid XQ response to the 48-byte Noise message 1, and advances to SSH authentication. The SVCB response decoder in `src/xq_dns_response.c` already handles private SvcParam 65280. The live C workflow was changed in commit `c69a173610f74f123904f208651935c42332439e` to default to `1F` and retain `AUTO` only as an explicit alternate. No live C run has validated that change yet; the next step is one same-suffix/same-server-key C probe with `1F`, not another Android emulator run or QTYPE sweep.
 
 ### M3 — Complete the Engine B XQ transport runtime
 
@@ -144,7 +145,7 @@ Bring the C XQ runtime to the native behavior required by the live path:
 - deterministic shutdown and reconnect behavior;
 - useful error classification without silently discarding the reason a session cannot progress.
 
-Keep the existing AUTO selector behavior aligned with the recovered TXT → NULL discovery policy. Do not replace it with a fixed TXT choice or a broad QTYPE sweep.
+Keep the AUTO selector behavior aligned with the recovered TXT → NULL discovery policy, but do not confuse AUTO discovery with the normal carrier record selector. Run #70 confirms the active official profile uses `1F`/QTYPE64 SVCB for normal XQ packets. Do not replace AUTO discovery with fixed TXT or a broad QTYPE sweep.
 
 **Exit gate:** the integrated C runtime sustains bidirectional XQ data exchange with the real server, with authenticated Noise records flowing in both directions. Local queue stress alone does not satisfy this gate.
 
@@ -216,23 +217,19 @@ Only after M5:
 
 ## 6. Immediate next action
 
-**Static selection trace completed; the remaining M2 discriminator is the official app's actual first XQ/Noise exchange.** The Run #21 native ARM64 Bionic artifact was useful for static analysis, but its host process cannot pass the official Android app-context checks, so it never reaches a handshake.
+**The Android-side M2 capture gate is now satisfied by Run #70.** The official 1FTunnel v0.7.26 build 152 ran on Android 15/API 35 ARM64, imported `bansos5`, launched its ARM64 `libdnstt.so`, and used the profile suffix `ns-sgt.vipreem.my.id`. The capture recorded 78 Engine B QTYPE64/SVCB queries with 78 corresponding NOERROR one-answer SVCB responses carrying XQ bytes in private SvcParam 65280. The app selected record alias `1F`, not AUTO TXT/NULL.
 
-The NK/KK selector is now mapped without inspecting private key bytes:
+The decoded first XQ/Noise exchange shows the client sent the two-byte Noise length prefix (`00 30`) as seq=0 and received ACK=1. It then sent the separate 48-byte Noise message 1 as seq=1. The server returned the two-byte response length and a 48-byte second Noise flight, then bidirectional XQ traffic continued. The app log subsequently recorded `Transport SlowDNS tersambung`, `Mengautentikasi`, then `ERR Login SSH gagal. Periksa akun.`. This establishes the official Android path reached SSH authentication; the generic SSH error does not prove the account is expired or identify the exact credential/policy rejection.
 
-- `noise.NewClient` unconditionally calls `noise.scClientStaticKeypair`.
-- That helper checks an internal availability flag and the required identity-buffer metadata. It returns a keypair-available result only on the successful path; failure paths return no client static keypair.
-- `noise.NewClient` tests that result: **available client static keypair → copy the KK handshake template**; **no client static keypair → retain the default NK template**.
-- The helper's availability state is prepared by the higher-level runtime from the app's initialized identity state. It is not the profile's `slowdnskey`, SSH username/password, or a standalone user-facing NK/KK profile option.
-- The earlier `noise.init.0` trace explains why the authorized app identity is not initialized in Run #21's generic Bionic runner: Android UID, executable path and accepted APK signer context are required. No private identity bytes were decoded, extracted or reconstructed.
+**The remaining M2 gate is now specifically the native C client against that same active profile.** The earlier C probe [#51821465397](https://github.com/winpotatoaja/slowdnsC/actions/runs/51821465397) hardcoded AUTO and used an earlier endpoint/service state. It is not a valid direct comparison with Run #70. The C response decoder already contains an SVCB/HTTPS path for private SvcParam 65280, so do not rewrite the decoder or XQ framing without a failing trace from the current endpoint.
 
-**What remains unknown:** which branch a real profile session takes in its authorized Android app process, and how the live server responds to that first Noise message. The C live result [#51821465397](https://github.com/winpotatoaja/slowdnsC/actions/runs/51821465397) still only proves AUTO success and ACK of XQ seq=0; its seq=1 retry receives REJECT without an authenticated Noise response.
+The existing manual workflow `.github/workflows/engineb-c-live-smux-probe.yml` has been updated in commit `c69a173610f74f123904f208651935c42332439e` to default to record selector `1F` (QTYPE64/SVCB), while keeping `AUTO` as an explicit alternate. The next evidence step is one live C run with:
+- suffix `ns-sgt.vipreem.my.id`;
+- the matching server public key for the same `bansos5` profile in the existing `SERVER_PUBKEY` Actions secret;
+- record selector `1F`;
+- the current profile-only `--noise-mode nk` default and 60-second handshake deadline.
 
-**Next evidence step:** the x86_64 Android guest path is now ruled out for the native Engine B executable. Run #28 successfully imported the official profile and launched the Connect flow, but it did not reach DNS/XQ/Noise. The captured app log says `WARN SlowDNS engine exited before connecting (exit code 1)` for every carrier/fallback attempt and ends with `SlowDNS belum merespons`. The UI header is `Sambung Ulang`; its Connect button changes to `Putuskan` while a connection attempt is active, so that button text is not evidence of a connected tunnel. The previous automation incorrectly counted `Putuskan` as CONNECTED; this has been fixed to inspect only the dedicated `headerStatusText` and app-engine failure log.
-
-The exact ARM64 `libdnstt.so` was pulled from the official installed APK and its SHA-256 again matches Run #21. ELF inspection shows PT_INTERP `/system/bin/linker64` and DT_NEEDED `liblog.so`, `libdl.so`, `libc.so`. The Android 16 x86_64 guest runs it through `libndk_translation.so` / `ndk_translation_program_runner_binfmt_misc_arm64`, but child startup repeatedly fails with `CANNOT LINK EXECUTABLE ... liblog.so is for EM_X86_64 instead of EM_AARCH64`. Consequently the carrier never starts and the PCAP contains only ordinary system/app DNS, with no `ns-sgt.vipreem.my.id` query. This is an emulator ABI/linker incompatibility, not an Engine B server, account, DNS-zone, XQ or Noise result.
-
-The next lane is a **real ARM64 Android guest**: the workflow now selects `system-images;android-36;google_apis;arm64-v8a` on the x86_64 runner and explicitly uses Android Emulator TCG software emulation (`ANDROID_I_WANT_MY_TCG=yes`, `-accel off`). This avoids the x86_64 system linker and uses AArch64 Bionic for the child executable. TCG may be very slow; boot failure must be reported as an environment limitation, not protocol failure. The workflow must also verify the guest reports `arm64-v8a` without a native bridge before treating any capture as meaningful. SSH authentication or a CONNECTED indicator is not required for M2. Do not change C transport bytes, QTYPE, Noise defaults or account handling until packet comparison justifies a specific change.
+Classify its output in order: SVCB DNS response decoding → XQ ACK/DATA → Noise authentication → smux stream → SSH identification banner. If C receives valid SVCB/XQ responses but Noise fails, preserve that exact trace. The Android run does not identify whether its authorized app context selected NK or KK; the inspected APK can select KK when its app-lock identity exists. Do not extract/reconstruct that private identity, change the NK default speculatively, or repeat the Android emulator run before the same-profile C result is known.
 
 ## 7. Progress log
 
@@ -775,3 +772,27 @@ The next run is an end-to-end environment attempt, not a unit test. If TCG canno
 - Tidak ada bukti atau perubahan pada protokol Engine B, SlowDNS carrier, XQ, Noise, smux, atau autentikasi akun. Tahap berikutnya hanya memverifikasi instalasi SDK Preview dan boot API 37 ARM64.
 
 - Run #34 (`51943954545`) queued with the two SDK installer corrections; workflow was restored to `workflow_dispatch` only immediately after queueing. Run #34 is the next integrated attempt. Its first decisive checkpoint is successful completion of SDK Preview install and discovery of both `emulator` and `qemu-system-aarch64`; then QEMU 11 TCG boots API 37 ARM64 and ADB must report the device before profile import starts.
+
+
+## Run #70 — Android confirms the active 1F/SVCB carrier and Noise response (2026-12-27)
+
+[Run #70](https://github.com/winpotatoaja/slowdnsC/actions/runs/52122773462) used the official 1FTunnel v0.7.26 build 152 on Android 15/API 35 ARM64. The official backup was imported and selectable; the native ARM64 process ran under the app's normal Android UID and context. The run was manually cancelled after the connection polling completed because post-capture cleanup remained stuck, but the diagnostics artifact uploaded successfully.
+
+Evidence recorded in [ENGINEB-ANDROID-SESSION-CAPTURE.md](ENGINEB-ANDROID-SESSION-CAPTURE.md):
+
+- Official app selected record alias `1F`, i.e. QTYPE 64/SVCB.
+- For `ns-sgt.vipreem.my.id`, the PCAP contained 78 Engine B QTYPE64 queries and 78 matched responses. Each response was NOERROR with one SVCB answer containing private SvcParam key 65280 (`0xff00`) and raw XQ bytes.
+- Normal carrier QNAMEs included the `0` label before the profile suffix. The captured EDNS size was 4096.
+- Client XQ seq=0 carried the two-byte Noise length prefix `00 30` and received ACK=1.
+- Client XQ seq=1 carried the 48-byte Noise message 1. The server returned a 48-byte second Noise flight over XQ (after returning its own two-byte length prefix); it did not REJECT this official Android flight.
+- The app log reported `Transport SlowDNS tersambung`, `Mengautentikasi`, and then the generic `ERR Login SSH gagal. Periksa akun.` message. This is an SSH-authentication-stage failure, not evidence that DNS/SlowDNS or the initial Noise/XQ exchange failed. It does not uniquely prove account expiry.
+
+**Milestone interpretation:** the official Android M2 capture requirement is satisfied. The native C M2 gate remains open because C has not yet authenticated this live server's Noise response or opened a real smux/SSH stream. The prior live C REJECT result used the old AUTO/endpoint path and is historical for this comparison.
+
+The live C workflow was updated in commit `c69a173610f74f123904f208651935c42332439e`:
+- adds a manual `record_type` choice (`1F` or `AUTO`);
+- defaults to `1F`, matching the official Run #70 profile path;
+- skips the AUTO TXT/NULL preflight when `1F` is selected, because that randomized discovery QNAME is not the normal SVCB carrier QNAME;
+- retains AUTO and its existing sequential TXT→NULL preflight as an explicit alternate.
+
+No C protocol bytes, SVCB decoder behavior, Noise default, SSH credentials, APK, or private identity were changed. The next step is a single C live probe using the same suffix and matching server public key, with selector `1F`. Do not trigger Passwall/OpenWrt integration or repeat the Android emulator capture before that result is analyzed.
