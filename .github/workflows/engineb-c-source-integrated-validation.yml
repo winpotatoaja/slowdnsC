@@ -33,13 +33,23 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install --no-install-recommends -y libssl-dev
 
-      - name: Set up Go reference toolchain for the smux interoperability oracle
+      - name: Set up Go reference toolchain for Noise and smux interoperability oracles
         uses: actions/setup-go@v5
         with:
           go-version: "1.24.4"
 
       - name: Build complete native Engine B XQ + Noise + smux C runtime
         run: make -C Slow-Dns-C engineb-xq-runtime
+
+      - name: Run Noise NK C-to-reference-Go handshake and record interoperability
+        run: |
+          make -C Slow-Dns-C build/test_noise
+          sh Slow-Dns-C/tests/run_noise_interop.sh
+
+      - name: Run Noise KK C-to-reference-Go authorized-pattern interoperability
+        run: |
+          make -C Slow-Dns-C build/test_noise_kk
+          sh Slow-Dns-C/tests/run_noise_kk_interop.sh
 
       - name: Verify Engine B AUTO DNS query bytes
         run: |
