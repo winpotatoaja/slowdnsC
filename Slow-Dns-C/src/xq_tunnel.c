@@ -1321,6 +1321,15 @@ static int sd_xq_process_answer(sd_xq_tunnel *t,
     if ((response.flags & SD_XQ_FLAG_STATE) != 0u)
         sd_xq_tunnel_add_pending_send_work(t, 1u);
 
+    if (!t->gate_open) {
+        t->sender_pump_wakeup = 1;
+        if (t->diagnostic_trace) {
+            fprintf(stderr,
+                    "XQTRACE GATE_OPEN mono_ns=%llu dns_id=%u request_has_data=%d request_seq=%u\\n",
+                    (unsigned long long)now_ns, (unsigned int)dns_id,
+                    has_data, (unsigned int)data_sequence);
+        }
+    }
     t->gate_open = 1;
     t->last_answer_at_ns = now_ns;
     if (t->dns_srtt_ns != 0u)
@@ -2239,7 +2248,34 @@ static void *sd_xq_tunnel_pump_main(void *context) {
             baseline_send_available = 1;
         }
 
-        if (run_sender && first_pass_budget != 0u &&
+        /*
+         * Engine B's first normal XQ exchange is a control-only COUNTER
+         * packet. The official Android capture sends this and receives a
+         * valid response before placing the Noise length prefix in DATA
+         * sequence 0. Keep stream DATA queued until that first response
+         * opens the gate.
+         */
+        if (run_sender && first_pass_budget != 0u && !t->gate_open &&
+            t->outbound_head != NULL && active_requests == 0u &&
+            sd_xq_pipeline_can_transmit(t)) {
+            int control_result =
+                sd_xq_pipeline_send_control(t, t->timeout_ms);
+            if (control_result != 0) {
+                sd_xq_tunnel_shutdown_locked(t);
+                pthread_mutex_unlock(&t->io_lock);
+                break;
+            }
+            --first_pass_budget;
+            sd_xq_tunnel_note_pump_send(&work_credits,
+                                        &baseline_send_available);
+            if (work_credits != 0u)
+                sd_xq_tunnel_add_pending_send_work(t, work_credits);
+            sd_xq_tunnel_complete_write_locked(t, write_request_target);
+            pthread_mutex_unlock(&t->io_lock);
+            continue;
+        }
+
+        if (run_sender && first_pass_budget != 0u && t->gate_open &&
             sd_xq_pipeline_can_transmit(t)) {
         /* Native nextWithLimit services FIFO SACK-loss candidates first. */
         for (i = 0u; i < t->tx_item_capacity &&
@@ -2351,7 +2387,7 @@ static void *sd_xq_tunnel_pump_main(void *context) {
                                                &active_requests);
         sd_xq_tunnel_complete_write_locked(t, write_request_target);
 
-        if (run_sender && first_pass_budget != 0u &&
+        if (run_sender && first_pass_budget != 0u && t->gate_open &&
             sd_xq_pipeline_can_transmit(t) && active_requests == 0u &&
             (!t->diagnostic_single_flight ||
              t->sender.outstanding_count == 0u) &&
