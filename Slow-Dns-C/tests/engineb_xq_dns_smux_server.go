@@ -320,21 +320,21 @@ func (s *responder) consumeStream() ([]byte, error) {
 		message1 := append([]byte(nil), s.stream[2:2+messageLen]...)
 		s.stream = s.stream[2+messageLen:]
 		if messageLen != 48 {
-			return nil, fmt.Errorf("Noise NK M1 length=%d, want 48", messageLen)
+			return nil, fmt.Errorf("Noise %s M1 length=%d, want 48", strings.ToUpper(s.noiseMode), messageLen)
 		}
 		payload, _, _, err := s.handshake.ReadMessage(nil, message1)
 		if err != nil {
-			return nil, fmt.Errorf("authenticate Noise NK M1: %w", err)
+			return nil, fmt.Errorf("authenticate Noise %s M1: %w", strings.ToUpper(s.noiseMode), err)
 		}
 		if len(payload) != 0 {
-			return nil, fmt.Errorf("Noise NK M1 had unexpected %d-byte payload", len(payload))
+			return nil, fmt.Errorf("Noise %s M1 had unexpected %d-byte payload", strings.ToUpper(s.noiseMode), len(payload))
 		}
 		message2, recvState, sendState, err := s.handshake.WriteMessage(nil, nil)
 		if err != nil {
-			return nil, fmt.Errorf("create Noise NK M2: %w", err)
+			return nil, fmt.Errorf("create Noise %s M2: %w", strings.ToUpper(s.noiseMode), err)
 		}
 		if len(message2) != 48 || recvState == nil || sendState == nil {
-			return nil, fmt.Errorf("invalid Noise NK M2/state: len=%d", len(message2))
+			return nil, fmt.Errorf("invalid Noise %s M2/state: len=%d", strings.ToUpper(s.noiseMode), len(message2))
 		}
 		s.recvState = recvState
 		s.sendState = sendState
@@ -418,7 +418,7 @@ func buildSVCBResponse(query *parsedDNSQuery, xqValue []byte) ([]byte, error) {
 		return nil, errors.New("XQ response too large for SVCB parameter")
 	}
 	rdata := make([]byte, 7+len(xqValue))
-	binary.BigEndian.PutUint16(rdata[0:2], 0)       // SvcPriority
+	binary.BigEndian.PutUint16(rdata[0:2], 1)       // SvcPriority (service mode)
 	rdata[2] = 0                                    // TargetName=root
 	binary.BigEndian.PutUint16(rdata[3:5], 65280)   // SvcParam key
 	binary.BigEndian.PutUint16(rdata[5:7], uint16(len(xqValue)))
@@ -501,7 +501,7 @@ func run(address string, mode string, clientKeyPath string) error {
 	}
 	handshake, err := noise.NewHandshakeState(config)
 	if err != nil {
-		return fmt.Errorf("create Noise NK responder: %w", err)
+		return fmt.Errorf("create Noise %s responder: %w", strings.ToUpper(mode), err)
 	}
 
 	local, err := net.ResolveUDPAddr("udp", address)
