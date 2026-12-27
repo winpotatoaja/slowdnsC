@@ -8,15 +8,12 @@ on:
         type: boolean
         required: false
         default: true
-  push:
-    paths:
-      - '.github/engineb-exact-key-probe.trigger'
 permissions:
   contents: read
 
 concurrency:
   group: engineb-android-qemu-arm64-tcg
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   android-qemu:
