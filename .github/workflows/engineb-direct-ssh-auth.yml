@@ -1,10 +1,6 @@
 name: Engine B direct SSH authentication probe
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - ".github/engineb-direct-ssh-auth.trigger"
   workflow_dispatch:
 
 permissions:
