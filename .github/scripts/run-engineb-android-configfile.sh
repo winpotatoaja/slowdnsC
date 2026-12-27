@@ -959,34 +959,65 @@ echo "adoptable_storage_disk_framework_path=$ADOPT_SYSFS_DEVICE"
 echo "adoptable_storage_disk_size_bytes=536870912"
 echo "adoptable_storage_disk_backend=aosp_vold_virtual_disk_framework_verified"
 
-# Require the Binder mount service and the emulated user volume to be ready.
-# A volume state of "unmountable" is not ready; the earlier filter missed it.
-VOLUMES_READY=false
-for attempt in $(seq 1 90); do
-  MOUNT_SERVICE_CHECK="$(adb_bounded 15 shell service check mount 2>&1 | tr -d '\r' || true)"
-  if grep -Eqi '^Service mount:[[:space:]]+found$' <<< "$MOUNT_SERVICE_CHECK" &&
-     adb_bounded 20 shell sm list-volumes all > "$OUT_DIR/adoptable-storage-prepartition-volumes.txt" 2>&1; then
-    tr -d '\r' < "$OUT_DIR/adoptable-storage-prepartition-volumes.txt" > "$OUT_DIR/adoptable-storage-prepartition-volumes.clean.txt"
-    if ! grep -Eqi '(^|[[:space:]])(checking|ejecting|unmountable)([[:space:]]|$)' "$OUT_DIR/adoptable-storage-prepartition-volumes.clean.txt" &&
-       grep -Eqi '^emulated;0[[:space:]]+mounted([[:space:]]|$)' "$OUT_DIR/adoptable-storage-prepartition-volumes.clean.txt"; then
-      VOLUMES_READY=true
-      break
+# Wait for ExternalStorageService/FUSE to settle before creating a private
+# adopted volume. One observation of emulated;0=mounted is not enough under TCG.
+wait_for_emulated_stable() {
+  local tag="$1" max_attempts="$2" attempt stable_streak=0
+  local mount_service_check=""
+  local volumes_file="$OUT_DIR/$tag-volumes.txt"
+  local clean_file="$OUT_DIR/$tag-volumes.clean.txt"
+
+  for attempt in $(seq 1 "$max_attempts"); do
+    mount_service_check="$(adb_bounded 15 shell service check mount 2>&1 | tr -d '\r' || true)"
+    if grep -Eqi '^Service mount:[[:space:]]+found$' <<< "$mount_service_check" &&
+       adb_bounded 20 shell sm list-volumes all > "$volumes_file" 2>&1; then
+      tr -d '\r' < "$volumes_file" > "$clean_file"
+      if grep -Eqi '^emulated;0[[:space:]]+mounted([[:space:]]|$)' "$clean_file"; then
+        stable_streak=$((stable_streak + 1))
+      else
+        stable_streak=0
+      fi
+    else
+      stable_streak=0
     fi
-  fi
-  if (( attempt % 15 == 0 )); then
-    echo "adoptable_storage_prepartition_wait_attempt=$attempt"
-    echo "adoptable_storage_mount_service=$MOUNT_SERVICE_CHECK"
-    cat "$OUT_DIR/adoptable-storage-prepartition-volumes.clean.txt" 2>/dev/null || true
-  fi
-  sleep 2
-done
-if [[ "$VOLUMES_READY" != "true" ]]; then
+
+    if (( stable_streak >= 3 )); then
+      echo "adoptable_storage_emulated_stable=true tag=$tag checks=$stable_streak"
+      return 0
+    fi
+
+    if (( attempt % 15 == 0 )); then
+      echo "adoptable_storage_emulated_stability_wait=$tag attempt=$attempt streak=$stable_streak"
+      echo "adoptable_storage_mount_service=$mount_service_check"
+      cat "$clean_file" 2>/dev/null || true
+    fi
+    sleep 2
+  done
+
+  echo "adoptable_storage_emulated_stable=false tag=$tag streak=$stable_streak"
+  echo "adoptable_storage_mount_service=$mount_service_check"
+  cat "$clean_file" 2>/dev/null || true
+  return 1
+}
+
+# Require three consecutive mounted observations, then leave an additional
+# quiet period for MediaProvider / ExternalStorageService to finish settling.
+if ! wait_for_emulated_stable "adoptable-storage-prepartition" 90; then
   echo "adoptable_storage_prepartition_volumes_ready=false"
   collect_adoptable_disk_diagnostics
-  echo "::error::Android mount service or emulated storage was not ready before private partitioning."
+  echo "::error::Android mount service or emulated storage was not stably mounted before private partitioning."
   exit 17
 fi
 echo "adoptable_storage_prepartition_volumes_ready=true"
+echo "adoptable_storage_prepartition_stable_streak=3"
+sleep 10
+if ! wait_for_emulated_stable "adoptable-storage-prepartition-after-settle" 3; then
+  echo "adoptable_storage_prepartition_quiet_period_verified=false"
+  collect_adoptable_disk_diagnostics
+  echo "::error::emulated;0 did not remain mounted after the pre-partition quiet period."
+  exit 17
+fi
+echo "adoptable_storage_prepartition_quiet_period_verified=true"
 
 # system_server can restart while TCG is overloaded. Retry only Binder/service
 # failures, and check for an already-created private volume before partitioning
@@ -1070,7 +1101,7 @@ LAST_MOUNTED_UUID=""
 VOLUME_READY=false
 VOLUME_QUERY_FAILURES=0
 UNMOUNTABLE_STREAK=0
-REMOUNT_TRIED=false
+REPARTITION_TRIED=false
 
 collect_unmountable_diagnostics() {
   local stage="$1"
@@ -1102,8 +1133,8 @@ collect_unmountable_diagnostics() {
   cat "$diagnostics_file"
 }
 
-# Android 17's Disk::createPrivateVolume() formats a new private volume as
-# part of sm partition. Do not reformat it. A single explicit mount request is
+# Android's Disk::createPrivateVolume() formats a new private volume as part
+# of sm partition. Do not reformat it. A single forget/repartition recovery is
 # allowed only after repeated unmountable states; preserve the vold log first.
 for attempt in $(seq 1 180); do
   if ! adb_bounded 30 shell sm list-volumes private > "$OUT_DIR/adoptable-storage-volumes.txt" 2>&1; then
@@ -1155,19 +1186,74 @@ for attempt in $(seq 1 180); do
         if (( UNMOUNTABLE_STREAK == 1 )); then
           echo "adoptable_storage_private_volume_unmountable=true volume=$ADOPT_VOLUME_ID"
         fi
-        if [[ "$REMOUNT_TRIED" != "true" ]] && (( UNMOUNTABLE_STREAK >= 5 )); then
-          REMOUNT_TRIED=true
-          echo "adoptable_storage_private_unmountable_retry_mount=true volume=$ADOPT_VOLUME_ID"
-          collect_unmountable_diagnostics "before-remount"
-          adb_bounded 60 shell sm mount "$ADOPT_VOLUME_ID" > "$OUT_DIR/adoptable-storage-remount.txt" 2>&1 || true
-          cat "$OUT_DIR/adoptable-storage-remount.txt" 2>/dev/null || true
+        # sm mount cannot reconstruct a PrivateVolume whose vold device-mapper
+        # path was lost during reset. At most once, forget the stale partition
+        # record and repartition only after emulated;0/FUSE has become stable.
+        if [[ "$REPARTITION_TRIED" != "true" ]] && (( UNMOUNTABLE_STREAK >= 8 )); then
+          echo "adoptable_storage_private_unmountable_streak=$UNMOUNTABLE_STREAK"
+          collect_unmountable_diagnostics "before-forget-repartition"
+
+          if ! wait_for_emulated_stable "adoptable-storage-before-repartition" 90; then
+            echo "adoptable_storage_repartition_skipped=emulated_volume_not_stable"
+            collect_unmountable_diagnostics "emulated-not-stable-before-repartition"
+            break
+          fi
+
+          # Mark this before invoking forget: it schedules H_RESET asynchronously
+          # in StorageManagerService, so a failed attempt must never loop again.
+          REPARTITION_TRIED=true
+          echo "adoptable_storage_private_unmountable_recovery=forget_all_and_repartition volume=$ADOPT_VOLUME_ID"
+
+          if ! adb_bounded 45 shell sm forget all > "$OUT_DIR/adoptable-storage-forget-all.txt" 2>&1; then
+            echo "adoptable_storage_forget_all=failed"
+            cat "$OUT_DIR/adoptable-storage-forget-all.txt" >&2 2>/dev/null || true
+            collect_unmountable_diagnostics "forget-all-failed"
+            break
+          fi
+          echo "adoptable_storage_forget_all=command_accepted"
+          cat "$OUT_DIR/adoptable-storage-forget-all.txt" 2>/dev/null || true
+
+          # forgetAllVolumes() queues a vold reset. Wait for the emulated/FUSE
+          # path to finish remounting before asking vold to create the volume again.
+          if ! wait_for_emulated_stable "adoptable-storage-after-forget-all" 90; then
+            echo "adoptable_storage_repartition_skipped=forget_reset_did_not_stabilize"
+            collect_unmountable_diagnostics "forget-reset-not-stable"
+            break
+          fi
+          echo "adoptable_storage_forget_reset_emulated_stable=true"
+
+          if ! adb_bounded 300 shell sm partition "$ADOPT_DISK" private \
+              > "$OUT_DIR/adoptable-storage-repartition.txt" 2>&1; then
+            echo "adoptable_storage_repartition=command_failed"
+            cat "$OUT_DIR/adoptable-storage-repartition.txt" >&2 2>/dev/null || true
+            collect_unmountable_diagnostics "repartition-command-failed"
+            break
+          fi
+          if grep -Eiq '^(Error:|Exception|java\.lang\.)' "$OUT_DIR/adoptable-storage-repartition.txt"; then
+            echo "adoptable_storage_repartition=reported_failure"
+            cat "$OUT_DIR/adoptable-storage-repartition.txt" >&2 2>/dev/null || true
+            collect_unmountable_diagnostics "repartition-reported-failure"
+            break
+          fi
+
+          echo "adoptable_storage_repartition=command_accepted"
+          cat "$OUT_DIR/adoptable-storage-repartition.txt" 2>/dev/null || true
           UNMOUNTABLE_STREAK=0
-          sleep 3
+          MOUNTED_STREAK=0
+          LAST_MOUNTED_VOLUME=""
+          LAST_MOUNTED_UUID=""
+          sleep 5
           continue
         fi
-        if [[ "$REMOUNT_TRIED" == "true" ]] && (( UNMOUNTABLE_STREAK >= 10 )); then
+
+        if [[ "$REPARTITION_TRIED" == "true" ]] && (( UNMOUNTABLE_STREAK >= 15 )); then
           echo "adoptable_storage_unmountable_streak=$UNMOUNTABLE_STREAK"
-          collect_unmountable_diagnostics "stuck-after-remount"
+          collect_unmountable_diagnostics "stuck-after-forget-repartition"
+          break
+        fi
+        if [[ "$REPARTITION_TRIED" != "true" ]] && (( UNMOUNTABLE_STREAK >= 15 )); then
+          echo "adoptable_storage_unmountable_streak=$UNMOUNTABLE_STREAK"
+          collect_unmountable_diagnostics "stuck-before-repartition"
           break
         fi
       else
