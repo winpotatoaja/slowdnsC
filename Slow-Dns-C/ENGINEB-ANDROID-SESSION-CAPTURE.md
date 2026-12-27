@@ -1,6 +1,6 @@
 # Engine B Android handshake packet capture
 
-This capture is the next M2 evidence gate for the native C XQ investigation. Its purpose is to observe how the official Android app performs DNS AUTO, the first XQ packets, and the Noise handshake.
+This document records the official Android session capture used to compare the native C XQ implementation. The originally planned M2 Android evidence gate was reached in Run #70; see the dated results below. Any further capture should target a specific unresolved C-versus-Android difference rather than repeat the same successful Android path.
 
 **A successful SSH login or a CONNECTED indicator is not required.** The existing test profile may have expired SSH credentials. That is still useful: capture one connection attempt and preserve the packets up to the point where the app reports an authentication/expiry error or disconnects. SSH authentication occurs after the DNS/XQ/Noise/smux layers; do not use SSH login success as the M2 handshake gate.
 
@@ -67,3 +67,58 @@ Interpret results by layer:
 ## Privacy and handling
 
 The capture filter records only DNS/DoT traffic from/to the selected phone IP, not the phone's SSH/TCP payloads. DNS tunnel QNAMEs contain encoded protocol payloads and should still be treated as private diagnostic material. Capture only one short attempt and review the file before sharing it. Never include profile exports, passwords, client private keys, or GitHub secret values.
+
+
+## Run #70 — official Android ARM64 session reached SSH authentication (2026-12-27)
+
+Run [#70](https://github.com/winpotatoaja/slowdnsC/actions/runs/52122773462) used the official 1FTunnel v0.7.26 build 152 APK on an Android 15 / API 35 ARM64 guest. The profile import succeeded and the app launched the native ARM64 `libdnstt.so` process. The run was manually cancelled during post-capture cleanup after the connection polling finished, but the `engineb-android-qemu-diagnostics` artifact was uploaded successfully.
+
+### Confirmed carrier selection and DNS response
+
+The app's internal log records:
+
+```text
+[14:53:47] SlowDNS auto resolver using 1 device DNS path(s).
+[14:53:47] Memulai transport SlowDNS.
+[14:53:51] SlowDNS memilih 1F.
+[14:53:51] Transport SlowDNS tersambung.
+[14:53:52] Mengautentikasi.
+[14:53:59] ERR Login SSH gagal. Periksa akun.
+```
+
+The record selector is therefore `1F`, which maps to **QTYPE 64 / SVCB**. In the captured PCAP, excluding two unrelated `_dns.resolver.arpa` SVCB lookups, the guest made 78 Engine B QTYPE 64 queries and received 78 corresponding responses. All 78 responses had RCODE=NOERROR and one answer. The SVCB RDATA contained the Engine B private SvcParam key **65280 (0xff00)** carrying the raw XQ response bytes.
+
+The normal tunnel QNAME includes the ordinary carrier label `0` immediately before the configured suffix `ns-sgt.vipreem.my.id`. The observed query EDNS UDP payload size was 4096. This is distinct from AUTO discovery: AUTO uses a separate randomized QNAME without the `0` carrier label and probes TXT then NULL with its own EDNS size. A TXT/NULL AUTO preflight is not a valid gate for a normal `1F` session.
+
+### First Noise-flight boundary and server response
+
+The PCAP was decoded from the Base32 carrier envelope, unmasked using the transaction-ID low byte, and parsed as XQ. The first exchange was:
+
+| Direction | XQ flags | Counter / sequence | Cumulative ACK | DATA |
+|---|---:|---|---:|---|
+| Client → server | COUNTER | counter 1 | 0 | Control packet |
+| Server → client | — | — | 0 | Empty/control response |
+| Client → server | COUNTER + DATA | counter 2, seq 0 | 0 | 2-byte Noise length prefix: `00 30` |
+| Server → client | — | — | 1 | ACK of seq 0 |
+| Client → server | COUNTER + DATA | counter 3, seq 1 | 0 | 48-byte Noise message 1 |
+| Server → client | DATA | server seq 0 | 2 | 2-byte Noise length prefix: `00 30` |
+| Server → client | DATA | server seq 1 | 2 | 48-byte Noise message 2 |
+
+The server therefore did not REJECT the official app's 48-byte Noise message body. It returned the 48-byte second Noise flight through XQ, and subsequent bidirectional XQ traffic continued. This is a decisive difference from the earlier C probe trace that saw XQ REJECT after its seq=1 retry, but that C trace used an earlier endpoint/service state and AUTO TXT/NULL path; it must not be treated as a direct comparison with Run #70.
+
+The C response decoder already has an SVCB/HTTPS branch for private SvcParam key 65280 in `src/xq_dns_response.c`. The C live workflow previously hardcoded `AUTO`, so it did not exercise the exact record selector observed in this official session. It has now been changed to default to `1F` (QTYPE 64/SVCB), while retaining `AUTO` as an explicit alternate choice.
+
+### What this establishes — and what remains open
+
+- The official Android path resolves the Engine B carrier through QTYPE 64/SVCB and receives valid-looking SVCB answers containing XQ packets.
+- The official client sends the two-byte Noise length prefix and 48-byte message body as separate XQ DATA sequences.
+- The server responds to both parts, including a 48-byte second Noise flight; the app continues far enough to start SSH authentication.
+- The app then reports the generic error `ERR Login SSH gagal. Periksa akun.`. This does **not** distinguish an expired account from invalid credentials, server-side account policy, or another SSH-authentication rejection.
+- This capture does not identify whether the official Android session selected Noise NK or KK. The inspected app can select KK when its app-lock identity is available. Do not extract or reconstruct that private identity.
+- It does not prove that the C client authenticates the received Noise response, or that the C smux/SSH path works.
+
+**M2 Android evidence gate: SATISFIED. M2 native-C live-server gate: STILL OPEN.** The next comparison is one C session against the same confirmed suffix, matching `slowdnskey`, and explicit `1F` selector. Begin with the existing profile-only NK mode; classify DNS/SVCB, XQ, Noise authentication, smux and SSH separately. Do not change the QTYPE or Noise framing based only on the SSH login error.
+
+### Artifact and privacy
+
+The evidence came from the uploaded Run #70 artifact `engineb-android-qemu-diagnostics`. The PCAP was captured on the macOS runner interface and observed the Android guest's DNS exchanges through the emulator DNS forwarder. The decoded carrier payloads, client ID, profile credentials, and key material are not reproduced here. Keep the original artifact private and do not publish full tunnel QNAMEs or payload bytes.
