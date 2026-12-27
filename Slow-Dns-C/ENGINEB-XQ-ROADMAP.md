@@ -1202,3 +1202,14 @@ Follow-up workflow-only commits `4dd600f00a6a17c40cae807dab076cd020a3e57f` and `
 The in-progress Run #73 was created from an earlier script revision and cannot pick up these changes. Cancel that stale run before starting a new test from the latest `main`. Expected next evidence: `native_pubkey_capture=success`, then execution of **Run C NK with the exact server public key used by Android**. If the capture reports not found/failed, do not fall back to the unrelated repository `SERVER_PUBKEY` secret.
 
 No C production implementation, QTYPE/SVCB encoding, XQ state machine or Noise framing was changed. M2 remains blocked pending the exact-key C NK result.
+
+
+## Profile slowdnskey supplied directly — C-only live NK run started — 2026-12-28
+
+The user supplied the complete Engine B profile directly. Its `slowdnskey` is the server public key required by the C live NK probe; an Android `-pubkey` process capture is redundant for this purpose. The 64-hex profile public key alone was placed in `Slow-Dns-C/testdata/engineb-profile-server-pubkey.hex`. SSH username and password were deliberately not stored in source, workflow, logs, or artifacts.
+
+The Android QEMU test's `native_pubkey_capture=not_found` should not trigger another capture-only Android run. It only means the process monitor did not observe the running native command line in that attempt. The C live probe can use the public key already supplied in the profile.
+
+New workflow: [Engine B C live NK probe with supplied profile server key](https://github.com/winpotatoaja/slowdnsC/actions/workflows/engineb-c-live-profile-key.yml). [Run #1 / 52172585606](https://github.com/winpotatoaja/slowdnsC/actions/runs/52172585606) was started on Ubuntu 24.04, building `Slow-Dns-C/build/engineb-xq-probe` and probing direct authoritative DNS `129.226.95.101:53`, suffix `ns-sgt.vipreem.my.id`, QTYPE `1F`, one path, Noise NK. Success requires `ENGINEB_XQ_SMUX_SSH_BANNER_OK`; this verifies the live Noise+XQ+smux path and SSH banner, not username/password authentication. If it fails at XQ/Noise, retain the trace to classify the exact boundary; do not switch to KK or infer a reason from generic REJECT alone.
+
+The test workflow is back to `workflow_dispatch` only after the test push was queued. The test fixture contains only the supplied server public key. No C production source, QTYPE/SVCB framing, XQ state, or Noise handshake code changed.
