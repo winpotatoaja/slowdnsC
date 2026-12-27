@@ -1239,3 +1239,29 @@ The Run #72 artifact's `libdnstt-arm64.so` was inspected without extracting, dis
 Non-secret strings/function metadata include `noise.SetClientAppLock`, `noise.scClientStaticKeypair`, `noise.scOwnsSandbox`, and source paths `noise/sc_applock.go`, `noise/sc_applock_bind.go`, `noise/sc_applock_key.go`, and `noise/sc_owner_android.go`. This confirms the official ARM64 client binary contains a custom AppLock/client-static-key implementation. It does **not** by itself prove AppLock was enabled for this session or that KK was the selected handshake pattern; these functions may be compiled but not activated. The public baseline dnstt Noise package documents NK as its default pattern, but the artifact is a modified build, so baseline behavior must not be assumed for Engine B.
 
 This gives the next analysis a concrete target: statically trace the non-secret AppLock enable/selection branch and its conditions, or obtain the server-side AppLock policy/log. Do not read or export `scClientStaticKeypair` contents or any baked private identity. No further Android QEMU run is required merely to capture the already-supplied server public key.
+
+## Independent companion-source cross-check — the normal Android XQ path is Noise_KK when the baked identity is available — 2026-12-28
+
+The static analysis above was cross-checked against the matching companion dnstt implementation snapshot at [BeatricKiersten/slow commit b1d0604](https://github.com/BeatricKiersten/slow/tree/b1d0604eddaaf8c112af214d0c836a8f79e19414/re/dnstt-build/www.bamsoftware.com/git/dnstt.git@v1.20260501.0).
+
+The non-secret source control flow is explicit:
+- `noise/sc_applock.go`: `SetClientAppLock(on)` enables the client lock only when `on` is true and `scAppPrivkey()` has `KeyLen` (32) bytes.
+- `scClientStaticKeypair()` returns a usable pair only when the lock is on and both client static private/public halves are 32 bytes.
+- `noise/noise.go`: `NewClient` starts from NK, but sets `config.Pattern = noise.HandshakeKK` and installs the client static pair when `scClientStaticKeypair()` returns true.
+- The inspected XQ call site maps `main.xqDial` around source line 761 into the inlined `SetClientAppLock(true)` body (source-line map in Run #51632454486, around its `noise/sc_applock.go` line entries). Thus KK is the intended normal XQ-client path for this build when its baked app identity is available; NK is the fallback if it is not.
+
+The companion server code provides the exact policy split:
+- `dnstt-server/sc_applock_server.go`: `SLOWDNS_APP_LOCK=1|on|true|yes` activates strict mode only when the server binary has the app public key.
+- `noise/sc_applock.go`: `scServerModes()` tries KK first. It appends anonymous NK only when strict mode is off; if strict mode is on, an NK first flight has no accepted fallback and fails at the first Noise message.
+
+Sources: [client/server Noise AppLock logic](https://github.com/BeatricKiersten/slow/blob/b1d0604eddaaf8c112af214d0c836a8f79e19414/re/dnstt-build/www.bamsoftware.com/git/dnstt.git@v1.20260501.0/noise/sc_applock.go), [client/server Noise handshake integration](https://github.com/BeatricKiersten/slow/blob/b1d0604eddaaf8c112af214d0c836a8f79e19414/re/dnstt-build/www.bamsoftware.com/git/dnstt.git@v1.20260501.0/noise/noise.go), and [server strict-mode activation](https://github.com/BeatricKiersten/slow/blob/b1d0604eddaaf8c112af214d0c836a8f79e19414/re/dnstt-build/www.bamsoftware.com/git/dnstt.git@v1.20260501.0/dnstt-server/sc_applock_server.go).
+
+### Applied to the current live evidence
+
+- Android Run #72 used the same profile and progressed through the Noise responder exchange to SSH authentication. Its runtime metadata confirms the official `libdnstt.so` child process ran as UID 10148 beneath the installed package under `/mnt/expand/`; the monitor also observed the `-pubkey` option. The client runtime did not print a pattern-selection event, so the precise selected pattern was not directly logged. Given the static XQ call site and baked AppLock implementation, KK is the expected normal path when the embedded identity gate returns a pair.
+- C live Run #1 used the profile's exact server `slowdnskey`, but the NK first flight at XQ seq=1 received REJECT. This is consistent with a strict AppLock server rejecting anonymous NK while accepting the official KK client.
+- This does **not** prove the deployed `sgt.vipreem.my.id` server has `SLOWDNS_APP_LOCK` enabled. The companion source is corroborating implementation evidence, not a read of the running server environment. Another server-side admission/reassembly issue remains possible.
+
+### Consequence for C
+
+The C repository already has the KK client/session entry point, but it requires a separate authorized 32-byte client static private identity. The URI `slowdnskey` is the **server** public key and the SSH password is unrelated. Do not derive, extract, or reconstruct the 1FTunnel app private identity from the APK. A C KK live test is possible only after an authorized client identity is provisioned for C and the server is configured with its matching app public key, or the server operator confirms NK compatibility is enabled. Do not repeat the same NK probe or alter the XQ/Noise framing.
