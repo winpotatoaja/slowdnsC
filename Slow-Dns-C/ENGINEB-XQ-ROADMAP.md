@@ -1474,3 +1474,10 @@ If this corrected observer still cannot observe the branch, preserve the PCAP/pr
 ### Client-only execution constraint
 
 This current work plan proceeds using evidence and instrumentation available from the client APK, client runtime, C source, PCAPs, and local independent responders. Earlier historical notes that list asking an operator for configuration/logs or a client identity are not the next action for this work. Do not instruct the user to contact an operator, send a message, or request operator confirmation. When a fact cannot be observed from the client side, mark it unknown and continue with the remaining client-side analysis rather than turning it into an operator-contact task.
+
+
+### Corrected observer validation — Run #77
+
+The corrected client-only observer workflow was launched as [Run #52250102542](https://github.com/winpotatoaja/slowdnsC/actions/runs/52250102542) from test commit `9d0dc1c2461d2e3639385342abce84dc8380ec56`. At the time this note was written, the run and its Android QEMU job were both `queued`; no runtime result is claimed yet.
+
+The temporary push trigger was removed immediately after dispatch. The workflow file on `main` is restored to `workflow_dispatch` only. The optional native-process metadata monitor and exact-key C probe are disabled for this run; the Frida observer performs repeated process enumeration itself.
