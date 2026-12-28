@@ -151,25 +151,81 @@ def main() -> int:
         append_status(status_path, "target_process_seen", "true")
         append_status(status_path, "target_process_pid", pid)
         append_status(status_path, "target_process_identifier", identifier)
-        try:
-            session = device.attach(pid)
-            script = session.create_script(js_source)
-            script.on("message", lambda message, data: on_message(pid, message, data))
-            script.load()
-            sessions.append(session)
-            scripts.append(script)
-            append_status(status_path, "target_hook_attached", "true")
-        except Exception as exc:
-            append_status(status_path, "instrumentation_error", f"target_attach_failed:{type(exc).__name__}")
+
+        # A newly exec'd native child can briefly reject Frida's initial
+        # injection. Retry only ProcessNotRespondingError, with a short bounded
+        # backoff, and re-check that the same PID is still alive before retry.
+        retry_delays = (0.5, 1.0, 2.0)
+        final_error = None
+        for attempt in range(1, len(retry_delays) + 2):
+            session = None
+            script = None
+            try:
+                session = device.attach(pid)
+                script = session.create_script(js_source)
+                script.on("message", lambda message, data: on_message(pid, message, data))
+                script.load()
+                sessions.append(session)
+                scripts.append(script)
+                append_status(status_path, "target_hook_attached", "true")
+                append_status(status_path, "target_attach_attempts", attempt)
+                final_error = None
+                break
+            except Exception as exc:
+                final_error = exc
+                error_type = type(exc).__name__
+                error_detail = " ".join(str(exc).split())[:240] or "no_error_detail"
+                append_status(status_path, "target_attach_attempt", f"{attempt}:{error_type}")
+                append_status(status_path, "target_attach_error_detail", error_detail)
+
+                if script is not None:
+                    try:
+                        script.unload()
+                    except Exception:
+                        pass
+                if session is not None:
+                    try:
+                        session.detach()
+                    except Exception:
+                        pass
+
+                if error_type != "ProcessNotRespondingError" or attempt > len(retry_delays):
+                    break
+                try:
+                    process_still_exists = any(
+                        int(process.pid) == pid for process in device.enumerate_processes()
+                    )
+                except Exception as scan_exc:
+                    append_status(
+                        status_path,
+                        "target_attach_retry_process_scan",
+                        f"failed:{type(scan_exc).__name__}"
+                    )
+                    process_still_exists = True
+                if not process_still_exists:
+                    append_status(status_path, "target_attach_retry", "stopped_process_disappeared")
+                    break
+
+                delay = retry_delays[attempt - 1]
+                append_status(status_path, "target_attach_retry", f"attempt={attempt + 1};delay={delay}")
+                time.sleep(delay)
+
+        if final_error is not None:
+            append_status(
+                status_path,
+                "instrumentation_error",
+                f"target_attach_failed:{type(final_error).__name__}"
+            )
             fatal_error.set()
-        finally:
+
+        finally_resume = resume_after_attach
+        if finally_resume:
             # Only spawn-gated processes are suspended. Enumerated live
             # processes must not be resumed as though they were suspended.
-            if resume_after_attach:
-                try:
-                    device.resume(pid)
-                except Exception:
-                    pass
+            try:
+                device.resume(pid)
+            except Exception:
+                pass
 
     def on_spawn(spawn) -> None:
         identifier = str(getattr(spawn, "identifier", "") or "")
