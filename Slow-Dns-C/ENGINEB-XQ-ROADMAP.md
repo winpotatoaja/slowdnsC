@@ -1534,3 +1534,11 @@ Artifact [engineb-android-qemu-diagnostics](https://github.com/winpotatoaja/slow
 
 The next full Android attempt should be deferred until the updated Python/shell syntax validation passes. If attach still fails, the saved server log and target process state should distinguish a transient attach race from an injection/permission failure. Do not change C Noise/XQ or repeat random KK probes based on this observer error.
 
+### Bounded Frida attach retry validation — Run #81
+
+The observer now retries only `ProcessNotRespondingError` up to three times after the initial attach, using 0.5s, 1s, and 2s delays and verifying the same PID still exists before each retry. Each attempt's exception type and bounded error text are recorded. Cleanup preserves `frida-server-runtime.log` and a restricted `/proc/<pid>/status` field set before stopping Frida.
+
+The revised retry function passed local Python syntax validation and two fake-device simulations: transient failure followed by success on attempt 3, and bounded exhaustion after 4 failed attempts with the diagnostic failure captured. The shell cleanup function passed local `bash -n`. These are targeted function tests; the full helper and observer syntax checks remain in the workflow's **Validate Android instrumentation scripts** step.
+
+Run [#52266161078](https://github.com/winpotatoaja/slowdnsC/actions/runs/52266161078) was triggered from test commit `87e82ecf8446b278d8354603fc3e8a2083eaabcf`. At the time of this note it is queued. The temporary push trigger has been removed; `main` is restored to manual-only, with `cancel-in-progress: true` retained.
+
