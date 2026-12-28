@@ -1640,3 +1640,12 @@ The implementation is committed on main:
 - 5fabae2caf0cee82c59608e9765f2a8a31fa1762: initialize the optional parent argument safely when the app PID is unavailable.
 
 No production C source changed.
+
+
+### Integrated child-gating validation — Run #84 queued
+
+Run [#52409161499](https://github.com/winpotatoaja/slowdnsC/actions/runs/52409161499) was triggered on 2026-12-28 from marker commit a755fbdf8b0a8973290b7afa50f18d2b054fd170. It checks the Frida observer changes that attach to the stable 1FTunnel app PID before Connect and use Frida child gating to instrument the native helper while suspended. Existing spawn gating and repeated process enumeration remain fallback paths.
+
+The one-shot path filter was removed immediately after Run #84 was created. The temporary marker file was deleted and the workflow on main was verified restored to workflow_dispatch only, with cancel-in-progress true. At the time of this note, Run #84 is queued; no runner, script preflight, child event, or Noise NK/KK result is claimed yet.
+
+This is one integrated Android validation run. Do not start another run while it is queued or active.
