@@ -88,7 +88,7 @@ stop_noise_mode_observer() {
 stop_noise_mode_instrumentation() {
   stop_noise_mode_observer
   if [[ "$NOISE_MODE_INSTRUMENT" == "true" && -n "$SERIAL" ]]; then
-    adb -s "$SERIAL" forward --remove tcp:27042 >/dev/null 2>&1 || true
+    adb_bounded 8 forward --remove tcp:27042 >/dev/null 2>&1 || true
     local remote_pid
     remote_pid="$(adb_bounded 8 shell pidof frida-server 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)"
     if [[ "$remote_pid" =~ ^[0-9]+$ ]]; then
