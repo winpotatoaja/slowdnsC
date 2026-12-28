@@ -2,10 +2,6 @@ name: Engine B local XQ DNS Noise smux integration
 
 on:
   workflow_dispatch:
-  # Temporary test trigger; removed immediately after the verification push.
-  push:
-    branches:
-      - main
 
 permissions:
   contents: read
