@@ -64,3 +64,11 @@ SKIPPED_NON_FATAL; it must not turn a successfully captured SSH-authentication-s
 into a failed workflow. This does not convert missing Noise evidence into a PASS: only a verified
 branch event paired with the captured session can be accepted as evidence.
 
+## Run #79 — Frida target attach failure and bounded retry
+
+Run [#52256364877](https://github.com/winpotatoaja/slowdnsC/actions/runs/52256364877) artifact confirms that Frida 17.32.3 started successfully and the observer discovered `libdnstt.so` as PID 3675, but `device.attach(pid)` raised `ProcessNotRespondingError`. No JS hooks or NK/KK branch events ran. This is an attach/injection failure after process discovery; it is not evidence that the static hook addresses are invalid.
+
+The host observer now retries that specific error at most three additional times with bounded 0.5s/1s/2s backoff, checking whether the same PID remains present before retrying. Other exception types are not retried. Exception type and a 240-character, newline-normalized message are recorded per attempt. Cleanup captures the Frida server runtime log and only the safe identity/state/parent/UID/thread/TracerPid fields from `/proc/<pid>/status`, then terminates Frida. It does not read process command lines, environment variables, process memory, or key material.
+
+The next validation is Run [#52266161078](https://github.com/winpotatoaja/slowdnsC/actions/runs/52266161078). It must pass the complete script syntax check before the Android emulator proceeds. The observer remains optional and fail-soft; missing Noise evidence is not converted into PASS.
+
