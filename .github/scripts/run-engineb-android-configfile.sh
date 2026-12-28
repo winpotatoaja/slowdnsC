@@ -100,7 +100,7 @@ stop_noise_mode_instrumentation() {
 
 start_noise_mode_instrumentation() {
   [[ "$NOISE_MODE_INSTRUMENT" == "true" ]] || return 0
-  if [[ ! -x "\${FRIDA_SERVER_PATH:-}" || ! -x "\${FRIDA_PYTHON_PATH:-}" ]]; then
+  if [[ ! -x "${FRIDA_SERVER_PATH:-}" || ! -x "${FRIDA_PYTHON_PATH:-}" ]]; then
     echo "::error::Frida server or Python environment was not prepared by the workflow."
     return 1
   fi
@@ -2129,10 +2129,10 @@ if [[ "$NOISE_MODE_INSTRUMENT" == "true" ]]; then
 
   {
     echo "noise_mode_m2_session_valid=$NOISE_MODE_EVIDENCE_VALID"
-    echo "noise_mode_observed=\${NOISE_MODE_PATTERN:-not_observed}"
-    echo "noise_keypair_available=\${NOISE_KEYPAIR_AVAILABLE:-not_observed}"
-    echo "noise_applock_atomic=\${NOISE_APPLOCK_ATOMIC:-not_observed}"
-    echo "noise_kk_template_copy_seen=\${NOISE_KK_TEMPLATE_SEEN:-false}"
+    echo "noise_mode_observed=${NOISE_MODE_PATTERN:-not_observed}"
+    echo "noise_keypair_available=${NOISE_KEYPAIR_AVAILABLE:-not_observed}"
+    echo "noise_applock_atomic=${NOISE_APPLOCK_ATOMIC:-not_observed}"
+    echo "noise_kk_template_copy_seen=${NOISE_KK_TEMPLATE_SEEN:-false}"
     echo "noise_m2_gate=connected_or_ssh_auth_after_slowdns"
   } | tee "$OUT_DIR/noise-mode-m2-validation.txt"
 
