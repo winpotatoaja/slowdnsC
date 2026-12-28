@@ -207,6 +207,7 @@ def main() -> int:
         # retries; retain every safe branch observation until the helper stops us.
         last_process_scan = 0.0
         process_scan_errors = 0
+        process_inventory_seen = set()
         while time.monotonic() < deadline and not stop_requested.is_set():
             if fatal_error.is_set():
                 break
@@ -219,8 +220,14 @@ def main() -> int:
                 last_process_scan = now
                 try:
                     for process in device.enumerate_processes():
-                        if os.path.basename(process.name) == TARGET_BASENAME:
-                            attach_target(process.pid, process.name, resume_after_attach=False)
+                        process_name = str(process.name)
+                        if any(token in process_name.lower() for token in ("oneftunnel", "dnstt")):
+                            inventory_item = f"{process.pid}:{process_name}"
+                            if inventory_item not in process_inventory_seen:
+                                process_inventory_seen.add(inventory_item)
+                                append_status(status_path, "process_inventory", inventory_item)
+                        if os.path.basename(process_name) == TARGET_BASENAME:
+                            attach_target(process.pid, process_name, resume_after_attach=False)
                 except Exception as exc:
                     process_scan_errors += 1
                     if process_scan_errors == 1:
