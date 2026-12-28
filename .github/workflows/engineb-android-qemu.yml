@@ -1,10 +1,6 @@
 name: Engine B Android QEMU emulator capture
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/engineb-android-qemu.yml
   workflow_dispatch:
     inputs:
       instrument_noise_mode:
