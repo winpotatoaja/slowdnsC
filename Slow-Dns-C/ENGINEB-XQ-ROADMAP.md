@@ -1542,3 +1542,15 @@ The revised retry function passed local Python syntax validation and two fake-de
 
 Run [#52266161078](https://github.com/winpotatoaja/slowdnsC/actions/runs/52266161078) was triggered from test commit `87e82ecf8446b278d8354603fc3e8a2083eaabcf`. At the time of this note it is queued. The temporary push trigger has been removed; `main` is restored to manual-only, with `cancel-in-progress: true` retained.
 
+## Run #81 connection summary and diagnostic follow-up — 2026-12-28
+
+The user-provided Run #81 summary again records:
+
+- `ssh_auth_failure_after_slowdns_transport=true` and `slowdns_transport_and_noise_exchange=app-reached-ssh-authentication`. The session therefore completed the SlowDNS transport/Noise exchange sufficiently to reach SSH authentication; SSH login itself remained unsuccessful.
+- The VPN consent UI snapshot reported `ui_test_automation_null_root`. The capture script treats this as a nonfatal UI hierarchy failure and continues. The next helper revision now preserves bounded `dumpsys activity lastanr` and `dumpsys window windows` output when this occurs.
+- Noise mode still was not observed and the optional diagnostic remained `SKIPPED_NON_FATAL`. The summary supplied by the user did not include attach attempt/error details, so it does not prove whether the bounded retries exhausted or another observer failure occurred.
+
+The Android QEMU Run [#52266161078](https://github.com/winpotatoaja/slowdnsC/actions/runs/52266161078) was still reported by GitHub as `in_progress` at the time of inspection, with the emulator/capture step active and no artifact yet available. The just-committed expanded summary fields therefore apply to the next checkout, not retroactively to this run.
+
+The helper now prints the target PID, whether Frida attached, retry attempt sequence, retry trace, bounded exception detail, and final instrumentation error into the same Noise validation summary. This avoids needing to infer the cause from `instrumentation_result=FAIL` alone. No new Android run was started while Run #81 remained active, because concurrency is configured to cancel an older run when a new one enters the same group.
+
