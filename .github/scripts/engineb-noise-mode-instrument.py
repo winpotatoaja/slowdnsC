@@ -136,18 +136,21 @@ def main() -> int:
             })
             fatal_error.set()
 
-    def attach_target(pid: int, identifier: str) -> None:
+    def attach_target(pid: int, identifier: str, resume_after_attach: bool = False) -> None:
         with state_lock:
             if pid in attach_attempted:
-                try:
-                    device.resume(pid)
-                except Exception:
-                    pass
+                if resume_after_attach:
+                    try:
+                        device.resume(pid)
+                    except Exception:
+                        pass
                 return
             attach_attempted.add(pid)
 
         target_spawn_seen.set()
         append_status(status_path, "target_spawn_seen", "true")
+        append_status(status_path, "target_process_pid", pid)
+        append_status(status_path, "target_process_identifier", identifier)
         try:
             session = device.attach(pid)
             script = session.create_script(js_source)
@@ -160,17 +163,18 @@ def main() -> int:
             append_status(status_path, "instrumentation_error", f"target_attach_failed:{type(exc).__name__}")
             fatal_error.set()
         finally:
-            # Spawn gating pauses the new child. Always resume it, even if
-            # instrumentation fails, so the app is not left hanging.
-            try:
-                device.resume(pid)
-            except Exception:
-                pass
+            # Only spawn-gated processes are suspended. Enumerated live
+            # processes must not be resumed as though they were suspended.
+            if resume_after_attach:
+                try:
+                    device.resume(pid)
+                except Exception:
+                    pass
 
     def on_spawn(spawn) -> None:
         identifier = str(getattr(spawn, "identifier", "") or "")
         if os.path.basename(identifier) == TARGET_BASENAME:
-            attach_target(spawn.pid, identifier)
+            attach_target(spawn.pid, identifier, resume_after_attach=True)
         else:
             try:
                 device.resume(spawn.pid)
@@ -185,16 +189,15 @@ def main() -> int:
         append_status(status_path, "instrumentation_error", f"spawn_gating_failed:{type(exc).__name__}")
         return 6
 
-    # Fallback for a native helper that was already launched before gating
-    # became active. This is diagnostic only; the preferred path is spawn
-    # gating so the hook is loaded before NewClient executes.
+    # Initial scan covers a process that exists before the observer starts.
+    # The native helper is usually launched only after the user presses
+    # Connect, so the main loop below repeats this scan while the session runs.
     try:
         for process in device.enumerate_processes():
-            if process.name == TARGET_BASENAME:
-                attach_target(process.pid, process.name)
-                break
+            if os.path.basename(process.name) == TARGET_BASENAME:
+                attach_target(process.pid, process.name, resume_after_attach=False)
     except Exception as exc:
-        append_status(status_path, "existing_process_scan", f"failed:{type(exc).__name__}")
+        append_status(status_path, "initial_process_scan", f"failed:{type(exc).__name__}")
 
     append_status(status_path, "instrumentation_ready", "true")
     deadline = time.monotonic() + max(10, args.timeout_seconds)
@@ -202,10 +205,28 @@ def main() -> int:
         # Keep hooks installed for the whole official connection attempt.
         # A single native process may invoke NewClient more than once during
         # retries; retain every safe branch observation until the helper stops us.
+        last_process_scan = 0.0
+        process_scan_errors = 0
         while time.monotonic() < deadline and not stop_requested.is_set():
             if fatal_error.is_set():
                 break
+
+            # Frida spawn notifications are not guaranteed for every
+            # app-launched exec/fork path on Android. Re-enumerate throughout
+            # the connection attempt so a late libdnstt.so child is attached.
+            now = time.monotonic()
+            if now - last_process_scan >= 0.05:
+                last_process_scan = now
+                try:
+                    for process in device.enumerate_processes():
+                        if os.path.basename(process.name) == TARGET_BASENAME:
+                            attach_target(process.pid, process.name, resume_after_attach=False)
+                except Exception as exc:
+                    process_scan_errors += 1
+                    if process_scan_errors == 1:
+                        append_status(status_path, "process_poll_error", type(exc).__name__)
             time.sleep(0.05)
+        append_status(status_path, "process_poll_errors", process_scan_errors)
     finally:
         try:
             device.disable_spawn_gating()
