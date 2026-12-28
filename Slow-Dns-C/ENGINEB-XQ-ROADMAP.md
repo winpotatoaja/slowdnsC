@@ -74,7 +74,8 @@ The following findings are already recorded in the Engine B research documents. 
 | XQ queues and lifecycle | Backpressure, resolver paths, fallback and shutdown stress passed in [Run #21](https://github.com/winpotatoaja/slowdnsC/actions/runs/51792820552). | Local stress is not server interoperability. |
 | Historical live Engine B C boundary probe | [Run #51821465397](https://github.com/winpotatoaja/slowdnsC/actions/runs/51821465397) used the earlier AUTO/endpoint path, ACKed XQ seq=0, then received REJECT around the retry of seq=1. | It is not a valid comparison against the now-captured active Android session: Run #70 used `1F`/QTYPE64 SVCB on `ns-sgt.vipreem.my.id`. The old trace does not establish a current C-vs-server mismatch. |
 | Official Android ARM64 session | [Run #70](https://github.com/winpotatoaja/slowdnsC/actions/runs/52122773462) used `1F`/QTYPE64 SVCB; 78 Engine B queries received 78 NOERROR one-answer SVCB responses containing private SvcParam 65280. XQ seq=0 carried `00 30` and was ACKed; seq=1 carried the 48-byte Noise message 1 and the server returned a 48-byte second Noise flight. App proceeded to SSH authentication. | Establishes the official Android carrier/XQ/Noise→smux→SSH path reaches the SSH authentication stage. It does not prove the C client authenticates Noise, identify whether Android used NK or KK, or prove SSH credentials are expired. |
-| Integrated live C → Engine B → SSH | **Not achieved.** | This is the final project objective. |
+| Local integrated C → independent SVCB/XQ/Noise/smux responder | [Run #52226380509](https://github.com/winpotatoaja/slowdnsC/actions/runs/52226380509) passed both NK and KK through QTYPE64/SVCB, XQ seq=1 (48 bytes split into QNAME labels 63+40), authenticated Noise M1/M2, smux stream 1, and a synthetic SSH banner/identification exchange. | Validates the local C stack against an independent responder; does not establish interoperability or identity authorization on the deployed Engine B server. |
+| Integrated live C → Engine B → SSH | **Not achieved.** | This remains the final project objective. |
 
 Do not claim the root cause is known until the real server returns a Noise response that can be authenticated, or a source-level mismatch is demonstrated directly.
 
@@ -1410,20 +1411,31 @@ A focused source read of the companion AppLock control flow and the current C ca
 
 **Implementation decision:** no speculative change to `noise.c`, XQ framing, or the existing KK key loader is justified. Do not extract/reconstruct the official app private identity or repeat random live KK probes.
 
-**Next useful validation:** build one integrated local/reference XQ responder that is configured with the public half of a test-only C keypair, then run the production C XQ → Noise_KK → smux handoff against it. This would close the local integration gap, but not the real-server authorization gate. Real-server KK still requires a client identity explicitly accepted by the server operator, or confirmed NK fallback.
+**Local integration gap: CLOSED for the probe path.** [Run #52226380509](https://github.com/winpotatoaja/slowdnsC/actions/runs/52226380509) passed the C XQ → Noise_NK → smux handoff and the same C XQ → Noise_KK → smux handoff using a temporary test-only identity provisioned to the local responder. Both reached the synthetic SSH banner and verified the C SSH identification. This proves the C components compose correctly against that independent local responder; it is not a real Engine B session.
+
+**Remaining useful validation:** obtain server-operator confirmation of NK fallback/AppLock policy, or a separately provisioned C client identity accepted by the deployed server. No client-side test can infer the deployed server's private AppLock setting from a generic XQ REJECT.
 
 ## Local integrated DNS/XQ/Noise/smux harness — 2026-12-28
 
-**Status: HARNESS ADDED; execution result not yet verified.**
+**Status: PASS — [GitHub Actions Run #52226380509](https://github.com/winpotatoaja/slowdnsC/actions/runs/52226380509).**
 
-A manual-only local integration harness has been added to test the actual C XQ runtime through an independent responder, without contacting the production Engine B endpoint:
+The manually scoped loopback integration test ran the actual C Engine B XQ runtime against an independent responder. It did not contact the production Engine B endpoint.
 
-- \`tests/engineb_xq_dns_smux_server.go\` is a loopback UDP DNS responder. It parses the C client's DNS QNAME, joins the Base32 labels, reverses the XQ carrier mask, parses XQ packets, and returns QTYPE 64/SVCB answers carrying private SvcParam key 65280.
-- The responder uses the independent \`github.com/flynn/noise\` NK implementation to authenticate the C Noise M1 and produce M2.
-- It then decrypts the Noise transport record, parses smux v2, and returns a synthetic \`SSH-2.0-EngineB-Local-Test\` banner on the client stream. It verifies the probe's SSH identification but does not perform SSH authentication.
-- The test-only probe is compiled with \`SD_XQ_TESTING\` so the real C runtime can use \`SD_XQ_TEST_DNS_PORT=15353\`; the production binary and default UDP port remain unchanged.
-- The runner asserts that the responder receives DATA seq=1 as a 48-byte Noise message split into DNS QNAME labels \`63+40\`, authenticates NK, emits M2, receives smux stream 1 and sees the SSH identification.
-- Run manually from the repository root with \`make -C Slow-Dns-C test-engineb-xq-integration\`, or start the manual workflow [Engine B local XQ DNS Noise smux integration](https://github.com/winpotatoaja/slowdnsC/actions/workflows/engineb-xq-local-integration.yml).
+### Verified in both Noise modes
 
-This harness is a diagnostic integration gate for the C carrier/stream/Noise/smux composition. It is **not** evidence of compatibility with the live Engine B server, does not establish the production server's AppLock policy, and does not replace M5's real-server acceptance gate. The workflow is intentionally \`workflow_dispatch\` only and is not included in the default \`make test\` target.
+- C built successfully with the test-only SD_XQ_TESTING resolver-port override. The production executable and default DNS port were not changed.
+- The first control-only XQ exchange returned NOERROR/SVCB and opened the C runtime's transmit gate.
+- DATA seq=0 carried the two-byte Noise length prefix 00 30 and received cumulative ACK=1.
+- DATA seq=1 carried the 48-byte Noise M1. The responder decoded the C carrier and observed the payload labels split as 63+40.
+- The independent Go Noise responder authenticated M1 in NK and KK modes and returned a 48-byte M2. The C client logged NOISE_NK_AUTHENTICATED and NOISE_KK_AUTHENTICATED.
+- The responder decrypted subsequent Noise transport records and received smux v2 client stream ID 1.
+- It returned a synthetic SSH-2.0-EngineB-Local-Test banner. The C probe printed ENGINEB_XQ_SMUX_SSH_BANNER_OK, and the responder verified the client's SSH identification.
+- Both cases ended with their explicit PASS markers, followed by ENGINEB_XQ_LOCAL_NK_AND_KK_DNS_NOISE_SMUX_INTEGRATION_PASS.
 
+### What this proves — and what it does not
+
+This closes the local integration gap for the current C probe: the DNS/SVCB carrier, XQ stream delivery/reassembly for the handshake, Noise NK/KK state machines, encrypted record transport, smux stream handoff, and SSH identification framing work together against an independent test responder.
+
+The responder is not the deployed Engine B server. Its KK identity is generated for the test and explicitly configured on that responder; this does not imply that the production server authorizes the C identity. The synthetic SSH banner is not a real SSH authentication or application-traffic test. Therefore M2/M3/M4's live-server requirements and the M5 real Engine B acceptance gate remain open.
+
+Run manually from the repository root with make -C Slow-Dns-C test-engineb-xq-integration, or use the manual-only workflow [Engine B local XQ DNS Noise smux integration](https://github.com/winpotatoaja/slowdnsC/actions/workflows/engineb-xq-local-integration.yml). The workflow was temporarily push-triggered only to start Run #52226380509; the temporary push trigger was then removed. The committed workflow now has only workflow_dispatch and is not part of the default make test target.
