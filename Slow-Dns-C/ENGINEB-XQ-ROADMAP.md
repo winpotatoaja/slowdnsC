@@ -1488,3 +1488,8 @@ The temporary push trigger was removed immediately after dispatch. The workflow 
 [Run #52250102542](https://github.com/winpotatoaja/slowdnsC/actions/runs/52250102542) failed at workflow step **Prepare matching Frida ARM64 server and host client**. The downloaded release metadata and asset name were resolved, but the binary download returned HTTP 403. Android SDK installation, emulator boot, app installation, and the corrected process-polling observer were therefore not executed. The run gives no result about the observer correction.
 
 The workflow now pins Frida server and Python client to **17.32.3**, the exact version recorded as successfully prepared in Run #76. The official frida-server-17.32.3-android-arm64.xz release asset exists. This removes the moving latest release lookup from the bootstrap path. The next run is intended to validate the fixed bootstrap and the previously committed late-process polling together; no production C protocol change is involved.
+
+
+### Corrected observer plus pinned Frida — Run #78
+
+Run [#52251755488](https://github.com/winpotatoaja/slowdnsC/actions/runs/52251755488) was started from test commit `246212bd53570d43c2e101d7bd7df12e70bd9bf3`. It combines the repeated Frida process polling with the pinned Frida 17.32.3 server/client. At the initial status check the Android QEMU job was `in_progress`; no emulator or Noise-mode result is claimed yet. The workflow on `main` has already been restored to `workflow_dispatch` only.
