@@ -25,7 +25,7 @@ The hook records only:
 - selected pattern NK or KK;
 - for KK, confirmation that the alternate KK template copy path ran.
 
-The Frida process uses spawn gating to install hooks before the child \`libdnstt.so\` executes. Every other spawned process is resumed immediately. The target child is always resumed even if hook installation fails.
+The observer enables Frida spawn gating and also polls the device's process table throughout the connection attempt. This is required because Run #76 showed that the app can launch \`libdnstt.so\` after the observer's initial process scan without producing a usable target spawn event. If a target spawn event is delivered, the observer attaches before resuming that suspended process. If the child is discovered by polling, it attaches to the already-running process without trying to resume it. Other spawn-gated processes are resumed immediately.
 
 ## Evidence acceptance
 
@@ -36,3 +36,18 @@ The workflow uses the same API 35 ARM64 QEMU guest, APK build, adopted-storage i
 ## Safety and scope
 
 The hook does not attach to \`scReconstructKey\` or \`scClientStaticKeypair()\` return values, does not dump registers, and does not inspect private-key memory. It does not change APK bytes, production C code, server configuration, or the handshake.
+
+
+## Run #76 diagnosis and observer correction — 2026-12-28
+
+Run [#52231289193](https://github.com/winpotatoaja/slowdnsC/actions/runs/52231289193) reached the official app's SSH-authentication stage, but the Noise mode hook recorded no target process. The uploaded artifact resolves this:
+
+- The observer reported `instrumentation_ready=true`, but `target_process_seen=false`; it never installed the hook.
+- The native process monitor later recorded `libdnstt.so` as PID 3960, parent PID 3480 (`com.oneftunnel.app`), under the adopted APK library path.
+- The prior observer scanned processes only once before the Connect action and then waited for spawn notifications. The child appeared later, and no matching spawn notification reached the observer.
+
+This is an instrumentation attach-timing failure, not evidence of an NK/KK choice and not evidence of an invalid hook address.
+
+The host observer was corrected to enumerate Android processes repeatedly during the live connection attempt, attach to the exact `libdnstt.so` process when discovered, and avoid calling `resume()` on an already-running process. It records the target PID/name separately from the actual `hooks_installed` and `keypair_branch` events. The existing exact SHA-256 guard and safe event whitelist remain in place.
+
+The next diagnostic is one run of this corrected client-side observer. Accept an NK/KK result only when the same run records the installed hooks, the branch observation, and the app's SSH-authentication/connected milestone. No APK private-key bytes, keypair return buffers, or registers x0-x5 are to be read or emitted. No production C protocol code is changed by this observer correction.
