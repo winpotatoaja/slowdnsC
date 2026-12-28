@@ -1602,3 +1602,9 @@ Run #76 artifact [#52231289193](https://github.com/winpotatoaja/slowdnsC/actions
 - The prior bounded tcpdump shutdown fix remains in place at commit `ab9dd877ed2cbee3a526e4472385bb2f0060dc54`.
 
 No Android QEMU rerun was started for these changes. The existing workflow's pre-emulator validation step (`bash -n`, `python3 -m py_compile`, `node --check`) will provide syntax validation on the next dispatched run. Until then, these latest observer edits are committed but not yet runner-validated. The next run should be one bounded integrated validation of the updated observer and capture cleanup; do not rerun live server tests or modify C protocol code based solely on Frida instrumentation failures.
+
+### Integrated validation — Run #83 queued
+
+Run [#52285340160](https://github.com/winpotatoaja/slowdnsC/actions/runs/52285340160) was triggered on 2026-12-28 from head commit `6b5e983c1b0f9b3bd504626b3132f3f7af15590d`. It includes the nonfatal per-PID Frida observer change, 240-second observation window, discovery/failure summary fields, and bounded packet-capture cleanup. At the first post-trigger check, the Android QEMU job was `queued`; no runtime or syntax-pass result is claimed yet.
+
+The temporary push trigger was restricted to one marker path, used once to create this run, then removed. The marker file was deleted. The workflow on `main` is verified back to `workflow_dispatch` only with `cancel-in-progress: true`. This is the single integrated validation run for the current observer/cleanup changes; do not start another run while it is pending or active.
