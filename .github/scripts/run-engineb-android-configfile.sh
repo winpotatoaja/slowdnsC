@@ -2168,6 +2168,12 @@ if [[ "$NOISE_MODE_INSTRUMENT" == "true" ]]; then
   NOISE_KK_TEMPLATE_SEEN="$(awk -F= '$1 == "kk_template_copy_seen" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
   NOISE_PATTERN_OBSERVED="$(awk -F= '$1 == "noise_pattern_observed" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
   NOISE_INSTRUMENTATION_RESULT="$(awk -F= '$1 == "instrumentation_result" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_SELECTED_TEMPLATE="$(awk -F= '$1 == "selected_template_va" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_BRANCH_HOOK_INSTALLED="$(awk -F= '$1 == "keypair_branch_hook_installed" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_KK_HOOK_INSTALLED="$(awk -F= '$1 == "kk_template_copy_hook_installed" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_HOOK_INSTALL_RESULTS="$(awk -F= '$1 == "hook_install_result" { value=(value ? value ";" : "") substr($0, index($0, "=") + 1) } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_HOOK_INSTALL_ERRORS="$(awk -F= '$1 == "hook_install_error" { value=(value ? value " || " : "") substr($0, index($0, "=") + 1) } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_NEWCLIENT_ENTRY_SKIPPED="$(awk -F= '$1 == "new_client_entry_hook_skipped" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
   NOISE_TARGET_SEEN="$(awk -F= '$1 == "target_process_seen" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
   NOISE_TARGET_PID="$(awk -F= '$1 == "target_process_pid" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
   NOISE_HOOK_ATTACHED="$(awk -F= '$1 == "target_hook_attached" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
@@ -2181,9 +2187,11 @@ if [[ "$NOISE_MODE_INSTRUMENT" == "true" ]]; then
         "$NOISE_PATTERN_OBSERVED" == "true" &&
         "$NOISE_INSTRUMENTATION_RESULT" == "PASS" &&
         ( "$NOISE_APPLOCK_ATOMIC" == "0" || "$NOISE_APPLOCK_ATOMIC" == "1" ) ]]; then
-    if [[ "$NOISE_MODE_PATTERN" == "NK" && "$NOISE_KEYPAIR_AVAILABLE" == "false" ]]; then
+    if [[ "$NOISE_MODE_PATTERN" == "NK" && "$NOISE_KEYPAIR_AVAILABLE" == "false" && "$NOISE_SELECTED_TEMPLATE" == "0x8600a0" ]]; then
       NOISE_MODE_EVIDENCE_VALID=true
-    elif [[ "$NOISE_MODE_PATTERN" == "KK" && "$NOISE_KEYPAIR_AVAILABLE" == "true" && "$NOISE_KK_TEMPLATE_SEEN" == "true" ]]; then
+    elif [[ "$NOISE_MODE_PATTERN" == "KK" && "$NOISE_KEYPAIR_AVAILABLE" == "true" && "$NOISE_SELECTED_TEMPLATE" == "0x860100" ]]; then
+      # The keypair-available bit at the verified branch selects the known
+      # KK template VA directly. The extra template-copy hook is supplemental.
       NOISE_MODE_EVIDENCE_VALID=true
     else
       NOISE_MODE_EVIDENCE_VALID=false
@@ -2203,6 +2211,12 @@ if [[ "$NOISE_MODE_INSTRUMENT" == "true" ]]; then
     echo "noise_target_process_seen=${NOISE_TARGET_SEEN:-false}"
     echo "noise_target_process_pid=${NOISE_TARGET_PID:-not_seen}"
     echo "noise_target_hook_attached=${NOISE_HOOK_ATTACHED:-false}"
+    echo "noise_newclient_entry_hook_skipped=${NOISE_NEWCLIENT_ENTRY_SKIPPED:-false}"
+    echo "noise_keypair_branch_hook_installed=${NOISE_BRANCH_HOOK_INSTALLED:-false}"
+    echo "noise_kk_template_copy_hook_installed=${NOISE_KK_HOOK_INSTALLED:-false}"
+    echo "noise_hook_install_results=${NOISE_HOOK_INSTALL_RESULTS:-none}"
+    echo "noise_hook_install_errors=${NOISE_HOOK_INSTALL_ERRORS:-none}"
+    echo "noise_selected_template_va=${NOISE_SELECTED_TEMPLATE:-not_observed}"
     echo "noise_target_attach_attempts=${NOISE_ATTACH_COUNT:-0}"
     echo "noise_target_attach_attempt_trace=${NOISE_ATTACH_TRACE:-none}"
     echo "noise_target_attach_error_detail=${NOISE_ATTACH_ERRORS:-none}"
