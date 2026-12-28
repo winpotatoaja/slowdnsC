@@ -88,8 +88,20 @@ stop_noise_mode_observer() {
 stop_noise_mode_instrumentation() {
   stop_noise_mode_observer
   if [[ "$NOISE_MODE_INSTRUMENT" == "true" && -n "$SERIAL" ]]; then
+    # Preserve the root Frida server diagnostics before terminating it. This
+    # lets a failed attach be diagnosed without leaving the server running.
+    adb_bounded 8 shell cat /data/local/tmp/frida-server.log \
+      > "$OUT_DIR/frida-server-runtime.log" 2>&1 || true
+
+    local target_pid remote_pid
+    target_pid="$(awk -F= '$1 == "target_process_pid" { value=$2 } END { print value }' \
+      "$OUT_DIR/noise-mode-instrumentation-status.txt" 2>/dev/null || true)"
+    if [[ "$target_pid" =~ ^[0-9]+$ ]]; then
+      adb_bounded 8 shell "grep -E '^(Name|State|Tgid|Pid|PPid|Uid|Gid|Threads|TracerPid):' /proc/$target_pid/status" \
+        > "$OUT_DIR/noise-target-process-status.txt" 2>&1 || true
+    fi
+
     adb_bounded 8 forward --remove tcp:27042 >/dev/null 2>&1 || true
-    local remote_pid
     remote_pid="$(adb_bounded 8 shell pidof frida-server 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)"
     if [[ "$remote_pid" =~ ^[0-9]+$ ]]; then
       adb_bounded 8 shell kill "$remote_pid" >/dev/null 2>&1 || true
