@@ -106,9 +106,22 @@ def main() -> int:
                     append_status(status_path, "instrumentation_error", "module_not_under_mnt_expand")
                     fatal_error.set()
                     return
-                hooks_installed.set()
-                append_status(status_path, "hooks_installed", "true")
+                branch_hook_ok = payload.get("keypair_branch_hook_installed") is True
                 append_status(status_path, "module_under_mnt_expand", "true")
+                append_status(status_path, "new_client_entry_hook_skipped", str(payload.get("new_client_entry_hook_skipped") is True).lower())
+                append_status(status_path, "keypair_branch_hook_installed", str(branch_hook_ok).lower())
+                append_status(status_path, "kk_template_copy_hook_installed", str(payload.get("kk_template_copy_hook_installed") is True).lower())
+                if branch_hook_ok:
+                    hooks_installed.set()
+                    append_status(status_path, "hooks_installed", "true")
+                else:
+                    append_status(status_path, "hooks_installed", "false")
+            elif event == "hook_install_error":
+                hook_name = str(payload.get("hook", "unknown"))
+                detail = " ".join(str(payload.get("description", "unknown")).split())[:240]
+                append_status(status_path, "hook_install_error", f"{hook_name}:{detail}")
+            elif event == "hook_install_result":
+                append_status(status_path, "hook_install_result", f"{payload.get('hook', 'unknown')}:true")
             elif event == "applock_atomic":
                 value = payload.get("value")
                 if value in (0, 1):
