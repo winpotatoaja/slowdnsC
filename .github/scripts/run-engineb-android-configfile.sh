@@ -2161,6 +2161,14 @@ if [[ "$NOISE_MODE_INSTRUMENT" == "true" ]]; then
   NOISE_KK_TEMPLATE_SEEN="$(awk -F= '$1 == "kk_template_copy_seen" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
   NOISE_PATTERN_OBSERVED="$(awk -F= '$1 == "noise_pattern_observed" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
   NOISE_INSTRUMENTATION_RESULT="$(awk -F= '$1 == "instrumentation_result" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_TARGET_SEEN="$(awk -F= '$1 == "target_process_seen" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_TARGET_PID="$(awk -F= '$1 == "target_process_pid" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_HOOK_ATTACHED="$(awk -F= '$1 == "target_hook_attached" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_ATTACH_COUNT="$(awk -F= '$1 == "target_attach_attempts" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_ATTACH_TRACE="$(awk -F= '$1 == "target_attach_attempt" { value=(value ? value ";" : "") $2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_ATTACH_ERRORS="$(awk -F= '$1 == "target_attach_error_detail" { value=(value ? value " || " : "") $2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_ATTACH_RETRIES="$(awk -F= '$1 == "target_attach_retry" { value=(value ? value ";" : "") $2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_FATAL_ERROR="$(awk -F= '$1 == "instrumentation_error" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
 
   if [[ ("$CONNECTED_SEEN" == "true" || "$SSH_AUTH_FAILURE_AFTER_TRANSPORT" == "true") &&
         "$NOISE_PATTERN_OBSERVED" == "true" &&
@@ -2185,6 +2193,14 @@ if [[ "$NOISE_MODE_INSTRUMENT" == "true" ]]; then
     echo "noise_kk_template_copy_seen=${NOISE_KK_TEMPLATE_SEEN:-false}"
     echo "noise_pattern_observed=${NOISE_PATTERN_OBSERVED:-false}"
     echo "noise_instrumentation_result=${NOISE_INSTRUMENTATION_RESULT:-not_reported}"
+    echo "noise_target_process_seen=${NOISE_TARGET_SEEN:-false}"
+    echo "noise_target_process_pid=${NOISE_TARGET_PID:-not_seen}"
+    echo "noise_target_hook_attached=${NOISE_HOOK_ATTACHED:-false}"
+    echo "noise_target_attach_attempts=${NOISE_ATTACH_COUNT:-0}"
+    echo "noise_target_attach_attempt_trace=${NOISE_ATTACH_TRACE:-none}"
+    echo "noise_target_attach_error_detail=${NOISE_ATTACH_ERRORS:-none}"
+    echo "noise_target_attach_retry_trace=${NOISE_ATTACH_RETRIES:-none}"
+    echo "noise_instrumentation_error=${NOISE_FATAL_ERROR:-none}"
     echo "noise_m2_gate=connected_or_ssh_auth_after_slowdns"
   } | tee "$OUT_DIR/noise-mode-m2-validation.txt"
 
