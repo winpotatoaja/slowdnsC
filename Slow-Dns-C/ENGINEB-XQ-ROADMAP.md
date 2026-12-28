@@ -1587,3 +1587,18 @@ The user manually cancelled this run after it remained active without new log ou
 
 The workflow remains workflow_dispatch only. Do not repeat the full Android QEMU run just to retest the already-known SlowDNS→SSH milestone. First validate the bounded cleanup change and then address Frida's process attach/injection behavior as a separate observer problem. No NK/KK conclusion is established by Run #82.
 
+
+## Frida observer continuation after transient native-process attach failure — 2026-12-28
+
+Run #76 artifact [#52231289193](https://github.com/winpotatoaja/slowdnsC/actions/runs/52231289193) was also compared. It confirms Frida 17.32.3 and the ARM64 server bootstrap worked, but that observer run saw no target spawn before its observer window ended. Across Runs #76, #81, and #82, target discovery/attach is intermittent: no target spawn in #76, successful attach followed by a JS hook-entry relocation failure in #81, and ProcessNotRespondingError during attach in #82.
+
+**Run #82 code-path finding:** the Python observer set its global fatal_error event for any target attach failure. Its main loop then exited immediately, so one dead/transient PID prevented later process polling from discovering a replacement libdnstt.so PID during the same app connection. This is independent of the Frida JS hook offsets.
+
+**Observer continuation fix committed:**
+
+- Commit `31aa9f8c26087a0603dcd02a7f7dd39738cf66fd` makes target attach failure nonfatal per PID. The failed PID, final attempt count, and error type are recorded; the observer continues scanning and can attach a later libdnstt.so process with a new PID. Fatal observer errors remain reserved for Frida script/runtime or invalid evidence conditions.
+- Each target observation records its discovery source (`spawn-gating`, `initial-enumeration`, or `process-poll`).
+- Commit `2095aae0059f7d0d005f50697adf14e676fd51ec` extends the observer timeout from 120 to 240 seconds and adds per-PID attach failure/discovery-source fields to the SSH-session validation summary.
+- The prior bounded tcpdump shutdown fix remains in place at commit `ab9dd877ed2cbee3a526e4472385bb2f0060dc54`.
+
+No Android QEMU rerun was started for these changes. The existing workflow's pre-emulator validation step (`bash -n`, `python3 -m py_compile`, `node --check`) will provide syntax validation on the next dispatched run. Until then, these latest observer edits are committed but not yet runner-validated. The next run should be one bounded integrated validation of the updated observer and capture cleanup; do not rerun live server tests or modify C protocol code based solely on Frida instrumentation failures.
