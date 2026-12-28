@@ -2114,8 +2114,13 @@ if [[ "$NOISE_MODE_INSTRUMENT" == "true" ]]; then
   NOISE_KEYPAIR_AVAILABLE="$(awk -F= '$1 == "keypair_available" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
   NOISE_APPLOCK_ATOMIC="$(awk -F= '$1 == "applock_atomic" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
   NOISE_KK_TEMPLATE_SEEN="$(awk -F= '$1 == "kk_template_copy_seen" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_PATTERN_OBSERVED="$(awk -F= '$1 == "noise_pattern_observed" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_INSTRUMENTATION_RESULT="$(awk -F= '$1 == "instrumentation_result" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
 
-  if [[ "$CONNECTED_SEEN" == "true" || "$SSH_AUTH_FAILURE_AFTER_TRANSPORT" == "true" ]]; then
+  if [[ ("$CONNECTED_SEEN" == "true" || "$SSH_AUTH_FAILURE_AFTER_TRANSPORT" == "true") &&
+        "$NOISE_PATTERN_OBSERVED" == "true" &&
+        "$NOISE_INSTRUMENTATION_RESULT" == "PASS" &&
+        ( "$NOISE_APPLOCK_ATOMIC" == "0" || "$NOISE_APPLOCK_ATOMIC" == "1" ) ]]; then
     if [[ "$NOISE_MODE_PATTERN" == "NK" && "$NOISE_KEYPAIR_AVAILABLE" == "false" ]]; then
       NOISE_MODE_EVIDENCE_VALID=true
     elif [[ "$NOISE_MODE_PATTERN" == "KK" && "$NOISE_KEYPAIR_AVAILABLE" == "true" && "$NOISE_KK_TEMPLATE_SEEN" == "true" ]]; then
@@ -2133,6 +2138,8 @@ if [[ "$NOISE_MODE_INSTRUMENT" == "true" ]]; then
     echo "noise_keypair_available=${NOISE_KEYPAIR_AVAILABLE:-not_observed}"
     echo "noise_applock_atomic=${NOISE_APPLOCK_ATOMIC:-not_observed}"
     echo "noise_kk_template_copy_seen=${NOISE_KK_TEMPLATE_SEEN:-false}"
+    echo "noise_pattern_observed=${NOISE_PATTERN_OBSERVED:-false}"
+    echo "noise_instrumentation_result=${NOISE_INSTRUMENTATION_RESULT:-not_reported}"
     echo "noise_m2_gate=connected_or_ssh_auth_after_slowdns"
   } | tee "$OUT_DIR/noise-mode-m2-validation.txt"
 
