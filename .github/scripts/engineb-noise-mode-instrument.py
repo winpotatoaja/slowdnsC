@@ -256,6 +256,21 @@ def main() -> int:
             except Exception:
                 pass
 
+    def on_spawn(spawn) -> None:
+        identifier = str(getattr(spawn, "identifier", "") or "")
+        if os.path.basename(identifier) == TARGET_BASENAME:
+            attach_target(
+                spawn.pid,
+                identifier,
+                resume_after_attach=True,
+                discovery_source="spawn-gating",
+            )
+        else:
+            try:
+                device.resume(spawn.pid)
+            except Exception:
+                pass
+
     def attach_child_monitor(pid: int, origin: str) -> None:
         # A forked intermediate child may exec the native helper under the
         # same PID. Attach to the suspended fork child and enable child gating
