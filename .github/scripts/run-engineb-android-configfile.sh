@@ -179,7 +179,7 @@ start_noise_mode_observer() {
     --library-file "$OUT_DIR/libdnstt-arm64.so" \
     --output "$events_file" \
     --status "$status_file" \
-    --timeout-seconds 120 > "$host_log" 2>&1 &
+    --timeout-seconds 240 > "$host_log" 2>&1 &
   NOISE_INSTRUMENT_PID=$!
   echo "noise_mode_observer_pid=$NOISE_INSTRUMENT_PID"
 
@@ -2236,6 +2236,8 @@ if [[ "$NOISE_MODE_INSTRUMENT" == "true" ]]; then
   NOISE_ATTACH_TRACE="$(awk -F= '$1 == "target_attach_attempt" { value=(value ? value ";" : "") substr($0, index($0, "=") + 1) } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
   NOISE_ATTACH_ERRORS="$(awk -F= '$1 == "target_attach_error_detail" { value=(value ? value " || " : "") substr($0, index($0, "=") + 1) } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
   NOISE_ATTACH_RETRIES="$(awk -F= '$1 == "target_attach_retry" { value=(value ? value ";" : "") substr($0, index($0, "=") + 1) } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_ATTACH_FAILURES="$(awk -F= '$1 == "target_attach_failure" { value=(value ? value " || " : "") substr($0, index($0, "=") + 1) } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_DISCOVERY_SOURCES="$(awk -F= '$1 == "target_discovery_source" { value=(value ? value ";" : "") $2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
   NOISE_FATAL_ERROR="$(awk -F= '$1 == "instrumentation_error" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
 
   if [[ ("$CONNECTED_SEEN" == "true" || "$SSH_AUTH_FAILURE_AFTER_TRANSPORT" == "true") &&
@@ -2276,6 +2278,8 @@ if [[ "$NOISE_MODE_INSTRUMENT" == "true" ]]; then
     echo "noise_target_attach_attempt_trace=${NOISE_ATTACH_TRACE:-none}"
     echo "noise_target_attach_error_detail=${NOISE_ATTACH_ERRORS:-none}"
     echo "noise_target_attach_retry_trace=${NOISE_ATTACH_RETRIES:-none}"
+    echo "noise_target_attach_failures=${NOISE_ATTACH_FAILURES:-none}"
+    echo "noise_target_discovery_sources=${NOISE_DISCOVERY_SOURCES:-none}"
     echo "noise_instrumentation_error=${NOISE_FATAL_ERROR:-none}"
     echo "noise_m2_gate=connected_or_ssh_auth_after_slowdns"
   } | tee "$OUT_DIR/noise-mode-m2-validation.txt"
