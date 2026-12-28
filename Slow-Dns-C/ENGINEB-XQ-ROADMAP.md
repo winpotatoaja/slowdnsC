@@ -1649,3 +1649,6 @@ Run [#52409161499](https://github.com/winpotatoaja/slowdnsC/actions/runs/5240916
 The one-shot path filter was removed immediately after Run #84 was created. The temporary marker file was deleted and the workflow on main was verified restored to workflow_dispatch only, with cancel-in-progress true. At the time of this note, Run #84 is queued; no runner, script preflight, child event, or Noise NK/KK result is claimed yet.
 
 This is one integrated Android validation run. Do not start another run while it is queued or active.
+
+
+Run #84 attempt 1 ended with the same queue-shaped record seen in Run #83 attempt 1: the Android job was cancelled, its step list was empty, no artifact was uploaded, and its log endpoint returned BlobNotFound. This does not validate or reject the newly added parent child-gating code. The cancelled job was explicitly retried with the GitHub job rerun action. Attempt 2 is now queued under the same Run [#52409161499](https://github.com/winpotatoaja/slowdnsC/actions/runs/52409161499), with new job ID 162124866982. No runner assignment or test result is available yet. No further run has been created.
