@@ -79,7 +79,7 @@ jobs:
           echo "frida_version_pinned=true"
           FRIDA_XZ="$RUNNER_TEMP/$FRIDA_ASSET"
           FRIDA_SERVER="$RUNNER_TEMP/frida-server"
-          curl --fail --location --retry 3 --connect-timeout 20 \
+          curl --fail --location --retry 2 --connect-timeout 20 --max-time 90 \
             "$FRIDA_URL" --output "$FRIDA_XZ"
           xz --decompress --stdout "$FRIDA_XZ" > "$FRIDA_SERVER"
           chmod 700 "$FRIDA_SERVER"
