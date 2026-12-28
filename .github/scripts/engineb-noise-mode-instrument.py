@@ -33,6 +33,7 @@ def append_event(path: Path, event: dict) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--endpoint", default="127.0.0.1:27042")
+    parser.add_argument("--parent-pid", type=int, default=0)
     parser.add_argument("--js-path", required=True)
     parser.add_argument("--library-file", required=True)
     parser.add_argument("--output", required=True)
@@ -84,6 +85,8 @@ def main() -> int:
     attach_failure_seen = threading.Event()
     sessions = []
     scripts = []
+    child_gating_sessions = []
+    child_monitor_pids = set()
     selected_pattern = {"value": None}
     attach_attempted = set()
     stop_requested = threading.Event()
@@ -253,28 +256,120 @@ def main() -> int:
             except Exception:
                 pass
 
-    def on_spawn(spawn) -> None:
-        identifier = str(getattr(spawn, "identifier", "") or "")
-        if os.path.basename(identifier) == TARGET_BASENAME:
-            attach_target(
-                spawn.pid,
-                identifier,
-                resume_after_attach=True,
-                discovery_source="spawn-gating",
+    def attach_child_monitor(pid: int, origin: str) -> None:
+        # A forked intermediate child may exec the native helper under the
+        # same PID. Attach to the suspended fork child and enable child gating
+        # so its later exec transition is observable before libdnstt runs.
+        with state_lock:
+            if pid in child_monitor_pids or pid in attach_attempted:
+                try:
+                    device.resume(pid)
+                except Exception:
+                    pass
+                return
+            child_monitor_pids.add(pid)
+
+        session = None
+        try:
+            session = device.attach(pid)
+            session.enable_child_gating()
+            sessions.append(session)
+            child_gating_sessions.append(session)
+            append_status(status_path, "child_gating_monitor_attached", f"pid={pid};origin={origin}")
+        except Exception as exc:
+            append_status(
+                status_path,
+                "child_gating_monitor_attach_failure",
+                f"pid={pid};origin={origin};type={type(exc).__name__}"
             )
-        else:
+            if session is not None:
+                try:
+                    session.detach()
+                except Exception:
+                    pass
+        finally:
+            # Child-gated processes must always be resumed, including when
+            # optional instrumentation cannot be installed.
             try:
-                device.resume(spawn.pid)
+                device.resume(pid)
             except Exception:
                 pass
 
+    def on_child_added(child) -> None:
+        # Child metadata contains executable path/argv; retain only the
+        # basename, origin, and PIDs. Never log arguments or environment.
+        try:
+            pid = int(child.pid)
+        except Exception:
+            return
+        try:
+            parent_pid = int(getattr(child, "parent_pid", 0) or 0)
+        except Exception:
+            parent_pid = 0
+        origin = str(getattr(child, "origin", "unknown") or "unknown").lower()
+        path = str(getattr(child, "path", "") or "")
+        identifier = str(getattr(child, "identifier", "") or "")
+        basename = os.path.basename(path or identifier)
+        append_status(
+            status_path,
+            "child_added_event",
+            f"pid={pid};parent_pid={parent_pid};origin={origin};path={basename or 'unknown'}"
+        )
+
+        if basename == TARGET_BASENAME:
+            attach_target(
+                pid,
+                path or identifier or TARGET_BASENAME,
+                resume_after_attach=True,
+                discovery_source=f"parent-child-{origin}",
+            )
+        elif origin == "fork":
+            attach_child_monitor(pid, origin)
+        else:
+            try:
+                device.resume(pid)
+            except Exception:
+                pass
+
+    def attach_parent_process(pid: int) -> None:
+        # The app process is stable before Connect. Child gating lets Frida
+        # stop its helper at the fork/exec boundary, before process polling
+        # races a short-lived native helper.
+        session = None
+        append_status(status_path, "parent_process_pid", pid)
+        try:
+            session = device.attach(pid)
+            session.enable_child_gating()
+            sessions.append(session)
+            child_gating_sessions.append(session)
+            append_status(status_path, "parent_process_attached", "true")
+            append_status(status_path, "parent_child_gating_enabled", "true")
+        except Exception as exc:
+            append_status(status_path, "parent_process_attached", "false")
+            append_status(
+                status_path,
+                "parent_child_gating_error",
+                f"{type(exc).__name__}:{' '.join(str(exc).split())[:180]}"
+            )
+            if session is not None:
+                try:
+                    session.detach()
+                except Exception:
+                    pass
+
     device.on("spawn-added", on_spawn)
+    device.on("child-added", on_child_added)
     try:
         device.enable_spawn_gating()
         append_status(status_path, "spawn_gating_enabled", "true")
     except Exception as exc:
         append_status(status_path, "instrumentation_error", f"spawn_gating_failed:{type(exc).__name__}")
         return 6
+
+    if args.parent_pid > 0:
+        attach_parent_process(args.parent_pid)
+    else:
+        append_status(status_path, "parent_process_attached", "not_requested")
 
     # Initial scan covers a process that exists before the observer starts.
     # The native helper is usually launched only after the user presses
@@ -337,6 +432,11 @@ def main() -> int:
             append_status(status_path, "spawn_gating_enabled", "false")
         except Exception:
             pass
+        for session in child_gating_sessions:
+            try:
+                session.disable_child_gating()
+            except Exception:
+                pass
         for script in scripts:
             try:
                 script.unload()
@@ -349,6 +449,10 @@ def main() -> int:
                 pass
         try:
             device.off("spawn-added", on_spawn)
+        except Exception:
+            pass
+        try:
+            device.off("child-added", on_child_added)
         except Exception:
             pass
 
