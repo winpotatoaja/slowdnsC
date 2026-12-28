@@ -1439,3 +1439,38 @@ This closes the local integration gap for the current C probe: the DNS/SVCB carr
 The responder is not the deployed Engine B server. Its KK identity is generated for the test and explicitly configured on that responder; this does not imply that the production server authorizes the C identity. The synthetic SSH banner is not a real SSH authentication or application-traffic test. Therefore M2/M3/M4's live-server requirements and the M5 real Engine B acceptance gate remain open.
 
 Run manually from the repository root with make -C Slow-Dns-C test-engineb-xq-integration, or use the manual-only workflow [Engine B local XQ DNS Noise smux integration](https://github.com/winpotatoaja/slowdnsC/actions/workflows/engineb-xq-local-integration.yml). The workflow was temporarily push-triggered only to start Run #52226380509; the temporary push trigger was then removed. The committed workflow now has only workflow_dispatch and is not part of the default make test target.
+
+
+## Run #76 — Frida target-process attach race and client-side continuation (2026-12-28)
+
+**Run:** [#52231289193](https://github.com/winpotatoaja/slowdnsC/actions/runs/52231289193)  
+**Conclusion:** cancelled after diagnostic output was collected. The app session had already reached SSH authentication after SlowDNS transport.
+
+### What the artifact proves
+
+- Frida server started and the Python observer reached `instrumentation_ready=true`.
+- The observer status recorded `target_process_seen=false`, with an empty host log and no hook events. Therefore no AppLock/Noise branch observation was made.
+- The native process monitor later recorded PID 3960 named `libdnstt.so`, parent PID 3480 named `com.oneftunnel.app`, running from the adopted APK path under `/mnt/expand/`.
+- The prior observer enumerated processes once before the Connect action, then waited only for Frida spawn notifications. It did not perform another process scan after the app launched its native child.
+
+**Interpretation:** Run #76 is an observer attach-timing failure. It does not establish NK or KK, and it does not invalidate the statically verified hook addresses or the successful official-app transport/Noise-to-SSH milestone.
+
+### Client-side correction committed
+
+The host observer in `.github/scripts/engineb-noise-mode-instrument.py` now polls the Frida device process list throughout the connection attempt and attaches when the exact `libdnstt.so` process appears. Spawn-gated processes are resumed only when they were actually delivered as suspended spawn events; a process discovered by polling is already running and is not spuriously resumed. Status records distinguish target-process discovery, PID/name, hook installation, and the actual NK/KK branch event.
+
+The runtime note is updated at `research-artifacts/apk-inspection/engine-b/runtime-noise-mode-instrumentation.md`. The exact library SHA guard and the safe observation whitelist remain unchanged. No key material, private-key buffer, signer digest, or x0-x5 register contents are read. No production C protocol source has been changed.
+
+### Next execution
+
+Run the corrected observer once with the same official APK build and profile. A valid result requires all of:
+1. the exact target process is discovered;
+2. `hooks_installed` is recorded for that PID;
+3. the AppLock atomic and `keypair_branch` events are recorded for that PID;
+4. the same app session reaches SSH authentication/connected state.
+
+If this corrected observer still cannot observe the branch, preserve the PCAP/process diagnostics and switch to a different safe client-side observation point. Do not repeat the same one-shot process scan, do not change XQ/Noise framing without new wire evidence, and do not extract or reconstruct the APK's embedded private identity.
+
+### Client-only execution constraint
+
+This current work plan proceeds using evidence and instrumentation available from the client APK, client runtime, C source, PCAPs, and local independent responders. Earlier historical notes that list asking an operator for configuration/logs or a client identity are not the next action for this work. Do not instruct the user to contact an operator, send a message, or request operator confirmation. When a fact cannot be observed from the client side, mark it unknown and continue with the remaining client-side analysis rather than turning it into an operator-contact task.
