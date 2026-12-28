@@ -1,6 +1,10 @@
 name: Engine B Android QEMU emulator capture
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - .github/.engineb-cancel-current-run
   workflow_dispatch:
     inputs:
       instrument_noise_mode:
@@ -18,10 +22,11 @@ permissions:
 
 concurrency:
   group: engineb-android-qemu-arm64-tcg
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   android-qemu:
+    if: false
     name: Boot Android API 35 ARM64 with QEMU 11 TCG and adopted app storage
     runs-on: macos-26
     timeout-minutes: 180
