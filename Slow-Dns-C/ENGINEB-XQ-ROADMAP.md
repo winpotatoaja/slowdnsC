@@ -1518,3 +1518,19 @@ Run [#52256364877](https://github.com/winpotatoaja/slowdnsC/actions/runs/5225636
 - The temporary push trigger and marker file were removed. The workflow is restored to `workflow_dispatch` only, with `cancel-in-progress: true` retained.
 - A repository-wide Actions run check returned no active queued, pending, waiting, or in-progress runs at verification time.
 
+## Run #79 artifact diagnosis and Frida attach retry — 2026-12-28
+
+Artifact [engineb-android-qemu-diagnostics](https://github.com/winpotatoaja/slowdnsC/actions/runs/52256364877) was downloaded and inspected after Run #79 was cancelled. It confirms:
+
+- Frida server/client version 17.32.3 was prepared successfully; the 85,826,152-byte ARM64 server was pushed to Android successfully.
+- The observer enabled spawn gating and completed its process inventory.
+- It discovered the exact `libdnstt.so` target as PID 3675 and recorded `target_process_seen=true`.
+- The sole attach attempt failed with `target_attach_failed:ProcessNotRespondingError`. The observer did not install the JS hook, and no AppLock or NK/KK branch event was emitted. The host log was empty.
+- Android transport capture independently reached SSH authentication. Run #79 was later cancelled, with its diagnostic artifact successfully uploaded.
+
+**Interpretation:** the remaining Frida failure is at the target-process attach/injection stage, after process discovery and Frida bootstrap. It is not evidence of an invalid Noise branch address or a C transport failure.
+
+**Client-side observer refinement committed:** retry only `ProcessNotRespondingError` up to three times with bounded backoff, checking that the same PID still exists before retrying. Preserve the exception message/type per attempt. During cleanup, save the Frida server runtime log and a restricted `/proc/<pid>/status` field set (Name/State/Pid/PPid/Uid/Gid/Threads/TracerPid) before terminating the server. Do not capture process command lines, environment variables, memory, or key material.
+
+The next full Android attempt should be deferred until the updated Python/shell syntax validation passes. If attach still fails, the saved server log and target process state should distinguish a transient attach race from an injection/permission failure. Do not change C Noise/XQ or repeat random KK probes based on this observer error.
+
