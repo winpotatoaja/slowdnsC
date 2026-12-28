@@ -1505,3 +1505,7 @@ has a bounded startup wait/run time and TERM/KILL cleanup. Missing Noise evidenc
 recorded as SKIPPED_NON_FATAL, never as PASS, and no longer exits the capture script with
 status 26. Core Android emulator/ADB/SlowDNS failures remain failures.
 
+### Fail-soft observer validation — Run #79
+
+Run [#52256364877](https://github.com/winpotatoaja/slowdnsC/actions/runs/52256364877) was triggered from test commit `0a1b3470f3e9c2c739774fbcb2012894274ecb90` to validate the optional Frida Noise observer's fail-soft behavior. The temporary push trigger was immediately removed; the workflow on `main` is restored to `workflow_dispatch` only. The run was initially queued. Its result is pending; no runtime pass/fail is claimed here.
+
