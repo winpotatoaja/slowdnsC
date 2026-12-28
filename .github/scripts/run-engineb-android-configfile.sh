@@ -1050,8 +1050,6 @@ if [[ "$ROOT_SELINUX_CONTEXT" != *"u:r:su:s0"* ]]; then
 fi
 echo "android_adb_root_ready=true"
 
-start_noise_mode_instrumentation
-
 # Validate the AOSP emulator virtual disk through Android's storage framework.
 # vold creates this disk with Loop::create(), then publishes it as a synthetic
 # DiskInfo with sysPath=/sys/virtual, label=Virtual, ADOPTABLE|SD and size 512 MiB.
@@ -1805,6 +1803,7 @@ APP_UID="$(adb -s "$SERIAL" shell cmd package list packages -U | awk '$1 == "pac
 if [[ -z "$APP_UID" ]]; then echo "::error::Could not resolve 1FTunnel application UID."; exit 10; fi
 capture_runtime_metadata
 echo "android_package_runtime_metadata=captured"
+start_noise_mode_instrumentation
 # Reproduce the import path that reached profile_persisted_and_selectable in
 # Android QEMU run #18: stage under the app's private files/import directory,
 # then launch MainActivity with the official backup MIME type and EXTRA_STREAM.
