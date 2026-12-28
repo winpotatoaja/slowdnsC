@@ -1571,3 +1571,7 @@ Evidence from `noise-mode-instrumentation-status.txt` and `noise-mode-observatio
 
 The Python observer now records each hook installation result/error separately. The shell summary now reports branch hook state, per-hook failures, selected template VA, and process attach details. Existing bounded retry for transient `ProcessNotRespondingError` remains as a separate fallback. No C transport/Noise source code was changed.
 
+## Independent Noise-branch hook validation — Run #82
+
+Run [#52274847125](https://github.com/winpotatoaja/slowdnsC/actions/runs/52274847125) was triggered from test commit `a452f06f8a1ece579adc35c6fdd2f5b5a81892e7` to validate the revised Frida observer that skips the Go `NewClient` entry hook and installs the keypair-branch and KK template-copy hooks independently. The run was initially queued. The workflow was restored immediately to `workflow_dispatch` only with `cancel-in-progress: true` retained. The optional exact-key C probe remains disabled unless explicitly selected.
+
