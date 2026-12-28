@@ -1509,3 +1509,12 @@ status 26. Core Android emulator/ADB/SlowDNS failures remain failures.
 
 Run [#52256364877](https://github.com/winpotatoaja/slowdnsC/actions/runs/52256364877) was triggered from test commit `0a1b3470f3e9c2c739774fbcb2012894274ecb90` to validate the optional Frida Noise observer's fail-soft behavior. The temporary push trigger was immediately removed; the workflow on `main` is restored to `workflow_dispatch` only. The run was initially queued. Its result is pending; no runtime pass/fail is claimed here.
 
+## Run cancellation verification — 2026-12-28
+
+- The Android QEMU workflow previously used `cancel-in-progress: false`, so a newer run could remain pending rather than replacing an active run.
+- Changed the workflow concurrency policy to `cancel-in-progress: true` for group `engineb-android-qemu-arm64-tcg`.
+- Triggered a one-shot no-op Run [#52264729497](https://github.com/winpotatoaja/slowdnsC/actions/runs/52264729497) with its Android job guarded by `if: false`. This entered the same concurrency group and caused the active Android capture Run [#52256364877](https://github.com/winpotatoaja/slowdnsC/actions/runs/52256364877) to finish with conclusion `cancelled`.
+- The no-op run itself completed with conclusion `skipped`; it did not boot another emulator.
+- The temporary push trigger and marker file were removed. The workflow is restored to `workflow_dispatch` only, with `cancel-in-progress: true` retained.
+- A repository-wide Actions run check returned no active queued, pending, waiting, or in-progress runs at verification time.
+
