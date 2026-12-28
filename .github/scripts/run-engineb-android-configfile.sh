@@ -169,7 +169,7 @@ start_noise_mode_observer() {
   local host_log="$OUT_DIR/noise-mode-instrumentation-host.log"
   local events_file="$OUT_DIR/noise-mode-observation.jsonl"
   local parent_pid
-  local -a parent_args=()
+  local -a parent_args=(--parent-pid 0)
   parent_pid="$(tr -d '\r' < "$OUT_DIR/engineb-app-pid.txt" 2>/dev/null | awk '{print $1}' || true)"
   if [[ "$parent_pid" =~ ^[0-9]+$ ]]; then
     parent_args=(--parent-pid "$parent_pid")
