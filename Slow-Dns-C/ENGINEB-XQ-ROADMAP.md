@@ -1614,3 +1614,29 @@ The temporary push trigger was restricted to one marker path, used once to creat
 The first attempt of Run [#52285340160](https://github.com/winpotatoaja/slowdnsC/actions/runs/52285340160) ended with run conclusion `failure`, while its sole Android job concluded `cancelled`. The job record had `runner_id=0`, an empty runner name, and `steps=[]`; no artifact existed and the job log endpoint returned BlobNotFound. Therefore, the updated scripts were **not executed** in attempt 1. This is not evidence of a Python/shell syntax error, Frida failure, or Android/QEMU test failure. The exact external cause for the queue termination is not exposed by the available job record.
 
 A targeted retry of the cancelled Android job was requested via GitHub Actions job rerun. Attempt 2 is now queued under the same Run [#52285340160](https://github.com/winpotatoaja/slowdnsC/actions/runs/52285340160), with new job ID `161711108511`. The current workflow on `main` remains `workflow_dispatch` only; no new push trigger was added. Wait for the existing attempt 2 outcome; do not create another run while it is queued.
+
+
+### Run #83 attempt 2 completed — transport confirmed; Frida attach still too late
+
+Run [#52285340160](https://github.com/winpotatoaja/slowdnsC/actions/runs/52285340160) attempt 2 completed successfully on 2026-12-28 (Android job 161711108511, head commit 6b5e983c1b0f9b3bd504626b3132f3f7af15590d). The job ran on a macOS ARM64 runner. Shell, Python, and JavaScript instrumentation preflight all passed. The diagnostic artifact was uploaded as [engineb-android-qemu-diagnostics](https://github.com/winpotatoaja/slowdnsC/actions/runs/52285340160/artifacts/18048123610).
+
+Observed results:
+
+- Official APK v0.7.26 / build 152 and the previously verified libdnstt.so hash were used. Frida server/client 17.32.3 started.
+- The stable app process was PID 3040. After Connect, the native helper appeared as libdnstt.so, PID 3724; the observer discovered it through process-poll.
+- Frida attach to PID 3724 failed once with ProcessNotRespondingError: "unexpectedly timed out trying to sync up with agent". The PID had disappeared by the first retry liveness check. The observer correctly treated this as a per-PID, nonfatal failure and retained the rest of the capture.
+- noise-mode-observation.jsonl is empty. Neither hook was installed, and no AppLock or keypair-branch event was observed. NK versus KK remains unknown.
+- Android reports no ANR since boot; the app's MainActivity remained resumed. The artifact does not establish whether the attach timeout is caused by QEMU scheduling, process startup/exec timing, or an Android/Frida injection limitation.
+- The app log records SlowDNS selection 1F, transport connected, SSH connect/authentication, then SSH login rejected. The PCAP contains the expected QTYPE 64/SVCB queries to the configured suffix. Packet capture stopped gracefully. This independently preserves the SlowDNS-to-SSH-authentication milestone; it does not validate the observer's Noise-mode result.
+
+**Next observer change:** the helper is launched by the still-running app process, so the next implementation attaches Frida to the known app PID before Connect and enables Frida Session child gating. Frida's child-added event can then hold an app child while the observer attaches the Noise hooks before resuming it. Fork-origin intermediate children will receive child gating too, so a later exec transition can be caught. The existing process enumeration remains a fallback. This is an observer-timing change only; do not alter C XQ framing, Noise framing, keys, or the expired SSH account based on this attach failure.
+
+The child-gating approach follows Frida's documented behavior: children are held suspended until explicitly resumed, and the Python example instruments them from the child-added callback ([Frida API](https://frida.re/docs/frida-core/method.Session.enable_child_gating.html), [official Python example](https://github.com/frida/frida-python/blob/main/examples/child_gating.py)).
+
+The implementation is committed on main:
+- 4d2038b22ce6ba02b7da2aad23f1ea98b9be9399: add app-parent PID and child-gating observer.
+- 63fed1167dca6a337902115190396dd4558fe798: retain the independent Frida spawn-gating callback.
+- a77e59629ec93a7a22ab6f37fb6072621abaea4b: pass the captured app PID from the Android helper and include child-gating diagnostics.
+- 5fabae2caf0cee82c59608e9765f2a8a31fa1762: initialize the optional parent argument safely when the app PID is unavailable.
+
+No production C source changed.
