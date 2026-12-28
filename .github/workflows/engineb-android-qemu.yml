@@ -67,6 +67,8 @@ jobs:
 
       - name: Prepare matching Frida ARM64 server and host client
         if: ${{ github.event_name == 'push' || inputs.instrument_noise_mode }}
+        continue-on-error: true
+        timeout-minutes: 10
         run: |
           set -Eeuo pipefail
           # Pin the exact Frida build that was downloaded and ran successfully
@@ -83,7 +85,7 @@ jobs:
           chmod 700 "$FRIDA_SERVER"
           python3 -m venv "$RUNNER_TEMP/frida-venv"
           FRIDA_PYTHON="$RUNNER_TEMP/frida-venv/bin/python"
-          "$FRIDA_PYTHON" -m pip install --disable-pip-version-check --no-cache-dir "frida==$FRIDA_VERSION"
+          "$FRIDA_PYTHON" -m pip install --disable-pip-version-check --no-cache-dir --timeout 20 --retries 1 "frida==$FRIDA_VERSION"
           "$FRIDA_PYTHON" -c 'import frida,sys; print("frida_python_version="+frida.__version__); assert frida.__version__ == sys.argv[1]' "$FRIDA_VERSION"
           file "$FRIDA_SERVER"
           echo "FRIDA_SERVER_PATH=$FRIDA_SERVER" >> "$GITHUB_ENV"
