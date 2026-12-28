@@ -2026,9 +2026,13 @@ sleep 1
 capture_internal_log app-log-cleared || true
 ui_snapshot ready-to-connect || true
 
-# Observe the exact app-launched subprocess and its mappings; do not invoke libdnstt.so
-# with guessed arguments or a different SELinux/environment context.
-start_native_process_monitor
+# The Frida observer now discovers the native process itself. The separate
+# /proc monitor is needed only when the optional exact-key C probe is requested.
+if [[ "${ENGINEB_CAPTURE_NATIVE_PROCESS_METADATA:-false}" == "true" ]]; then
+  start_native_process_monitor
+else
+  echo "native_process_monitor=skipped_not_required"
+fi
 start_noise_mode_observer
 ui_tap id connectButton ready-to-connect
 echo "connect_button_pressed=true" | tee -a "$OUT_DIR/profile-import-result.txt"
@@ -2160,22 +2164,26 @@ else
   echo "connection_state=no-connected-header-status" | tee -a "$OUT_DIR/profile-import-result.txt"
 fi
 
-# Stop the process monitor and transfer the exact public key immediately.
-# Keep it outside OUT_DIR: upload-artifact must never include the key material.
-stop_process_monitor
-if adb_bounded 8 shell test -s /data/local/tmp/engineb-native-pubkey.raw >/dev/null 2>&1; then
-  if adb_bounded 18 exec-out cat /data/local/tmp/engineb-native-pubkey.raw > "$RUNNER_TEMP/engineb-native-pubkey.txt" 2> "$OUT_DIR/native-pubkey-capture.stderr" &&
-     [[ -s "$RUNNER_TEMP/engineb-native-pubkey.txt" ]]; then
-    chmod 600 "$RUNNER_TEMP/engineb-native-pubkey.txt"
-    echo "native_pubkey_capture=success" | tee "$OUT_DIR/native-pubkey-capture-status.txt"
+# Stop the optional process monitor and transfer the exact public key only
+# when the optional C parity probe requested it. Never upload the key material.
+if [[ "${ENGINEB_CAPTURE_NATIVE_PROCESS_METADATA:-false}" == "true" ]]; then
+  stop_process_monitor
+  if adb_bounded 8 shell test -s /data/local/tmp/engineb-native-pubkey.raw >/dev/null 2>&1; then
+    if adb_bounded 18 exec-out cat /data/local/tmp/engineb-native-pubkey.raw > "$RUNNER_TEMP/engineb-native-pubkey.txt" 2> "$OUT_DIR/native-pubkey-capture.stderr" &&
+       [[ -s "$RUNNER_TEMP/engineb-native-pubkey.txt" ]]; then
+      chmod 600 "$RUNNER_TEMP/engineb-native-pubkey.txt"
+      echo "native_pubkey_capture=success" | tee "$OUT_DIR/native-pubkey-capture-status.txt"
+    else
+      rm -f "$RUNNER_TEMP/engineb-native-pubkey.txt"
+      echo "native_pubkey_capture=failed" | tee "$OUT_DIR/native-pubkey-capture-status.txt"
+    fi
   else
-    rm -f "$RUNNER_TEMP/engineb-native-pubkey.txt"
-    echo "native_pubkey_capture=failed" | tee "$OUT_DIR/native-pubkey-capture-status.txt"
+    echo "native_pubkey_capture=not_found" | tee "$OUT_DIR/native-pubkey-capture-status.txt"
   fi
+  adb_bounded 8 shell rm -f /data/local/tmp/engineb-native-pubkey.raw >/dev/null 2>&1 || true
 else
-  echo "native_pubkey_capture=not_found" | tee "$OUT_DIR/native-pubkey-capture-status.txt"
+  echo "native_pubkey_capture=skipped_not_requested" | tee "$OUT_DIR/native-pubkey-capture-status.txt"
 fi
-adb_bounded 8 shell rm -f /data/local/tmp/engineb-native-pubkey.raw >/dev/null 2>&1 || true
 
 # This activity dump is optional post-connect context; never let it block key capture.
 adb_bounded 12 shell dumpsys activity activities 2>&1 |
