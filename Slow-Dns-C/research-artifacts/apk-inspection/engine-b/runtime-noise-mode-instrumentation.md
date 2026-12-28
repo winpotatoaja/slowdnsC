@@ -72,3 +72,13 @@ The host observer now retries that specific error at most three additional times
 
 The next validation is Run [#52266161078](https://github.com/winpotatoaja/slowdnsC/actions/runs/52266161078). It must pass the complete script syntax check before the Android emulator proceeds. The observer remains optional and fail-soft; missing Noise evidence is not converted into PASS.
 
+## Run #81 — first interceptor-installation failure and independent hook sites
+
+The uploaded artifact from [Run #52266161078](https://github.com/winpotatoaja/slowdnsC/actions/runs/52266161078) proves that Frida attached to `libdnstt.so` PID 4302 successfully on the first attempt. The script then failed at its first JS interceptor installation with the runtime error `unable to intercept function at 0x644c118750; please file a bug`. The old JS installed the `NewClient` entry hook (VA `0x6e8750`) first without a local try/catch, so this exception aborted the script before the branch hook at VA `0x6e88b8` and KK template-copy hook at VA `0x6e88c0` were attempted.
+
+The observer has therefore been changed to skip the problematic Go entry hook and attempt the conditional keypair branch and KK copy point independently with per-hook try/catch and explicit install-result/error events. At the branch, it reads only `x6 & 1`, reports the selected template VA, and samples only the low AppLock atomic byte. A caught failure is diagnostic-only and does not prevent the other hook from being installed. The branch-selected template VA is now the primary mode evidence; the KK copy event is supplemental.
+
+Run #81 also recorded UiTestAutomationBridge null root during the VPN consent/connecting snapshot. The available window focus listed a SystemUI ANR dialog window, while last-ANR output reported no ANR since boot and MainActivity was resumed. This remains a separate UI snapshot issue; the same run independently reached SSH authentication through SlowDNS.
+
+The next full Android validation should verify: (1) attach success, (2) independent branch-hook install result, (3) NK/KK event, and (4) SSH-authentication milestone in the same session. Preserve any hook-specific error if the branch site also cannot be intercepted. Do not return to the `NewClient` entry hook just because the extra KK copy hook fails.
+
