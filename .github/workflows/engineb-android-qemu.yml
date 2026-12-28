@@ -69,24 +69,12 @@ jobs:
         if: ${{ github.event_name == 'push' || inputs.instrument_noise_mode }}
         run: |
           set -Eeuo pipefail
-          RELEASE_JSON="$RUNNER_TEMP/frida-latest-release.json"
-          curl --fail --location --retry 3 --connect-timeout 20 \
-            https://api.github.com/repos/frida/frida/releases/latest \
-            --output "$RELEASE_JSON"
-          FRIDA_TAG="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tag_name"])' "$RELEASE_JSON")"
-          FRIDA_VERSION="${FRIDA_TAG#v}"
+          # Pin the exact Frida build that was downloaded and ran successfully
+          # in Android QEMU Run #76. Avoid a moving "latest" release endpoint.
+          FRIDA_VERSION="17.32.3"
           FRIDA_ASSET="frida-server-${FRIDA_VERSION}-android-arm64.xz"
-          FRIDA_URL="$(python3 - "$RELEASE_JSON" "$FRIDA_ASSET" <<'PY'
-          import json, sys
-          release = json.load(open(sys.argv[1], encoding="utf-8"))
-          wanted = sys.argv[2]
-          matches = [asset["browser_download_url"] for asset in release.get("assets", [])
-                     if asset.get("name") == wanted]
-          if len(matches) != 1:
-              raise SystemExit(f"expected one {wanted} asset, found {len(matches)}")
-          print(matches[0])
-          PY
-          )"
+          FRIDA_URL="https://github.com/frida/frida/releases/download/${FRIDA_VERSION}/${FRIDA_ASSET}"
+          echo "frida_version_pinned=true"
           FRIDA_XZ="$RUNNER_TEMP/$FRIDA_ASSET"
           FRIDA_SERVER="$RUNNER_TEMP/frida-server"
           curl --fail --location --retry 3 --connect-timeout 20 \
