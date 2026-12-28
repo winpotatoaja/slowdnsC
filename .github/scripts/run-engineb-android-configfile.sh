@@ -27,6 +27,9 @@ LOGCAT_DUMPED=false
 APP_LOG_RAW="$RUNNER_TEMP/engineb-app-internal.raw"
 SERIAL=""
 PROCESS_MONITOR_PID=""
+NOISE_INSTRUMENT_PID=""
+NOISE_MODE_INSTRUMENT="${ENGINEB_NOISE_MODE_INSTRUMENT:-false}"
+FRIDA_SERVER_REMOTE="/data/local/tmp/frida-server"
 POSTMORTEM_COLLECTED=false
 SSH_AUTH_FAILURE_AFTER_TRANSPORT=false
 mkdir -p "$OUT_DIR"
@@ -64,7 +67,115 @@ stop_process_monitor() {
   fi
 }
 
+
+stop_noise_mode_observer() {
+  if [[ -n "$NOISE_INSTRUMENT_PID" ]]; then
+    kill -TERM "$NOISE_INSTRUMENT_PID" 2>/dev/null || true
+    for attempt in $(seq 1 12); do
+      kill -0 "$NOISE_INSTRUMENT_PID" 2>/dev/null || break
+      sleep 1
+    done
+    if kill -0 "$NOISE_INSTRUMENT_PID" 2>/dev/null; then
+      echo "noise_mode_observer_cleanup=timed_out"
+      kill -KILL "$NOISE_INSTRUMENT_PID" 2>/dev/null || true
+    fi
+    wait "$NOISE_INSTRUMENT_PID" 2>/dev/null || true
+    NOISE_INSTRUMENT_PID=""
+  fi
+}
+
+stop_noise_mode_instrumentation() {
+  stop_noise_mode_observer
+  if [[ "$NOISE_MODE_INSTRUMENT" == "true" && -n "$SERIAL" ]]; then
+    adb -s "$SERIAL" forward --remove tcp:27042 >/dev/null 2>&1 || true
+    local remote_pid
+    remote_pid="$(adb_bounded 8 shell pidof frida-server 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)"
+    if [[ "$remote_pid" =~ ^[0-9]+$ ]]; then
+      adb_bounded 8 shell kill "$remote_pid" >/dev/null 2>&1 || true
+    fi
+    adb_bounded 8 shell rm -f "$FRIDA_SERVER_REMOTE" /data/local/tmp/frida-server.log >/dev/null 2>&1 || true
+    echo "noise_mode_frida_server_cleanup=complete"
+  fi
+}
+
+start_noise_mode_instrumentation() {
+  [[ "$NOISE_MODE_INSTRUMENT" == "true" ]] || return 0
+  if [[ ! -x "\${FRIDA_SERVER_PATH:-}" || ! -x "\${FRIDA_PYTHON_PATH:-}" ]]; then
+    echo "::error::Frida server or Python environment was not prepared by the workflow."
+    return 1
+  fi
+
+  local local_digest remote_pid
+  local_digest="$(sha256sum "$OUT_DIR/libdnstt-arm64.so" | awk '{print $1}')"
+  if [[ "$local_digest" != "d4159e146a04cf8a9f1efa06efdcb41b6194effa30b1c8ecfb0e0db62c6c6527" ]]; then
+    echo "::error::Runtime libdnstt.so checksum does not match the inspected ARM64 build 152."
+    return 1
+  fi
+  echo "noise_mode_target_library_sha256=$local_digest"
+
+  if ! adb_bounded 20 push "$FRIDA_SERVER_PATH" "$FRIDA_SERVER_REMOTE" > "$OUT_DIR/frida-server-push.txt" 2>&1; then
+    cat "$OUT_DIR/frida-server-push.txt" >&2 || true
+    echo "::error::Could not stage temporary Frida server on the Android guest."
+    return 1
+  fi
+  adb_bounded 10 shell chmod 755 "$FRIDA_SERVER_REMOTE"
+  adb_bounded 10 shell "nohup $FRIDA_SERVER_REMOTE -l 127.0.0.1:27042 >/data/local/tmp/frida-server.log 2>&1 </dev/null &"
+  remote_pid=""
+  for attempt in $(seq 1 20); do
+    remote_pid="$(adb_bounded 6 shell pidof frida-server 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)"
+    if [[ "$remote_pid" =~ ^[0-9]+$ ]]; then
+      break
+    fi
+    sleep 1
+  done
+  if [[ ! "$remote_pid" =~ ^[0-9]+$ ]]; then
+    adb_bounded 8 shell cat /data/local/tmp/frida-server.log > "$OUT_DIR/frida-server-startup.log" 2>&1 || true
+    echo "::error::Temporary Frida server did not start on Android."
+    return 1
+  fi
+  adb_bounded 10 forward tcp:27042 tcp:27042
+  echo "noise_mode_frida_server_started=true"
+  echo "noise_mode_frida_endpoint=127.0.0.1:27042"
+}
+
+start_noise_mode_observer() {
+  [[ "$NOISE_MODE_INSTRUMENT" == "true" ]] || return 0
+  local status_file="$OUT_DIR/noise-mode-instrumentation-status.txt"
+  local host_log="$OUT_DIR/noise-mode-instrumentation-host.log"
+  local events_file="$OUT_DIR/noise-mode-observation.jsonl"
+
+  : > "$status_file"
+  "$FRIDA_PYTHON_PATH" .github/scripts/engineb-noise-mode-instrument.py \
+    --endpoint 127.0.0.1:27042 \
+    --js-path .github/scripts/engineb-noise-mode-hook.js \
+    --library-file "$OUT_DIR/libdnstt-arm64.so" \
+    --output "$events_file" \
+    --status "$status_file" \
+    --timeout-seconds 180 > "$host_log" 2>&1 &
+  NOISE_INSTRUMENT_PID=$!
+  echo "noise_mode_observer_pid=$NOISE_INSTRUMENT_PID"
+
+  for attempt in $(seq 1 30); do
+    if grep -Fq "instrumentation_ready=true" "$status_file" 2>/dev/null; then
+      echo "noise_mode_observer_ready=true"
+      return 0
+    fi
+    if ! kill -0 "$NOISE_INSTRUMENT_PID" 2>/dev/null; then
+      cat "$host_log" >&2 || true
+      cat "$status_file" >&2 || true
+      echo "::error::Frida observer exited before spawn gating became ready."
+      return 1
+    fi
+    sleep 1
+  done
+  cat "$host_log" >&2 || true
+  cat "$status_file" >&2 || true
+  echo "::error::Frida observer did not become ready before the bounded startup deadline."
+  return 1
+}
+
 stop_capture() {
+  stop_noise_mode_instrumentation
   stop_process_monitor
   if [[ -n "$CAPTURE_PID" ]]; then
     sudo kill -INT "$CAPTURE_PID" 2>/dev/null || true
@@ -938,6 +1049,8 @@ if [[ "$ROOT_SELINUX_CONTEXT" != *"u:r:su:s0"* ]]; then
   exit 17
 fi
 echo "android_adb_root_ready=true"
+
+start_noise_mode_instrumentation
 
 # Validate the AOSP emulator virtual disk through Android's storage framework.
 # vold creates this disk with Loop::create(), then publishes it as a synthetic
@@ -1917,6 +2030,7 @@ ui_snapshot ready-to-connect || true
 # Observe the exact app-launched subprocess and its mappings; do not invoke libdnstt.so
 # with guessed arguments or a different SELinux/environment context.
 start_native_process_monitor
+start_noise_mode_observer
 ui_tap id connectButton ready-to-connect
 echo "connect_button_pressed=true" | tee -a "$OUT_DIR/profile-import-result.txt"
 sleep 5
@@ -1980,6 +2094,7 @@ PY
     fi
   fi
 done
+stop_noise_mode_observer
 capture_internal_log connection-state || true
 HEADER_STATUS="$(python3 - "$OUT_DIR/connection-state.xml" <<'PY'
 import sys, xml.etree.ElementTree as ET
@@ -1992,6 +2107,40 @@ raise SystemExit(1)
 PY
 )" || HEADER_STATUS=""
 echo "connection_header_status_final=$HEADER_STATUS" | tee -a "$OUT_DIR/profile-import-result.txt"
+
+NOISE_MODE_EVIDENCE_VALID=true
+if [[ "$NOISE_MODE_INSTRUMENT" == "true" ]]; then
+  NOISE_MODE_STATUS="$OUT_DIR/noise-mode-instrumentation-status.txt"
+  NOISE_MODE_PATTERN="$(awk -F= '$1 == "noise_pattern" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_KEYPAIR_AVAILABLE="$(awk -F= '$1 == "keypair_available" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_APPLOCK_ATOMIC="$(awk -F= '$1 == "applock_atomic" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_KK_TEMPLATE_SEEN="$(awk -F= '$1 == "kk_template_copy_seen" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+
+  if [[ "$CONNECTED_SEEN" == "true" || "$SSH_AUTH_FAILURE_AFTER_TRANSPORT" == "true" ]]; then
+    if [[ "$NOISE_MODE_PATTERN" == "NK" && "$NOISE_KEYPAIR_AVAILABLE" == "false" ]]; then
+      NOISE_MODE_EVIDENCE_VALID=true
+    elif [[ "$NOISE_MODE_PATTERN" == "KK" && "$NOISE_KEYPAIR_AVAILABLE" == "true" && "$NOISE_KK_TEMPLATE_SEEN" == "true" ]]; then
+      NOISE_MODE_EVIDENCE_VALID=true
+    else
+      NOISE_MODE_EVIDENCE_VALID=false
+    fi
+  else
+    NOISE_MODE_EVIDENCE_VALID=false
+  fi
+
+  {
+    echo "noise_mode_m2_session_valid=$NOISE_MODE_EVIDENCE_VALID"
+    echo "noise_mode_observed=\${NOISE_MODE_PATTERN:-not_observed}"
+    echo "noise_keypair_available=\${NOISE_KEYPAIR_AVAILABLE:-not_observed}"
+    echo "noise_applock_atomic=\${NOISE_APPLOCK_ATOMIC:-not_observed}"
+    echo "noise_kk_template_copy_seen=\${NOISE_KK_TEMPLATE_SEEN:-false}"
+    echo "noise_m2_gate=connected_or_ssh_auth_after_slowdns"
+  } | tee "$OUT_DIR/noise-mode-m2-validation.txt"
+
+  if [[ "$NOISE_MODE_EVIDENCE_VALID" != "true" ]]; then
+    echo "::error::No valid Noise pattern observation was paired with a session reaching SSH authentication/connected state."
+  fi
+fi
 if [[ "$CONNECTED_SEEN" == "true" ]]; then
   echo "connection_state=connected-header-status-confirmed" | tee -a "$OUT_DIR/profile-import-result.txt"
 elif [[ "$SSH_AUTH_FAILURE_AFTER_TRANSPORT" == "true" ]]; then
@@ -2065,3 +2214,6 @@ else
   echo "ssh_login_success_required_for_m2=false"
 fi
 echo "android_handshake_capture=complete"
+if [[ "$NOISE_MODE_INSTRUMENT" == "true" && "$NOISE_MODE_EVIDENCE_VALID" != "true" ]]; then
+  exit 26
+fi
