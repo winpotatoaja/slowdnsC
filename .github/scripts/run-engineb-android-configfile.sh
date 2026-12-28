@@ -239,6 +239,13 @@ ui_snapshot() {
   # as an ADB transport failure.
   if grep -Fq 'ERROR: null root node returned by UiTestAutomationBridge.' "$OUT_DIR/$tag-dump.txt"; then
     echo "ui_snapshot_hierarchy_unavailable=ui_test_automation_null_root tag=$tag"
+    # Preserve bounded Android UI diagnostics: the null root can accompany a
+    # System UI/input-dispatch ANR, and must not be confused with tunnel failure.
+    adb_bounded 10 shell dumpsys activity lastanr \
+      > "$OUT_DIR/$tag-lastanr.txt" 2>&1 || true
+    adb_bounded 10 shell dumpsys window windows \
+      > "$OUT_DIR/$tag-window-state.txt" 2>&1 || true
+    echo "ui_snapshot_failure_diagnostics=captured tag=$tag"
     return 1
   fi
   if ! adb_bounded 10 shell test -s "$remote" > "$OUT_DIR/$tag-remote-file-check.txt" 2>&1; then
@@ -2165,9 +2172,9 @@ if [[ "$NOISE_MODE_INSTRUMENT" == "true" ]]; then
   NOISE_TARGET_PID="$(awk -F= '$1 == "target_process_pid" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
   NOISE_HOOK_ATTACHED="$(awk -F= '$1 == "target_hook_attached" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
   NOISE_ATTACH_COUNT="$(awk -F= '$1 == "target_attach_attempts" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
-  NOISE_ATTACH_TRACE="$(awk -F= '$1 == "target_attach_attempt" { value=(value ? value ";" : "") $2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
-  NOISE_ATTACH_ERRORS="$(awk -F= '$1 == "target_attach_error_detail" { value=(value ? value " || " : "") $2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
-  NOISE_ATTACH_RETRIES="$(awk -F= '$1 == "target_attach_retry" { value=(value ? value ";" : "") $2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_ATTACH_TRACE="$(awk -F= '$1 == "target_attach_attempt" { value=(value ? value ";" : "") substr($0, index($0, "=") + 1) } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_ATTACH_ERRORS="$(awk -F= '$1 == "target_attach_error_detail" { value=(value ? value " || " : "") substr($0, index($0, "=") + 1) } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_ATTACH_RETRIES="$(awk -F= '$1 == "target_attach_retry" { value=(value ? value ";" : "") substr($0, index($0, "=") + 1) } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
   NOISE_FATAL_ERROR="$(awk -F= '$1 == "instrumentation_error" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
 
   if [[ ("$CONNECTED_SEEN" == "true" || "$SSH_AUTH_FAILURE_AFTER_TRANSPORT" == "true") &&
