@@ -1,1 +1,0 @@
-One-shot no-op trigger used to cancel the active Engine B Android QEMU run via its concurrency group.
