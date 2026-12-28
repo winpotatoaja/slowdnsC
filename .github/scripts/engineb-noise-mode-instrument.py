@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""Observe only Engine B's runtime Noise mode branch; never read key material."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import signal
+import sys
+import threading
+import time
+from pathlib import Path
+
+EXPECTED_LIBRARY_SHA256 = "d4159e146a04cf8a9f1efa06efdcb41b6194effa30b1c8ecfb0e0db62c6c6527"
+TARGET_BASENAME = "libdnstt.so"
+
+
+def append_status(path: Path, key: str, value: object) -> None:
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(f"{key}={value}\n")
+        handle.flush()
+
+
+def append_event(path: Path, event: dict) -> None:
+    record = {"unix_time": time.time(), **event}
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, sort_keys=True) + "\n")
+        handle.flush()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--serial", required=True)
+    parser.add_argument("--js-path", required=True)
+    parser.add_argument("--library-file", required=True)
+    parser.add_argument("--output", required=True)
+    parser.add_argument("--status", required=True)
+    parser.add_argument("--timeout-seconds", type=int, default=120)
+    args = parser.parse_args()
+
+    js_path = Path(args.js_path)
+    library_path = Path(args.library_file)
+    output_path = Path(args.output)
+    status_path = Path(args.status)
+    for path in (output_path, status_path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+
+    if not js_path.is_file() or not library_path.is_file():
+        append_status(status_path, "instrumentation_error", "required_input_missing")
+        return 2
+
+    digest = hashlib.sha256(library_path.read_bytes()).hexdigest()
+    append_status(status_path, "runtime_library_sha256", digest)
+    if digest != EXPECTED_LIBRARY_SHA256:
+        append_status(status_path, "instrumentation_error", "unexpected_libdnstt_sha256")
+        return 3
+
+    try:
+        import frida
+    except Exception as exc:
+        append_status(status_path, "instrumentation_error", f"frida_import_failed:{type(exc).__name__}")
+        return 4
+
+    js_source = js_path.read_text(encoding="utf-8")
+    manager = frida.get_device_manager()
+    try:
+        device = manager.get_device(args.serial, timeout=20)
+    except Exception as exc:
+        append_status(status_path, "instrumentation_error", f"frida_device_lookup_failed:{type(exc).__name__}")
+        return 5
+
+    append_status(status_path, "frida_version", getattr(frida, "__version__", "unknown"))
+    append_status(status_path, "frida_device_serial", args.serial)
+
+    state_lock = threading.Lock()
+    target_spawn_seen = threading.Event()
+    hooks_installed = threading.Event()
+    branch_seen = threading.Event()
+    kk_template_seen = threading.Event()
+    fatal_error = threading.Event()
+    sessions = []
+    scripts = []
+    selected_pattern = {"value": None}
+    attach_attempted = set()
+
+    def on_message(pid: int, message: dict, data) -> None:
+        if message.get("type") == "send":
+            payload = message.get("payload") or {}
+            if not isinstance(payload, dict):
+                return
+            payload["target_pid"] = pid
+            append_event(output_path, payload)
+            event = payload.get("event")
+            if event == "hooks_installed":
+                if payload.get("module_under_mnt_expand") is not True:
+                    append_status(status_path, "instrumentation_error", "module_not_under_mnt_expand")
+                    fatal_error.set()
+                    return
+                hooks_installed.set()
+                append_status(status_path, "hooks_installed", "true")
+                append_status(status_path, "module_under_mnt_expand", "true")
+            elif event == "applock_atomic":
+                value = payload.get("value")
+                if value in (0, 1):
+                    append_status(status_path, "applock_atomic", value)
+            elif event == "keypair_branch":
+                available = payload.get("available")
+                pattern = payload.get("noise_pattern")
+                if available not in (True, False) or pattern not in ("NK", "KK"):
+                    append_status(status_path, "instrumentation_error", "invalid_branch_observation")
+                    fatal_error.set()
+                    return
+                selected_pattern["value"] = pattern
+                append_status(status_path, "keypair_available", str(available).lower())
+                append_status(status_path, "noise_pattern", pattern)
+                append_status(status_path, "selected_template_va", payload.get("selected_template_va", "unknown"))
+                branch_seen.set()
+            elif event == "kk_template_copy":
+                kk_template_seen.set()
+                append_status(status_path, "kk_template_copy_seen", "true")
+        elif message.get("type") == "error":
+            append_event(output_path, {
+                "event": "frida_script_error",
+                "target_pid": pid,
+                "description": message.get("description", "unknown")
+            })
+            fatal_error.set()
+
+    def attach_target(pid: int, identifier: str) -> None:
+        with state_lock:
+            if pid in attach_attempted:
+                try:
+                    device.resume(pid)
+                except Exception:
+                    pass
+                return
+            attach_attempted.add(pid)
+
+        target_spawn_seen.set()
+        append_status(status_path, "target_spawn_seen", "true")
+        try:
+            session = device.attach(pid)
+            script = session.create_script(js_source)
+            script.on("message", lambda message, data: on_message(pid, message, data))
+            script.load()
+            sessions.append(session)
+            scripts.append(script)
+            append_status(status_path, "target_hook_attached", "true")
+        except Exception as exc:
+            append_status(status_path, "instrumentation_error", f"target_attach_failed:{type(exc).__name__}")
+            fatal_error.set()
+        finally:
+            # Spawn gating pauses the new child. Always resume it, even if
+            # instrumentation fails, so the app is not left hanging.
+            try:
+                device.resume(pid)
+            except Exception:
+                pass
+
+    def on_spawn(spawn) -> None:
+        identifier = str(getattr(spawn, "identifier", "") or "")
+        if os.path.basename(identifier) == TARGET_BASENAME:
+            attach_target(spawn.pid, identifier)
+        else:
+            try:
+                device.resume(spawn.pid)
+            except Exception:
+                pass
+
+    device.on("spawn-added", on_spawn)
+    try:
+        device.enable_spawn_gating()
+        append_status(status_path, "spawn_gating_enabled", "true")
+    except Exception as exc:
+        append_status(status_path, "instrumentation_error", f"spawn_gating_failed:{type(exc).__name__}")
+        return 6
+
+    # Fallback for a native helper that was already launched before gating
+    # became active. This is diagnostic only; the preferred path is spawn
+    # gating so the hook is loaded before NewClient executes.
+    try:
+        for process in device.enumerate_processes():
+            if process.name == TARGET_BASENAME:
+                attach_target(process.pid, process.name)
+                break
+    except Exception as exc:
+        append_status(status_path, "existing_process_scan", f"failed:{type(exc).__name__}")
+
+    append_status(status_path, "instrumentation_ready", "true")
+    deadline = time.monotonic() + max(10, args.timeout_seconds)
+    completed = False
+    try:
+        while time.monotonic() < deadline:
+            if fatal_error.is_set():
+                break
+            if branch_seen.is_set():
+                if selected_pattern["value"] == "NK":
+                    completed = True
+                    break
+                if selected_pattern["value"] == "KK" and kk_template_seen.wait(0.2):
+                    completed = True
+                    break
+            time.sleep(0.05)
+    finally:
+        try:
+            device.disable_spawn_gating()
+            append_status(status_path, "spawn_gating_enabled", "false")
+        except Exception:
+            pass
+        for script in scripts:
+            try:
+                script.unload()
+            except Exception:
+                pass
+        for session in sessions:
+            try:
+                session.detach()
+            except Exception:
+                pass
+        try:
+            device.off("spawn-added", on_spawn)
+        except Exception:
+            pass
+
+    append_status(status_path, "target_spawn_seen", str(target_spawn_seen.is_set()).lower())
+    append_status(status_path, "noise_pattern_observed", str(completed).lower())
+    if completed:
+        append_status(status_path, "instrumentation_result", "PASS")
+        return 0
+    if fatal_error.is_set():
+        append_status(status_path, "instrumentation_result", "FAIL")
+        return 7
+    append_status(status_path, "instrumentation_result", "NO_PATTERN_OBSERVED")
+    return 8
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
