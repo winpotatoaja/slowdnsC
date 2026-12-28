@@ -51,3 +51,16 @@ This is an instrumentation attach-timing failure, not evidence of an NK/KK choic
 The host observer was corrected to enumerate Android processes repeatedly during the live connection attempt, attach to the exact `libdnstt.so` process when discovered, and avoid calling `resume()` on an already-running process. It records the target PID/name separately from the actual `hooks_installed` and `keypair_branch` events. The existing exact SHA-256 guard and safe event whitelist remain in place.
 
 The next diagnostic is one run of this corrected client-side observer. Accept an NK/KK result only when the same run records the installed hooks, the branch observation, and the app's SSH-authentication/connected milestone. No APK private-key bytes, keypair return buffers, or registers x0-x5 are to be read or emitted. No production C protocol code is changed by this observer correction.
+
+## Fail-soft behavior — 2026-12-28
+
+The Noise-mode observer is an optional diagnostic, not a prerequisite for capturing the Android
+SlowDNS/XQ/Noise exchange. Frida preparation has a bounded step timeout and is allowed to fail
+without skipping the main emulator capture. Runtime setup failures, observer startup failures,
+or a missing/invalid runtime observation stop and clean up only the Frida observer, then continue
+the profile import, Connect attempt, DNS capture, and artifact upload. The observer has a bounded
+startup wait, a bounded run time, and TERM/KILL cleanup. A missing pattern is recorded as
+SKIPPED_NON_FATAL; it must not turn a successfully captured SSH-authentication-stage session
+into a failed workflow. This does not convert missing Noise evidence into a PASS: only a verified
+branch event paired with the captured session can be accepted as evidence.
+
