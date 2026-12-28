@@ -3,11 +3,16 @@ name: Engine B Android QEMU emulator capture
 on:
   workflow_dispatch:
     inputs:
-      run_exact_key_c_nk_probe:
-        description: "After the Android session, run C NK against the authoritative server using the exact -pubkey captured from that Android process"
+      instrument_noise_mode:
+        description: "Record only the official APK runtime Noise pattern branch (NK or KK); no key material is read"
         type: boolean
         required: false
         default: true
+      run_exact_key_c_nk_probe:
+        description: "Optional separate C NK probe using the exact server public key captured from Android"
+        type: boolean
+        required: false
+        default: false
 permissions:
   contents: read
 
@@ -53,8 +58,51 @@ jobs:
           fi
           echo "gpu_backend=swiftshader_indirect"
 
-      - name: Validate diagnostic script syntax
-        run: bash -n .github/scripts/run-engineb-android-configfile.sh
+      - name: Validate Android instrumentation scripts
+        run: |
+          set -Eeuo pipefail
+          bash -n .github/scripts/run-engineb-android-configfile.sh
+          python3 -m py_compile .github/scripts/engineb-noise-mode-instrument.py
+          node --check .github/scripts/engineb-noise-mode-hook.js
+
+      - name: Prepare matching Frida ARM64 server and host client
+        if: ${{ github.event_name == 'push' || inputs.instrument_noise_mode }}
+        run: |
+          set -Eeuo pipefail
+          RELEASE_JSON="$RUNNER_TEMP/frida-latest-release.json"
+          curl --fail --location --retry 3 --connect-timeout 20 \
+            https://api.github.com/repos/frida/frida/releases/latest \
+            --output "$RELEASE_JSON"
+          FRIDA_TAG="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tag_name"])' "$RELEASE_JSON")"
+          FRIDA_VERSION="${FRIDA_TAG#v}"
+          FRIDA_ASSET="frida-server-${FRIDA_VERSION}-android-arm64.xz"
+          FRIDA_URL="$(python3 - "$RELEASE_JSON" "$FRIDA_ASSET" <<'PY'
+          import json, sys
+          release = json.load(open(sys.argv[1], encoding="utf-8"))
+          wanted = sys.argv[2]
+          matches = [asset["browser_download_url"] for asset in release.get("assets", [])
+                     if asset.get("name") == wanted]
+          if len(matches) != 1:
+              raise SystemExit(f"expected one {wanted} asset, found {len(matches)}")
+          print(matches[0])
+          PY
+          )"
+          FRIDA_XZ="$RUNNER_TEMP/$FRIDA_ASSET"
+          FRIDA_SERVER="$RUNNER_TEMP/frida-server"
+          curl --fail --location --retry 3 --connect-timeout 20 \
+            "$FRIDA_URL" --output "$FRIDA_XZ"
+          xz --decompress --stdout "$FRIDA_XZ" > "$FRIDA_SERVER"
+          chmod 700 "$FRIDA_SERVER"
+          python3 -m venv "$RUNNER_TEMP/frida-venv"
+          FRIDA_PYTHON="$RUNNER_TEMP/frida-venv/bin/python"
+          "$FRIDA_PYTHON" -m pip install --disable-pip-version-check --no-cache-dir "frida==$FRIDA_VERSION"
+          "$FRIDA_PYTHON" -c 'import frida,sys; print("frida_python_version="+frida.__version__); assert frida.__version__ == sys.argv[1]' "$FRIDA_VERSION"
+          file "$FRIDA_SERVER"
+          echo "FRIDA_SERVER_PATH=$FRIDA_SERVER" >> "$GITHUB_ENV"
+          echo "FRIDA_PYTHON_PATH=$FRIDA_PYTHON" >> "$GITHUB_ENV"
+          echo "FRIDA_VERSION=$FRIDA_VERSION" >> "$GITHUB_ENV"
+          echo "frida_server_asset=$FRIDA_ASSET"
+          echo "frida_version_match=true"
 
       - name: Record macOS ARM64 runner storage before Android Emulator
         run: |
@@ -188,6 +236,7 @@ jobs:
         env:
           ENGINEB_APK_URL: https://dev.1forcrkuota.com/downloads/1FTunnel-v0.7.26-build152.apk?v=518d5ff51d47
           ANDROID_I_WANT_MY_TCG: "yes"
+          ENGINEB_NOISE_MODE_INSTRUMENT: ${{ github.event_name == 'push' || inputs.instrument_noise_mode }}
         run: |
           set -Eeuo pipefail
           OUT_DIR="$RUNNER_TEMP/engineb-android-emulator"
@@ -377,7 +426,7 @@ jobs:
           bash .github/scripts/run-engineb-android-configfile.sh
 
       - name: Install OpenSSL for the native C parity probe
-        if: ${{ github.event_name == 'push' || inputs.run_exact_key_c_nk_probe }}
+        if: ${{ inputs.run_exact_key_c_nk_probe }}
         run: |
           set -Eeuo pipefail
           if ! brew list --versions openssl@3 >/dev/null 2>&1; then
