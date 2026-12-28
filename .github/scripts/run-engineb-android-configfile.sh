@@ -205,9 +205,64 @@ stop_capture() {
   stop_noise_mode_instrumentation
   stop_process_monitor
   if [[ -n "$CAPTURE_PID" ]]; then
-    sudo kill -INT "$CAPTURE_PID" 2>/dev/null || true
+    # sudo may keep a supervisor PID while tcpdump runs as its child. Signal
+    # the exact tcpdump command for this PCAP, not only the sudo launcher.
+    local capture_output="$OUT_DIR/engineb-android-qemu-dns.pcap"
+    local capture_targets=""
+    local capture_stopped=false
+    capture_targets="$(ps -Ao pid=,comm=,command= 2>/dev/null |
+      awk -v capture_path="$capture_output" '$2 ~ /tcpdump/ && index($0, capture_path) { print $1 }' || true)"
+    if [[ -n "$capture_targets" ]]; then
+      while IFS= read -r target_pid; do
+        [[ "$target_pid" =~ ^[0-9]+$ ]] || continue
+        sudo -n kill -INT "$target_pid" 2>/dev/null || true
+      done <<< "$capture_targets"
+    else
+      sudo -n kill -INT "$CAPTURE_PID" 2>/dev/null || true
+    fi
+
+    # Never let a missing tcpdump shutdown signal hold the whole Actions job.
+    for attempt in $(seq 1 40); do
+      capture_targets="$(ps -Ao pid=,comm=,command= 2>/dev/null |
+        awk -v capture_path="$capture_output" '$2 ~ /tcpdump/ && index($0, capture_path) { print $1 }' || true)"
+      if [[ -z "$capture_targets" ]]; then
+        capture_stopped=true
+        break
+      fi
+      sleep 0.25
+    done
+    if [[ "$capture_stopped" != "true" ]]; then
+      echo "packet_capture_stop=term_fallback" >&2
+      while IFS= read -r target_pid; do
+        [[ "$target_pid" =~ ^[0-9]+$ ]] || continue
+        sudo -n kill -TERM "$target_pid" 2>/dev/null || true
+      done <<< "$capture_targets"
+      sleep 1
+      capture_targets="$(ps -Ao pid=,comm=,command= 2>/dev/null |
+        awk -v capture_path="$capture_output" '$2 ~ /tcpdump/ && index($0, capture_path) { print $1 }' || true)"
+      if [[ -n "$capture_targets" ]]; then
+        echo "packet_capture_stop=kill_fallback" >&2
+        while IFS= read -r target_pid; do
+          [[ "$target_pid" =~ ^[0-9]+$ ]] || continue
+          sudo -n kill -KILL "$target_pid" 2>/dev/null || true
+        done <<< "$capture_targets"
+      fi
+    fi
+
+    # Reap the background sudo job only after its tcpdump child has stopped.
+    for attempt in $(seq 1 20); do
+      kill -0 "$CAPTURE_PID" 2>/dev/null || break
+      sleep 0.25
+    done
+    if kill -0 "$CAPTURE_PID" 2>/dev/null; then
+      echo "packet_capture_supervisor_stop=kill_fallback" >&2
+      sudo -n kill -TERM "$CAPTURE_PID" 2>/dev/null || true
+      sleep 0.5
+      sudo -n kill -KILL "$CAPTURE_PID" 2>/dev/null || true
+    fi
     wait "$CAPTURE_PID" 2>/dev/null || true
     CAPTURE_PID=""
+    echo "packet_capture_stop=$([[ "$capture_stopped" == "true" ]] && echo graceful || echo forced)"
   fi
   if [[ -n "$SERIAL" ]]; then
     if [[ "$LOGCAT_DUMPED" != "true" ]]; then
