@@ -81,6 +81,7 @@ def main() -> int:
     branch_seen = threading.Event()
     kk_template_seen = threading.Event()
     fatal_error = threading.Event()
+    attach_failure_seen = threading.Event()
     sessions = []
     scripts = []
     selected_pattern = {"value": None}
@@ -149,7 +150,12 @@ def main() -> int:
             })
             fatal_error.set()
 
-    def attach_target(pid: int, identifier: str, resume_after_attach: bool = False) -> None:
+    def attach_target(
+        pid: int,
+        identifier: str,
+        resume_after_attach: bool = False,
+        discovery_source: str = "process-poll",
+    ) -> None:
         with state_lock:
             if pid in attach_attempted:
                 if resume_after_attach:
@@ -164,6 +170,7 @@ def main() -> int:
         append_status(status_path, "target_process_seen", "true")
         append_status(status_path, "target_process_pid", pid)
         append_status(status_path, "target_process_identifier", identifier)
+        append_status(status_path, "target_discovery_source", discovery_source)
 
         # A newly exec'd native child can briefly reject Frida's initial
         # injection. Retry only ProcessNotRespondingError, with a short bounded
@@ -224,12 +231,18 @@ def main() -> int:
                 time.sleep(delay)
 
         if final_error is not None:
+            # Attach failures are scoped to this PID. A short-lived native
+            # child can disappear while Frida injects; do not stop monitoring
+            # because the app may launch another libdnstt.so process with a
+            # different PID during the same connection attempt.
+            append_status(status_path, "target_attach_attempts", attempt)
             append_status(
                 status_path,
-                "instrumentation_error",
-                f"target_attach_failed:{type(final_error).__name__}"
+                "target_attach_failure",
+                f"pid={pid};type={type(final_error).__name__}"
             )
-            fatal_error.set()
+            append_status(status_path, "target_attach_failure_seen", "true")
+            attach_failure_seen.set()
 
         finally_resume = resume_after_attach
         if finally_resume:
@@ -243,7 +256,12 @@ def main() -> int:
     def on_spawn(spawn) -> None:
         identifier = str(getattr(spawn, "identifier", "") or "")
         if os.path.basename(identifier) == TARGET_BASENAME:
-            attach_target(spawn.pid, identifier, resume_after_attach=True)
+            attach_target(
+                spawn.pid,
+                identifier,
+                resume_after_attach=True,
+                discovery_source="spawn-gating",
+            )
         else:
             try:
                 device.resume(spawn.pid)
@@ -264,7 +282,12 @@ def main() -> int:
     try:
         for process in device.enumerate_processes():
             if os.path.basename(process.name) == TARGET_BASENAME:
-                attach_target(process.pid, process.name, resume_after_attach=False)
+                attach_target(
+                    process.pid,
+                    process.name,
+                    resume_after_attach=False,
+                    discovery_source="initial-enumeration",
+                )
     except Exception as exc:
         append_status(status_path, "initial_process_scan", f"failed:{type(exc).__name__}")
 
@@ -296,7 +319,12 @@ def main() -> int:
                                 process_inventory_seen.add(inventory_item)
                                 append_status(status_path, "process_inventory", inventory_item)
                         if os.path.basename(process_name) == TARGET_BASENAME:
-                            attach_target(process.pid, process_name, resume_after_attach=False)
+                            attach_target(
+                                process.pid,
+                                process_name,
+                                resume_after_attach=False,
+                                discovery_source="process-poll",
+                            )
                 except Exception as exc:
                     process_scan_errors += 1
                     if process_scan_errors == 1:
@@ -325,6 +353,7 @@ def main() -> int:
             pass
 
     append_status(status_path, "target_process_seen", str(target_process_seen.is_set()).lower())
+    append_status(status_path, "target_attach_failure_seen", str(attach_failure_seen.is_set()).lower())
     completed = branch_seen.is_set() and hooks_installed.is_set()
     append_status(status_path, "noise_pattern_observed", str(completed).lower())
     if completed:
