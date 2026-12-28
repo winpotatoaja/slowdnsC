@@ -168,6 +168,15 @@ start_noise_mode_observer() {
   local status_file="$OUT_DIR/noise-mode-instrumentation-status.txt"
   local host_log="$OUT_DIR/noise-mode-instrumentation-host.log"
   local events_file="$OUT_DIR/noise-mode-observation.jsonl"
+  local parent_pid
+  local -a parent_args=()
+  parent_pid="$(tr -d '\r' < "$OUT_DIR/engineb-app-pid.txt" 2>/dev/null | awk '{print $1}' || true)"
+  if [[ "$parent_pid" =~ ^[0-9]+$ ]]; then
+    parent_args=(--parent-pid "$parent_pid")
+    echo "noise_mode_parent_pid=$parent_pid"
+  else
+    echo "noise_mode_parent_pid=not_resolved"
+  fi
 
   if ! : > "$status_file"; then
     echo "::warning::Could not create Noise observer status file; skipping observer."
@@ -179,7 +188,8 @@ start_noise_mode_observer() {
     --library-file "$OUT_DIR/libdnstt-arm64.so" \
     --output "$events_file" \
     --status "$status_file" \
-    --timeout-seconds 240 > "$host_log" 2>&1 &
+    --timeout-seconds 240 \
+    "${parent_args[@]}" > "$host_log" 2>&1 &
   NOISE_INSTRUMENT_PID=$!
   echo "noise_mode_observer_pid=$NOISE_INSTRUMENT_PID"
 
@@ -2239,6 +2249,12 @@ if [[ "$NOISE_MODE_INSTRUMENT" == "true" ]]; then
   NOISE_ATTACH_FAILURES="$(awk -F= '$1 == "target_attach_failure" { value=(value ? value " || " : "") substr($0, index($0, "=") + 1) } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
   NOISE_DISCOVERY_SOURCES="$(awk -F= '$1 == "target_discovery_source" { value=(value ? value ";" : "") $2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
   NOISE_FATAL_ERROR="$(awk -F= '$1 == "instrumentation_error" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_PARENT_PID="$(awk -F= '$1 == "parent_process_pid" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_PARENT_ATTACHED="$(awk -F= '$1 == "parent_process_attached" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_CHILD_GATING_ENABLED="$(awk -F= '$1 == "parent_child_gating_enabled" { value=$2 } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_CHILD_EVENTS="$(awk -F= '$1 == "child_added_event" { value=(value ? value ";" : "") substr($0, index($0, "=") + 1) } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_CHILD_MONITORS="$(awk -F= '$1 == "child_gating_monitor_attached" { value=(value ? value ";" : "") substr($0, index($0, "=") + 1) } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
+  NOISE_CHILD_FAILURES="$(awk -F= '$1 == "child_gating_monitor_attach_failure" { value=(value ? value " || " : "") substr($0, index($0, "=") + 1) } END { print value }' "$NOISE_MODE_STATUS" 2>/dev/null || true)"
 
   if [[ ("$CONNECTED_SEEN" == "true" || "$SSH_AUTH_FAILURE_AFTER_TRANSPORT" == "true") &&
         "$NOISE_PATTERN_OBSERVED" == "true" &&
@@ -2280,6 +2296,12 @@ if [[ "$NOISE_MODE_INSTRUMENT" == "true" ]]; then
     echo "noise_target_attach_retry_trace=${NOISE_ATTACH_RETRIES:-none}"
     echo "noise_target_attach_failures=${NOISE_ATTACH_FAILURES:-none}"
     echo "noise_target_discovery_sources=${NOISE_DISCOVERY_SOURCES:-none}"
+    echo "noise_parent_process_pid=${NOISE_PARENT_PID:-not_seen}"
+    echo "noise_parent_process_attached=${NOISE_PARENT_ATTACHED:-not_observed}"
+    echo "noise_parent_child_gating_enabled=${NOISE_CHILD_GATING_ENABLED:-not_observed}"
+    echo "noise_child_added_events=${NOISE_CHILD_EVENTS:-none}"
+    echo "noise_child_gating_monitors=${NOISE_CHILD_MONITORS:-none}"
+    echo "noise_child_gating_attach_failures=${NOISE_CHILD_FAILURES:-none}"
     echo "noise_instrumentation_error=${NOISE_FATAL_ERROR:-none}"
     echo "noise_m2_gate=connected_or_ssh_auth_after_slowdns"
   } | tee "$OUT_DIR/noise-mode-m2-validation.txt"
