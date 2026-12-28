@@ -1575,3 +1575,15 @@ The Python observer now records each hook installation result/error separately. 
 
 Run [#52274847125](https://github.com/winpotatoaja/slowdnsC/actions/runs/52274847125) was triggered from test commit `a452f06f8a1ece579adc35c6fdd2f5b5a81892e7` to validate the revised Frida observer that skips the Go `NewClient` entry hook and installs the keypair-branch and KK template-copy hooks independently. The run was initially queued. The workflow was restored immediately to `workflow_dispatch` only with `cancel-in-progress: true` retained. The optional exact-key C probe remains disabled unless explicitly selected.
 
+The user manually cancelled this run after it remained active without new log output. The artifact was uploaded and inspected:
+
+- The workflow's shell/Python/JavaScript instrumentation preflight passed.
+- The app connected through SlowDNS and reached SSH authentication (ssh_auth_failure_after_slowdns_transport=true).
+- The revised observer discovered PID 5316 as libdnstt.so, but Frida's first attach failed with ProcessNotRespondingError: "process with pid 5316 either refused to load frida-agent, or terminated during injection". The same PID had disappeared before the bounded retry check. No JS hook was installed and no NK/KK or AppLock observation was emitted.
+- This is an attach/injection failure, not a hook-address result and not a transport failure. The Run #81 hook-installation issue and this Run #82 attach failure are separate failure points.
+- The workflow log reached noise_mode_frida_server_cleanup=complete at 10:55:47 UTC, then emitted no further script output until cancellation at 11:14:36 UTC. In the helper, the next packet-capture cleanup called sudo kill -INT "$CAPTURE_PID" followed by an unbounded wait "$CAPTURE_PID". The tcpdump.log contained only its listening line, and the PCAP was finalized at cancellation. This identifies the unbounded packet-capture wait as the likely workflow hang.
+
+**Cleanup fix committed:** ab9dd877ed2cbee3a526e4472385bb2f0060dc54 updates .github/scripts/run-engineb-android-configfile.sh to locate the exact tcpdump process by its unique PCAP path, signal that process (rather than only the sudo launcher), poll for graceful exit, and use bounded TERM/KILL fallbacks before reaping the background job. The fix is isolated to CI capture cleanup; no C protocol source was changed.
+
+The workflow remains workflow_dispatch only. Do not repeat the full Android QEMU run just to retest the already-known SlowDNS→SSH milestone. First validate the bounded cleanup change and then address Frida's process attach/injection behavior as a separate observer problem. No NK/KK conclusion is established by Run #82.
+
