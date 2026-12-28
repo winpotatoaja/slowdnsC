@@ -32,7 +32,7 @@ def append_event(path: Path, event: dict) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--serial", required=True)
+    parser.add_argument("--endpoint", default="127.0.0.1:27042")
     parser.add_argument("--js-path", required=True)
     parser.add_argument("--library-file", required=True)
     parser.add_argument("--output", required=True)
@@ -67,13 +67,13 @@ def main() -> int:
     js_source = js_path.read_text(encoding="utf-8")
     manager = frida.get_device_manager()
     try:
-        device = manager.get_device(args.serial, timeout=20)
+        device = manager.add_remote_device(args.endpoint)
     except Exception as exc:
         append_status(status_path, "instrumentation_error", f"frida_device_lookup_failed:{type(exc).__name__}")
         return 5
 
     append_status(status_path, "frida_version", getattr(frida, "__version__", "unknown"))
-    append_status(status_path, "frida_device_serial", args.serial)
+    append_status(status_path, "frida_remote_endpoint", args.endpoint)
 
     state_lock = threading.Lock()
     target_spawn_seen = threading.Event()
@@ -85,6 +85,13 @@ def main() -> int:
     scripts = []
     selected_pattern = {"value": None}
     attach_attempted = set()
+    stop_requested = threading.Event()
+
+    def request_stop(signum, frame) -> None:
+        stop_requested.set()
+
+    signal.signal(signal.SIGTERM, request_stop)
+    signal.signal(signal.SIGINT, request_stop)
 
     def on_message(pid: int, message: dict, data) -> None:
         if message.get("type") == "send":
@@ -191,18 +198,13 @@ def main() -> int:
 
     append_status(status_path, "instrumentation_ready", "true")
     deadline = time.monotonic() + max(10, args.timeout_seconds)
-    completed = False
     try:
-        while time.monotonic() < deadline:
+        # Keep hooks installed for the whole official connection attempt.
+        # A single native process may invoke NewClient more than once during
+        # retries; retain every safe branch observation until the helper stops us.
+        while time.monotonic() < deadline and not stop_requested.is_set():
             if fatal_error.is_set():
                 break
-            if branch_seen.is_set():
-                if selected_pattern["value"] == "NK":
-                    completed = True
-                    break
-                if selected_pattern["value"] == "KK" and kk_template_seen.wait(0.2):
-                    completed = True
-                    break
             time.sleep(0.05)
     finally:
         try:
@@ -226,6 +228,7 @@ def main() -> int:
             pass
 
     append_status(status_path, "target_spawn_seen", str(target_spawn_seen.is_set()).lower())
+    completed = branch_seen.is_set() and hooks_installed.is_set()
     append_status(status_path, "noise_pattern_observed", str(completed).lower())
     if completed:
         append_status(status_path, "instrumentation_result", "PASS")
