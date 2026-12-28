@@ -76,7 +76,7 @@ def main() -> int:
     append_status(status_path, "frida_remote_endpoint", args.endpoint)
 
     state_lock = threading.Lock()
-    target_spawn_seen = threading.Event()
+    target_process_seen = threading.Event()
     hooks_installed = threading.Event()
     branch_seen = threading.Event()
     kk_template_seen = threading.Event()
@@ -147,8 +147,8 @@ def main() -> int:
                 return
             attach_attempted.add(pid)
 
-        target_spawn_seen.set()
-        append_status(status_path, "target_spawn_seen", "true")
+        target_process_seen.set()
+        append_status(status_path, "target_process_seen", "true")
         append_status(status_path, "target_process_pid", pid)
         append_status(status_path, "target_process_identifier", identifier)
         try:
@@ -248,7 +248,7 @@ def main() -> int:
         except Exception:
             pass
 
-    append_status(status_path, "target_spawn_seen", str(target_spawn_seen.is_set()).lower())
+    append_status(status_path, "target_process_seen", str(target_process_seen.is_set()).lower())
     completed = branch_seen.is_set() and hooks_installed.is_set()
     append_status(status_path, "noise_pattern_observed", str(completed).lower())
     if completed:
