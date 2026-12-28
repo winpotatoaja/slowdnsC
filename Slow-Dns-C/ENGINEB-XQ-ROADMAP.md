@@ -1554,3 +1554,20 @@ The Android QEMU Run [#52266161078](https://github.com/winpotatoaja/slowdnsC/act
 
 The helper now prints the target PID, whether Frida attached, retry attempt sequence, retry trace, bounded exception detail, and final instrumentation error into the same Noise validation summary. This avoids needing to infer the cause from `instrumentation_result=FAIL` alone. No new Android run was started while Run #81 remained active, because concurrency is configured to cancel an older run when a new one enters the same group.
 
+## Run #81 artifact — Frida attach succeeded; first hook installation failed (2026-12-28)
+
+Run [#52266161078](https://github.com/winpotatoaja/slowdnsC/actions/runs/52266161078) was manually cancelled by the user after the capture reached the SSH-authentication milestone. The artifact was uploaded successfully before cancellation.
+
+Evidence from `noise-mode-instrumentation-status.txt` and `noise-mode-observation.jsonl`:
+
+- Frida server/client 17.32.3 started and the exact `libdnstt.so` process was discovered as PID 4302.
+- `target_hook_attached=true` and `target_attach_attempts=1`: device attach and script load succeeded on the first attempt. The bounded attach retry was not used.
+- The Frida JS runtime then emitted `unable to intercept function at 0x644c118750; please file a bug`. Because the old hook script called `Interceptor.attach(newClientEntry)` first and did not catch that exception, the JS script aborted before it attempted the keypair branch or KK template hook.
+- No AppLock/Noise branch event was recorded. This is a JS interceptor-installation failure, not a Frida process-attach failure and not evidence that the static branch offsets are wrong.
+- The app log independently records selector `1F`, SlowDNS connected, SSH connect/authentication, and SSH login failure. This confirms the carrier reached SSH authentication.
+- `vpn-consent-or-connecting` UI hierarchy capture returned UiTestAutomationBridge null root. The window-focus capture listed an Android SystemUI ANR dialog window, but `dumpsys activity lastanr` reported no ANR since boot and MainActivity remained resumed. Treat this as a separate UI automation/SystemUI capture limitation, not a transport failure.
+
+**Observer redesign committed after this run:** do not intercept the Go `NewClient` entry at VA `0x6e8750`. Install the conditional keypair branch at VA `0x6e88b8` and the KK template-copy point at VA `0x6e88c0` independently, each inside its own try/catch. A failure at one site must not prevent installation of the other. Read only the keypair-availability bit, selected template VA, and low AppLock atomic byte. The selected template value from the branch is sufficient to distinguish NK (`0x8600a0`) from KK (`0x860100`); the KK copy hook is supplemental.
+
+The Python observer now records each hook installation result/error separately. The shell summary now reports branch hook state, per-hook failures, selected template VA, and process attach details. Existing bounded retry for transient `ProcessNotRespondingError` remains as a separate fallback. No C transport/Noise source code was changed.
+
