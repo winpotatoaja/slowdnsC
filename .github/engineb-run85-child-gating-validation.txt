@@ -1,0 +1,1 @@
+One-shot integrated Android QEMU capture after successful Frida child-gating smoke validation.
