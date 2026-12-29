@@ -1,6 +1,9 @@
 name: Engine B Android QEMU emulator capture
 
 on:
+  push:
+    paths:
+      - ".github/workflow-triggers/engineb-run91.marker"
   workflow_dispatch:
     inputs:
       instrument_noise_mode:
