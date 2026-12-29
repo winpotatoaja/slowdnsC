@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   c-live-nk:
-    name: Build C runtime and compare Engine B DNS resolvers
+    name: Build C runtime and compare direct authoritative DNS servers
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -38,7 +38,7 @@ jobs:
           go version
           make -C Slow-Dns-C test-engineb-xq-integration
 
-      - name: Compare authoritative delegation and run C NK via Google and Cloudflare DNS
+      - name: Resolve authoritative DNS and run C NK directly against each authority
         env:
           PROFILE_SERVER_PUBKEY_FILE: Slow-Dns-C/testdata/engineb-profile-server-pubkey.hex
         run: |
@@ -50,9 +50,9 @@ jobs:
           PROBE="$GITHUB_WORKSPACE/Slow-Dns-C/build/engineb-xq-probe"
           DOMAIN="ns-id.vipreem.my.id"
           PARENT_DOMAIN="vipreem.my.id"
-          RESOLVERS=("8.8.8.8" "1.1.1.1")
-
+          BOOTSTRAP_RESOLVER="1.1.1.1"
           TCPDUMP_PID=""
+
           cleanup() {
             if [[ -n "$TCPDUMP_PID" ]]; then
               sudo kill -INT "$TCPDUMP_PID" >/dev/null 2>&1 || true
@@ -75,43 +75,56 @@ jobs:
           test -x "$PROBE"
 
           {
-            echo "probe=Engine B native C live NK"
-            echo "server_key_source=public key supplied in current active profile"
-            echo "server_key_format=64-hex (value masked)"
-            echo "resolvers=Google 8.8.8.8 then Cloudflare 1.1.1.1"
+            echo "probe=Engine B native C live NK to authoritative DNS"
+            echo "server_key_source=public key supplied in current active profile (masked)"
             echo "slowdns_suffix=$DOMAIN"
             echo "parent_domain=$PARENT_DOMAIN"
+            echo "bootstrap_resolver=$BOOTSTRAP_RESOLVER"
+            echo "noise_mode=nk"
             echo "qtype=1F/SVCB"
             echo "paths=1"
-            echo "noise_mode=nk"
-            echo "noise_timeout_ms=20000"
-            echo "ssh_username_password_used=false (probe ends at SSH identification banner, before SSH authentication)"
+            echo "probe_stops_at=SSH identification banner before SSH authentication"
           } | tee "$BUILD_LOG"
 
+          mapfile -t AUTH_NS < <(dig +time=4 +tries=1 +short NS "$PARENT_DOMAIN" "@$BOOTSTRAP_RESOLVER" | sed 's/\.$//' | sort -u)
+          if [[ ${#AUTH_NS[@]} -eq 0 ]]; then
+            echo "::error::Could not discover the parent zone's authoritative nameservers."
+            exit 22
+          fi
+
           OVERALL_PASS=false
-          for RESOLVER in "${RESOLVERS[@]}"; do
-            RESOLVER_DIR="$OUT_DIR/$RESOLVER"
+          AUTH_INDEX=0
+          for NS_HOST in "${AUTH_NS[@]}"; do
+            mapfile -t NS_IPS < <(dig +time=4 +tries=1 +short A "$NS_HOST" "@$BOOTSTRAP_RESOLVER" | grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' | sort -u)
+            if [[ ${#NS_IPS[@]} -eq 0 ]]; then
+              echo "authoritative_ns=$NS_HOST ipv4=unresolved" | tee -a "$BUILD_LOG"
+              continue
+            fi
+
+            # One representative anycast IPv4 for each published authority.
+            RESOLVER="${NS_IPS[0]}"
+            AUTH_INDEX=$((AUTH_INDEX + 1))
+            RESOLVER_DIR="$OUT_DIR/authority-$AUTH_INDEX"
             mkdir -p "$RESOLVER_DIR"
-            echo "resolver_test_start=$RESOLVER" | tee -a "$BUILD_LOG"
+            echo "authority_test_start=$NS_HOST@$RESOLVER" | tee -a "$BUILD_LOG"
 
             {
-              echo "resolver=$RESOLVER"
-              echo "=== NS $DOMAIN ==="
-              dig "@$RESOLVER" "$DOMAIN" NS +time=3 +tries=1 +dnssec
-              echo "=== SOA $DOMAIN ==="
-              dig "@$RESOLVER" "$DOMAIN" SOA +time=3 +tries=1 +dnssec
-              echo "=== A $DOMAIN ==="
-              dig "@$RESOLVER" "$DOMAIN" A +time=3 +tries=1 +dnssec
-              echo "=== NS $PARENT_DOMAIN ==="
-              dig "@$RESOLVER" "$PARENT_DOMAIN" NS +time=3 +tries=1 +dnssec
-            } > "$RESOLVER_DIR/delegation-diagnostics.txt" 2>&1 || true
+              echo "authoritative_nameserver=$NS_HOST"
+              echo "authoritative_ipv4=$RESOLVER"
+              echo "=== parent zone NS (non-recursive) ==="
+              dig "@$RESOLVER" "$PARENT_DOMAIN" NS +norecurse +time=4 +tries=1
+              echo "=== suffix NS (non-recursive) ==="
+              dig "@$RESOLVER" "$DOMAIN" NS +norecurse +time=4 +tries=1
+              echo "=== suffix SOA (non-recursive) ==="
+              dig "@$RESOLVER" "$DOMAIN" SOA +norecurse +time=4 +tries=1
+              echo "=== suffix A (non-recursive) ==="
+              dig "@$RESOLVER" "$DOMAIN" A +norecurse +time=4 +tries=1
+            } > "$RESOLVER_DIR/authoritative-diagnostics.txt" 2>&1 || true
 
             PCAP="$RESOLVER_DIR/live-dns.pcap"
             PROBE_LOG="$RESOLVER_DIR/c-live-nk-probe.log"
             TCPDUMP_LOG="$RESOLVER_DIR/tcpdump.log"
-            sudo tcpdump -nni any -s0 -U -w "$PCAP" \
-              "host $RESOLVER and udp port 53" \
-              > "$TCPDUMP_LOG" 2>&1 &
+            sudo tcpdump -nni any -s0 -U -w "$PCAP" "host $RESOLVER and udp port 53" > "$TCPDUMP_LOG" 2>&1 &
             TCPDUMP_PID=$!
             CAPTURE_READY=false
             for attempt in $(seq 1 30); do
@@ -127,19 +140,19 @@ jobs:
             done
 
             if [[ "$CAPTURE_READY" != "true" ]]; then
-              echo "resolver=$RESOLVER raw_capture=FAIL" | tee -a "$BUILD_LOG"
+              echo "authority=$NS_HOST@$RESOLVER raw_capture=FAIL" | tee -a "$BUILD_LOG"
               sudo kill -INT "$TCPDUMP_PID" >/dev/null 2>&1 || true
               wait "$TCPDUMP_PID" 2>/dev/null || true
               TCPDUMP_PID=""
               continue
             fi
 
-            echo "resolver=$RESOLVER raw_capture=started" | tee -a "$BUILD_LOG"
+            echo "authority=$NS_HOST@$RESOLVER raw_capture=started" | tee -a "$BUILD_LOG"
             set +e
-            timeout --signal=TERM --kill-after=5s 110s \
-              env SC_XQ_TRACE=1 "$PROBE" "$RESOLVER" "$DOMAIN" "$SERVER_PUBKEY" \
-                "1F" 1 5000 --noise-mode nk --noise-timeout-ms 20000 \
-                > "$PROBE_LOG" 2>&1
+            timeout --signal=TERM --kill-after=5s 45s env SC_XQ_TRACE=1 \
+              "$PROBE" "$RESOLVER" "$DOMAIN" "$SERVER_PUBKEY" \
+              "1F" 1 5000 --noise-mode nk --noise-timeout-ms 20000 \
+              > "$PROBE_LOG" 2>&1
             PROBE_STATUS=$?
             set -e
 
@@ -148,27 +161,25 @@ jobs:
             TCPDUMP_PID=""
 
             if [[ -s "$PCAP" ]]; then
-              echo "resolver=$RESOLVER pcap_bytes=$(wc -c < "$PCAP" | tr -d ' ')" | tee -a "$BUILD_LOG"
-              sudo tcpdump -nn -r "$PCAP" -c 20 2>/dev/null || true
+              echo "authority=$NS_HOST@$RESOLVER pcap_bytes=$(wc -c < "$PCAP" | tr -d ' ')" | tee -a "$BUILD_LOG"
             else
-              echo "resolver=$RESOLVER pcap=EMPTY" | tee -a "$BUILD_LOG"
+              echo "authority=$NS_HOST@$RESOLVER pcap=EMPTY" | tee -a "$BUILD_LOG"
             fi
-
             cat "$PROBE_LOG"
-            echo "resolver=$RESOLVER probe_exit=$PROBE_STATUS" | tee -a "$BUILD_LOG"
-            if [[ "$PROBE_STATUS" -eq 0 ]] &&
-               grep -Fq "ENGINEB_XQ_SMUX_SSH_BANNER_OK" "$PROBE_LOG"; then
-              echo "resolver=$RESOLVER c_live_nk_probe=PASS" | tee -a "$BUILD_LOG"
+            echo "authority=$NS_HOST@$RESOLVER probe_exit=$PROBE_STATUS" | tee -a "$BUILD_LOG"
+
+            if [[ "$PROBE_STATUS" -eq 0 ]] && grep -Fq "ENGINEB_XQ_SMUX_SSH_BANNER_OK" "$PROBE_LOG"; then
+              echo "authority=$NS_HOST@$RESOLVER c_live_nk_probe=PASS" | tee -a "$BUILD_LOG"
               OVERALL_PASS=true
-              break
+            else
+              echo "authority=$NS_HOST@$RESOLVER c_live_nk_probe=FAIL" | tee -a "$BUILD_LOG"
             fi
-            echo "resolver=$RESOLVER c_live_nk_probe=FAIL" | tee -a "$BUILD_LOG"
           done
 
           if [[ "$OVERALL_PASS" == "true" ]]; then
             echo "c_live_nk_probe=PASS" | tee -a "$BUILD_LOG"
           else
-            echo "c_live_nk_probe=FAIL on all tested resolvers" | tee -a "$BUILD_LOG"
+            echo "c_live_nk_probe=FAIL on all discovered authoritative servers" | tee -a "$BUILD_LOG"
             exit 1
           fi
 
@@ -176,7 +187,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: engineb-c-live-resolver-comparison
+          name: engineb-c-live-authoritative-dns
           path: ${{ runner.temp }}/engineb-c-live-nk/
           if-no-files-found: warn
           retention-days: 7
