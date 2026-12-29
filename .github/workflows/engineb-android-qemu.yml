@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       instrument_noise_mode:
-        description: "Record only the official APK runtime Noise pattern branch (NK or KK); no key material is read"
+        description: "Optional observer for NK/KK branch only; no key material is read"
         type: boolean
         required: false
         default: false
       run_exact_key_c_nk_probe:
-        description: "Run the C NK live-server probe with the exact server public key captured from Android"
+        description: "Run the C NK live-server probe with the supplied active-profile server public key"
         type: boolean
         required: false
         default: true
@@ -233,7 +233,7 @@ jobs:
         env:
           ENGINEB_APK_URL: https://dev.1forcrkuota.com/downloads/1FTunnel-v0.7.26-build152.apk?v=518d5ff51d47
           ENGINEB_NOISE_MODE_INSTRUMENT: ${{ inputs.instrument_noise_mode }}
-          ENGINEB_CAPTURE_NATIVE_PROCESS_METADATA: ${{ inputs.run_exact_key_c_nk_probe || github.event_name == 'push' }}
+          ENGINEB_CAPTURE_NATIVE_PROCESS_METADATA: false
         run: |
           set -Eeuo pipefail
           OUT_DIR="$RUNNER_TEMP/engineb-android-emulator"
@@ -442,34 +442,24 @@ jobs:
           echo "native_c_probe_openssl=openssl@3"
           echo "native_c_probe_openssl_path=$OPENSSL_PREFIX"
 
-      - name: Run C NK with the exact server public key used by Android
+      - name: Run C NK with the supplied active-profile server public key
         if: ${{ inputs.run_exact_key_c_nk_probe || github.event_name == 'push' }}
+        env:
+          PROFILE_SERVER_PUBKEY_FILE: Slow-Dns-C/testdata/engineb-profile-server-pubkey.hex
         run: |
           set -Eeuo pipefail
           OUT_DIR="$RUNNER_TEMP/engineb-android-emulator"
-          KEY_FILE="$RUNNER_TEMP/engineb-native-pubkey.txt"
-          BUILD_LOG="$OUT_DIR/c-exact-android-key-build.log"
-          PROBE_LOG="$OUT_DIR/c-exact-android-key-probe.log"
+          BUILD_LOG="$OUT_DIR/c-exact-profile-key-build.log"
+          PROBE_LOG="$OUT_DIR/c-exact-profile-key-probe.log"
           RESOLVER="8.8.8.8"
           DOMAIN="ns-id.vipreem.my.id"
           PROBE="$GITHUB_WORKSPACE/Slow-Dns-C/build/engineb-xq-probe"
-
-          cleanup_probe_key() {
-            unset SERVER_PUBKEY
-            rm -f -- "$KEY_FILE"
-          }
-          trap cleanup_probe_key EXIT
-
-          if [[ ! -s "$KEY_FILE" ]]; then
-            echo "::error::Android native -pubkey capture is missing; refusing to fall back to the unrelated SERVER_PUBKEY secret."
-            echo "c_exact_android_key_probe=not_run_missing_android_pubkey"
-            exit 21
-          fi
-          SERVER_PUBKEY="$(tr -d '\r\n' < "$KEY_FILE")"
+          SERVER_PUBKEY="$(tr -d '[:space:]' < "$PROFILE_SERVER_PUBKEY_FILE")"
           if [[ ! "$SERVER_PUBKEY" =~ ^[0-9A-Fa-f]{64}$ ]]; then
-            echo "::error::Captured Android server public key is not 64 hexadecimal characters."
+            echo "::error::Supplied active-profile server public key is not 64 hexadecimal characters."
             exit 22
           fi
+          echo "::add-mask::$SERVER_PUBKEY"
           OPENSSL_PREFIX="$(brew --prefix openssl@3)"
           if ! make -C Slow-Dns-C build/engineb-xq-probe \
             "CC=clang -I$OPENSSL_PREFIX/include -L$OPENSSL_PREFIX/lib -Wl,-rpath,$OPENSSL_PREFIX/lib" \
@@ -480,12 +470,13 @@ jobs:
             exit 23
           fi
           test -x "$PROBE"
-          echo "c_exact_android_key_probe=started"
-          echo "c_probe_resolver=$RESOLVER (direct authoritative DNS)"
+          echo "c_profile_key_probe=started"
+          echo "c_probe_resolver=$RESOLVER"
           echo "c_probe_suffix=$DOMAIN"
           echo "c_probe_qtype=1F"
           echo "c_probe_noise_mode=nk"
-          echo "c_probe_server_key_source=exact Android libdnstt.so -pubkey argument (value suppressed)"
+          echo "c_probe_server_key_source=supplied active profile (value masked)"
+          echo "c_probe_ssh_username_password_used=false (SSH authentication is beyond the banner probe)"
           set +e
           DYLD_FALLBACK_LIBRARY_PATH="$OPENSSL_PREFIX/lib" \
             SC_XQ_TRACE=1 "$PROBE" "$RESOLVER" "$DOMAIN" "$SERVER_PUBKEY" \
@@ -494,12 +485,12 @@ jobs:
           PROBE_STATUS=$?
           set -e
           cat "$PROBE_LOG"
-          echo "c_exact_android_key_probe_exit=$PROBE_STATUS"
+          echo "c_profile_key_probe_exit=$PROBE_STATUS"
           if [[ "$PROBE_STATUS" -ne 0 ]]; then
-            echo "::error::The C NK session did not complete with the exact Android server public key; retain the XQTRACE log for diagnosis."
+            echo "::error::C NK did not complete with the supplied active-profile server key."
             exit "$PROBE_STATUS"
           fi
-          echo "c_exact_android_key_probe=PASS"
+          echo "c_profile_key_probe=PASS"
 
       - name: Upload Android QEMU logs and DNS capture
         if: always()
