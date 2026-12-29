@@ -1655,3 +1655,17 @@ Run #84 attempt 1 ended with the same queue-shaped record seen in Run #83 attemp
 
 
 Run #84 attempt 2 also ended with conclusion cancelled. The full attempt-specific job record confirms runner_id=0, runner_name empty, and steps=[]; the job was created and completed without a hosted runner ever being assigned. No artifact exists. The job log endpoint returned BlobNotFound. Thus neither attempt 1 nor attempt 2 executed the child-gating observer or its syntax preflight. This is a GitHub Actions runner-queue termination, not a child-gating code failure. The same no-runner pattern has now occurred on both attempts of Run #84; do not keep retrying this queued job indefinitely. Retain the child-gating code as unvalidated and do not change protocol C based on this result.
+
+
+### Frida callback dispatch correction — 2026-12-29
+
+Frida's official Python child-gating example confirms that `child-added` is a `Device` signal and that `Session.enable_child_gating()` holds new children until they are resumed. The example schedules child instrumentation outside the signal callback. This confirms the existing `device.on("child-added", ...)` registration was correct; changing the signal name would have been the wrong fix.
+
+The observer previously performed synchronous `device.attach()` work directly inside the `spawn-added` and `child-added` callbacks. It now snapshots only PID/path/origin metadata in those callbacks and schedules attach/resume work on a single worker. Initial enumeration and recurring process polling enqueue into that same worker, preventing concurrent attach attempts for the same target PID. During shutdown, event handlers are detached and queued worker work is drained before gating is disabled and sessions are detached. The fail-open callback path resumes a gated child if a callback arrives during worker shutdown.
+
+- Observer change: commit [6559cc35a12bd89dd45fdd43f13a30cde7e98ae1](https://github.com/winpotatoaja/slowdnsC/commit/6559cc35a12bd89dd45fdd43f13a30cde7e98ae1).
+- Added a real local Frida fork/exec child-gating smoke harness at `.github/scripts/frida-child-gating-smoke.py` (commit [a71ebcde5d5a4ff3eb78a1fd3b2b7e7fb8513552](https://github.com/winpotatoaja/slowdnsC/commit/a71ebcde5d5a4ff3eb78a1fd3b2b7e7fb8513552)).
+- Added a Linux `ubuntu-24.04` smoke workflow pinned to Frida 17.32.3. It was triggered once by a path-filtered push and immediately restored to `workflow_dispatch` only. Workflow definition is at [frida-child-gating-smoke.yml](https://github.com/winpotatoaja/slowdnsC/blob/main/.github/workflows/frida-child-gating-smoke.yml).
+- Smoke run [#52433014628](https://github.com/winpotatoaja/slowdnsC/actions/runs/52433014628) was `in_progress` at the time this note was written; no PASS/FAIL result is claimed.
+
+This Linux smoke validates local Frida child-event/worker attach-resume semantics only. It does not prove that Android's Engine B helper will be delivered through the same child event, and it does not establish the APK's NK/KK selection. The next Android observer capture remains gated on a successful smoke result and availability of a runner; the repeated Run #84 no-runner cancellation must not be misreported as an observer failure. No production C source or XQ/Noise protocol behavior was changed.
