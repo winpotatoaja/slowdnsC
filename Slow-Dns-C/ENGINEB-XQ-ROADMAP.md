@@ -1793,7 +1793,7 @@ Additional offline reconstruction of the raw PCAP confirms:
 - All 1,201 successful SVCB 0xff00 values parse as valid XQ packets. Response flag counts: ACK/control=816, DATA=272, SACK=106, DATA|SACK=2, DATA|STATE=5.
 - Client-to-server DATA reassembly: sequences 0..549, 550 unique payloads, 26 duplicates/retransmissions, zero gaps, zero conflicting duplicate payloads; 35,685-byte stream, 172 complete 2-byte big-endian length-prefixed records.
 - Server-to-client DATA reassembly: sequences 0..276, 277 unique payloads, 2 duplicates, zero gaps, zero conflicting duplicate payloads; 50,186-byte stream, 148 complete records. Both streams are fully consumed by the record parser with no partial/trailing bytes.
-- The first record body in each direction is 48 bytes. The client and server each transmit the length prefix 00 30 and the 48-byte body as separate XQ DATA segments. This strongly indicates a two-message Noise_NK handshake; it remains a wire-format inference because neither Frida mode hook fired.
+- The first record body in each direction is 48 bytes. The client and server each transmit the length prefix 00 30 and the 48-byte body as separate XQ DATA segments. This size is compatible with both Noise_NK and Noise_KK and does not identify the selected pattern; neither Frida mode hook fired.
 
 Parity review of current C source:
 - xq_carrier.c, xq_dns_query.c, xq_dns_response.c, and xq_packet.c already match the live wire layouts. In particular the SVCB decoder key 65280/root-target/raw-length handling matches all 1,201 successful answers.
@@ -1950,3 +1950,31 @@ This is a protocol-level result, not a build or Android-emulator failure. It loc
 The comparison reference is Run #90, [#52496250394](https://github.com/winpotatoaja/slowdnsC/actions/runs/52496250394), where the official Android app using this active profile and the same `8.8.8.8` / `ns-id.vipreem.my.id` / QTYPE64 carrier completed SSH and VPN readiness. Its PCAP recorded 1,216 outgoing tunnel queries, 1,201 successful SVCB responses carrying private SvcParam 65280, and fully reassembled bidirectional XQ DATA streams with no gaps. The Noise NK/KK mode remains unknown because the optional branch hooks did not fire. The APK inspection evidence that the app uses KK when its AppLock identity is present remains a hypothesis relevant to this discrepancy, not proof that Run #90 used KK.
 
 Do not repeat an unchanged NK test, alter already parity-confirmed DNS/XQ codecs without evidence, capture/extract the app's private identity, or contact a server operator. The next step is independent review of the Run #90 PCAP conclusions, Run #98 XQTRACE, Noise pattern requirements, and C implementation to identify one discriminating client-side explanation/experiment before further edits.
+
+### Run #90 vs Run #98 — startup scheduling/gate mismatch found in offline audit (2026-12-30)
+
+The Run #90 PCAP and Run #98 C XQTRACE show a major difference that the first Gemini review did not account for.
+
+**Official Android, Run #90:**
+- CONTROL query DNS ID 34269 at 10:10:32.923921 (74 DNS bytes).
+- DATA seq=0, prefix 00 30, DNS ID 34270 at 10:10:33.105216 (80 DNS bytes).
+- DATA seq=1, 48-byte M1, DNS ID 34271 at 10:10:33.105281 (155 DNS bytes).
+- The seq=1 query was sent only 65 microseconds after seq=0.
+- The CONTROL response did not arrive until 10:10:33.233293, after both DATA queries had already been sent.
+- Responses for the first DATA pair arrived at 10:10:33.312485 (server DATA seq=1, 48-byte M2) and 10:10:33.312541 (server DATA seq=0, prefix 00 30).
+
+Therefore Android pipelines the initial control and the two DATA writes: it does not wait for the control response before sending seq=0/seq=1, and it does not wait for the seq=0 ACK before sending seq=1.
+
+**C, Run #98:**
+- CONTROL query was sent, then C waited for its response and only then opened its DATA gate.
+- DATA seq=0 was sent at monotonic time 298964274863 and its DNS response arrived at 299415657283.
+- DATA seq=1 was not sent until 299415742623: approximately 451.468 ms after seq=0, and about 85 microseconds after the seq=0 response.
+- No XQTRACE RX_UDP entry exists for DNS ID 3 (the original seq=1 request). The socket reader logs raw UDP datagrams before DNS ID correlation, so the artifact contains no evidence that any UDP response for that request reached this C socket. The later tail-probe DNS ID 4 received an XQ REJECT response.
+
+The current source explicitly waits for the startup CONTROL response before releasing outbound DATA (src/xq_tunnel.c, sender pump around the !gate_open branch). Its current scheduler also emits the prefix and body in two separate write pump opportunities. The actual Android PCAP contradicts the source comment that the official app waits for the CONTROL response before sending the prefix.
+
+This timing/gating discrepancy is a strong alternative explanation for the live REJECT and must be tested before concluding strict AppLock/KK policy. In particular, the C client leaves roughly 451 ms between the Noise length prefix and its body, while Android sends the body 65 microseconds after the prefix. A server waiting to complete a length-prefixed Noise record could treat these schedules differently. This is a hypothesis supported by timing evidence, not proof of a server read timeout.
+
+**Next discriminating client-side experiment:** change only the startup scheduling to match Run #90: issue CONTROL first, then transmit DATA seq=0 and seq=1 back-to-back without waiting for the CONTROL response or seq=0 ACK. Preserve QTYPE/SVCB, carrier bytes, prefix/body framing, Noise_NK, and the supplied responder key. Capture a C-side UDP PCAP or equivalent raw-query/response trace for this one integrated run. If the server returns M2, the earlier rejection was caused by launch scheduling/gating rather than a required KK identity. If it still rejects, the strict-NK/AppLock or responder-key hypothesis becomes stronger. Do not extract the app's client private identity and do not repeat the unchanged NK probe.
+
+A separate observed non-match is the DNS transaction-ID initial value: Android began at 34269 (carrier mask seeds 0xdd, 0xde, 0xdf); C Run #98 began at IDs 1, 2, 3 (seeds 0x01, 0x02, 0x03) because t->dns_id starts at zero. This should be randomized for Android parity, but the timing/gate change is the primary discriminator.
