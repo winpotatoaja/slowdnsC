@@ -159,7 +159,7 @@ jobs:
           abi.type=x86_64
           hw.cpu.arch=x86_64
           hw.ramSize=4096
-          hw.cpu.ncore=2
+          hw.cpu.ncore=4
           disk.dataPartition.size=8G
           hw.lcd.width=720
           hw.lcd.height=1600
@@ -265,9 +265,9 @@ jobs:
           echo "gpu_backend=swiftshader_indirect"
           HOST_CORES="$(sysctl -n hw.ncpu 2>/dev/null || echo 2)"
           case "$HOST_CORES" in ''|*[!0-9]*) HOST_CORES=2 ;; esac
-          # The hosted Intel runner exposes four logical CPUs. Keep two free
-          # for the macOS host, ADB, capture, and emulator device services.
-          EMU_CORES=2
+          # Run the guest with the full four-vCPU allocation used in Run 95.
+          # Two vCPUs caused repeated Android process-start ANRs and vold resets.
+          EMU_CORES=4
           echo "emulator_host_logical_cpus=$HOST_CORES"
           echo "android_guest_vcpus=$EMU_CORES"
           # Use only the AOSP vold virtual disk for AdoptableHostTest-style storage.
