@@ -1,0 +1,42 @@
+name: Frida child gating compatibility smoke
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/scripts/frida-child-gating-smoke.py"
+      - ".github/workflows/frida-child-gating-smoke.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  child-gating-smoke:
+    name: Verify Frida child-added callback and worker attach/resume
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned Frida client
+        run: |
+          python -m pip install --disable-pip-version-check --no-cache-dir "frida==17.32.3"
+          python -c 'import frida; print("frida_version="+frida.__version__); assert frida.__version__ == "17.32.3"'
+
+      - name: Run real local fork/exec child-gating smoke
+        run: |
+          python .github/scripts/frida-child-gating-smoke.py
+
+      - name: Validate observer sources
+        run: |
+          python -m py_compile \
+            .github/scripts/engineb-noise-mode-instrument.py \
+            .github/scripts/frida-child-gating-smoke.py
+          node --check .github/scripts/engineb-noise-mode-hook.js
