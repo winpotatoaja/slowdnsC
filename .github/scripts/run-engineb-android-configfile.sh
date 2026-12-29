@@ -1976,6 +1976,25 @@ LOGCAT_DUMPED=false
 echo "android_logcat_capture=all_buffers_ringbuffer_16m"
 adb_bounded 10 shell pidof com.oneftunnel.app > "$OUT_DIR/engineb-app-pid.txt" 2>/dev/null || true
 
+# Start the ACTION_VIEW import from a stopped app process. The app was
+# previously opened for first-run language selection and logging; sending
+# ACTION_VIEW while that MainActivity remains alive creates a second instance.
+# A clean process avoids carrying a possibly blocked activity into the import.
+adb_bounded 10 shell am force-stop com.oneftunnel.app
+APP_PID_AFTER_FORCE_STOP=""
+for attempt in $(seq 1 10); do
+  APP_PID_AFTER_FORCE_STOP="$(adb_bounded 6 shell pidof com.oneftunnel.app 2>/dev/null | tr -d '\r' || true)"
+  [[ -z "$APP_PID_AFTER_FORCE_STOP" ]] && break
+  sleep 1
+done
+if [[ -n "$APP_PID_AFTER_FORCE_STOP" ]]; then
+  echo "native_backup_preimport_process_stopped=false"
+  echo "native_backup_preimport_remaining_pid=$APP_PID_AFTER_FORCE_STOP"
+  echo "::error::1FTunnel process remained alive after force-stop; refusing to start a duplicate import activity."
+  exit 11
+fi
+echo "native_backup_preimport_process_stopped=true"
+
 # This is the exact successful import mechanism from run #18. Do not navigate
 # through Config/DocumentsUI here: ACTION_VIEW hands the private backup URI to
 # the official app parser, and EXTRA_STREAM provides the same URI a second way.
@@ -2008,6 +2027,11 @@ for attempt in $(seq 1 18); do
     IMPORT_ANR_WAIT_COUNT=$((IMPORT_ANR_WAIT_COUNT + 1))
     echo "android_anr_during_native_import=true attempt=$IMPORT_ANR_WAIT_COUNT"
     adb_bounded 20 shell dumpsys activity lastanr > "$OUT_DIR/native-import-last-anr-$IMPORT_ANR_WAIT_COUNT.txt" 2>&1 || true
+    if [[ "$IMPORT_ANR_WAIT_COUNT" -gt 1 ]]; then
+      echo "native_import_anr_persisted_after_wait=true"
+      collect_import_ui_diagnostics
+      break
+    fi
     if ui_tap id 'android:id/aerr_wait' native-backup-import-result; then
       echo "native_import_anr_wait_selected=true"
       sleep 10
