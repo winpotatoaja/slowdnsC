@@ -110,7 +110,7 @@ jobs:
           echo "== existing Android SDK launcher =="
           file "$ANDROID_HOME/emulator/emulator" 2>/dev/null || true
 
-      - name: Install Android Emulator and API 35 Google APIs x86_64 image
+      - name: Install stable Android Emulator and API 35 Google APIs x86_64 image
         run: |
           set -euo pipefail
           OUT_DIR="$RUNNER_TEMP/engineb-android-emulator"
@@ -132,13 +132,13 @@ jobs:
           # the step fail under pipefail despite a successful package install.
           ANSWERS="$RUNNER_TEMP/sdkmanager-license-answers.txt"
           for _ in $(seq 1 100); do echo y; done > "$ANSWERS"
-          SDK_LOG="$OUT_DIR/sdkmanager-preview-install.log"
-          if ! "$SDKMANAGER" --sdk_root="$NEW_SDK" --channel=3 \
-            "emulators;latest" \
+          SDK_LOG="$OUT_DIR/sdkmanager-stable-install.log"
+          if ! "$SDKMANAGER" --sdk_root="$NEW_SDK" --channel=0 \
+            "emulator" \
             "platform-tools" \
             "system-images;android-35;google_apis;x86_64" < "$ANSWERS" > "$SDK_LOG" 2>&1; then
             cat "$SDK_LOG"
-            echo "::error::Android SDK Preview package installation failed."
+            echo "::error::Stable Android Emulator SDK package installation failed."
             exit 3
           fi
           cat "$SDK_LOG"
@@ -169,7 +169,7 @@ jobs:
           # directory layout. Android SDK packages may expose emulator under
           # emulator/ or emulators/latest/ depending on package revision.
           EMULATOR_BIN=""
-          for candidate in "$NEW_SDK/emulators/latest/emulator" "$NEW_SDK/emulator/emulator"; do
+          for candidate in "$NEW_SDK/emulator/emulator" "$NEW_SDK/emulators/latest/emulator"; do
             if [ -x "$candidate" ]; then EMULATOR_BIN="$candidate"; break; fi
           done
           if [ -z "$EMULATOR_BIN" ]; then
@@ -237,7 +237,7 @@ jobs:
           set -Eeuo pipefail
           OUT_DIR="$RUNNER_TEMP/engineb-android-emulator"
           mkdir -p "$OUT_DIR"
-          EMULATOR="${EMULATOR_BIN:-$ANDROID_HOME/emulators/latest/emulator}"
+          EMULATOR="${EMULATOR_BIN:-$ANDROID_HOME/emulator/emulator}"
           QEMU="${QEMU_BIN:-$(find "$ANDROID_HOME" -type f -name qemu-system-x86_64 -perm -111 -print -quit)}"
           ADB="$ANDROID_HOME/platform-tools/adb"
           if [ ! -x "$EMULATOR" ] || [ ! -x "$QEMU" ] || [ ! -x "$ADB" ]; then
@@ -324,7 +324,7 @@ jobs:
               break
             fi
             if ! kill -0 "$EMULATOR_PID" 2>/dev/null; then
-              echo "::error::Android Emulator Preview exited before ADB registered the device."
+              echo "::error::Android Emulator exited before ADB registered the device."
               break
             fi
             if (( attempt % 15 == 0 )); then
@@ -394,7 +394,7 @@ jobs:
               break
             fi
             if ! kill -0 "$EMULATOR_PID" 2>/dev/null; then
-              echo "::error::Android Emulator Preview exited during guest boot."
+              echo "::error::Android Emulator exited during guest boot."
               break
             fi
             if (( attempt % 15 == 0 )); then
