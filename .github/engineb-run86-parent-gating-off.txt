@@ -1,1 +1,0 @@
-One-shot Engine B capture with parent child-gating disabled; worker queue and global spawn-gating remain enabled.
