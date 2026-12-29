@@ -1,6 +1,9 @@
 name: Engine B Android accelerated x86_64 emulator capture
 
 on:
+  push:
+    paths:
+      - '.github/workflow-triggers/run96-explicit-native-bridge.marker'
   workflow_dispatch:
     inputs:
       instrument_noise_mode:
