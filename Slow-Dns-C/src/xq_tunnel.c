@@ -139,6 +139,7 @@ struct sd_xq_tunnel {
     uint64_t next_sender_pump_ns;
     uint64_t pending_send_work;
     int sender_pump_wakeup;
+    int startup_control_sent;
     int gate_open;
     int diagnostic_single_flight;
     int diagnostic_trace;
@@ -2295,9 +2296,9 @@ static void *sd_xq_tunnel_pump_main(void *context) {
          * waits for that response before releasing stream DATA, so it is a
          * known startup-scheduling mismatch under investigation.
          */
-        if (run_sender && first_pass_budget != 0u && !t->gate_open &&
-            t->outbound_head != NULL && active_requests == 0u &&
-            sd_xq_pipeline_can_transmit(t)) {
+        if (run_sender && first_pass_budget != 0u &&
+            !t->startup_control_sent && t->outbound_head != NULL &&
+            active_requests == 0u && sd_xq_pipeline_can_transmit(t)) {
             int control_result =
                 sd_xq_pipeline_send_control(t, t->timeout_ms);
             if (control_result != 0) {
@@ -2305,18 +2306,23 @@ static void *sd_xq_tunnel_pump_main(void *context) {
                 pthread_mutex_unlock(&t->io_lock);
                 break;
             }
+            t->startup_control_sent = 1;
             --first_pass_budget;
             sd_xq_tunnel_note_pump_send(&work_credits,
                                         &baseline_send_available);
             if (work_credits != 0u)
                 sd_xq_tunnel_add_pending_send_work(t, work_credits);
-            sd_xq_tunnel_complete_write_locked(t, write_request_target);
+            /*
+             * Do not complete the waiting stream write here: its first DATA
+             * chunk is still queued. Keeping the request outstanding makes
+             * the next pump pass send seq=0 immediately after CONTROL.
+             */
             pthread_mutex_unlock(&t->io_lock);
             continue;
         }
 
-        if (run_sender && first_pass_budget != 0u && t->gate_open &&
-            sd_xq_pipeline_can_transmit(t)) {
+        if (run_sender && first_pass_budget != 0u &&
+            t->startup_control_sent && sd_xq_pipeline_can_transmit(t)) {
         /* Native nextWithLimit services FIFO SACK-loss candidates first. */
         for (i = 0u; i < t->tx_item_capacity &&
                     first_pass_budget != 0u; ++i) {
@@ -2745,7 +2751,10 @@ sd_xq_tunnel *sd_xq_tunnel_open(const char *resolvers_csv,
     t->opened_at_ns = sd_xq_now_ns();
     t->last_answer_at_ns = 0u;
     t->packet_counter = 0u;
-    t->dns_id = 0u;
+    if (RAND_bytes((uint8_t *)&t->dns_id, sizeof(t->dns_id)) != 1) {
+        sd_xq_set_error(t, "could not randomize initial Engine B DNS transaction ID");
+        goto fail;
+    }
 
     t->tx_item_capacity = t->sender.window_size;
     t->tx_items = (sd_xq_runtime_tx *)calloc(
