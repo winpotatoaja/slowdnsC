@@ -123,6 +123,13 @@ def main() -> int:
                     append_status(status_path, "hooks_installed", "true")
                 else:
                     append_status(status_path, "hooks_installed", "false")
+            elif event == "module_observer_installed":
+                append_status(status_path, "module_observer_installed", "true")
+            elif event == "module_observer_error":
+                detail = " ".join(str(payload.get("description", "unknown")).split())[:180]
+                append_status(status_path, "module_observer_error", detail)
+            elif event == "module_waiting":
+                append_status(status_path, "module_waiting_for_load", "true")
             elif event == "hook_install_error":
                 hook_name = str(payload.get("hook", "unknown"))
                 detail = " ".join(str(payload.get("description", "unknown")).split())[:240]
@@ -416,11 +423,21 @@ def main() -> int:
                 pass
 
     def attach_parent_process(pid: int) -> None:
-        # The app process is stable before Connect. Child gating lets Frida
-        # stop its helper at the fork/exec boundary, before process polling
-        # races a short-lived native helper.
-        session = None
+        # libdnstt.so is an Android shared library loaded into the app process,
+        # not normally a process whose name is "libdnstt.so". Attach the hook
+        # agent to the app now; its ModuleObserver will install the safe VA
+        # hooks when the native library is loaded after Connect.
         append_status(status_path, "parent_process_pid", pid)
+        attach_target(
+            pid,
+            "com.oneftunnel.app",
+            resume_after_attach=False,
+            discovery_source="parent-process",
+        )
+
+        # Retain child gating as a fallback for builds that exec a separate
+        # native helper instead of loading libdnstt.so in the app process.
+        session = None
         try:
             session = device.attach(pid)
             session.enable_child_gating()
