@@ -1,4 +1,4 @@
-name: Engine B C live NK probe with supplied profile server key
+name: Engine B C live NK probe with supplied active profile server key
 
 on:
   workflow_dispatch:
@@ -6,12 +6,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: engineb-c-live-profile-key-probe
+  group: engineb-c-live-nsid-profile-key-probe
   cancel-in-progress: false
 
 jobs:
   c-live-nk:
-    name: Build C runtime and probe Engine B NK with profile slowdnskey
+    name: Build C runtime and probe Engine B NK with active profile server key
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -31,7 +31,7 @@ jobs:
           set -Eeuo pipefail
           make -C Slow-Dns-C build/engineb-xq-probe
 
-      - name: Run C NK using the supplied profile slowdnskey
+      - name: Run C NK using the supplied active-profile server public key
         env:
           PROFILE_SERVER_PUBKEY_FILE: Slow-Dns-C/testdata/engineb-profile-server-pubkey.hex
         run: |
@@ -40,10 +40,10 @@ jobs:
           mkdir -p "$OUT_DIR"
           BUILD_LOG="$OUT_DIR/build-info.txt"
           PROBE_LOG="$OUT_DIR/c-live-nk-probe.log"
-          KEY_FILE="$RUNNER_TEMP/engineb-profile-server-pubkey.txt"
+          KEY_FILE="$RUNNER_TEMP/engineb-active-profile-server-pubkey.txt"
           PROBE="$GITHUB_WORKSPACE/Slow-Dns-C/build/engineb-xq-probe"
-          RESOLVER="129.226.95.101"
-          DOMAIN="ns-sgt.vipreem.my.id"
+          RESOLVER="8.8.8.8"
+          DOMAIN="ns-id.vipreem.my.id"
 
           cleanup() {
             unset SERVER_PUBKEY
@@ -54,7 +54,7 @@ jobs:
           test -s "$PROFILE_SERVER_PUBKEY_FILE"
           SERVER_PUBKEY="$(tr -d '[:space:]' < "$PROFILE_SERVER_PUBKEY_FILE")"
           if [[ ! "$SERVER_PUBKEY" =~ ^[0-9A-Fa-f]{64}$ ]]; then
-            echo "::error::Profile slowdnskey is not exactly 64 hexadecimal characters."
+            echo "::error::Active profile server public key is not exactly 64 hexadecimal characters."
             exit 21
           fi
           echo "::add-mask::$SERVER_PUBKEY"
@@ -63,15 +63,15 @@ jobs:
 
           {
             echo "probe=Engine B native C live NK"
-            echo "server_key_source=profile slowdnskey supplied by user"
-            echo "server_key_format=64-hex (value suppressed)"
-            echo "resolver=$RESOLVER (direct authoritative DNS)"
+            echo "server_key_source=public key supplied in current active profile"
+            echo "server_key_format=64-hex (value masked)"
+            echo "resolver=$RESOLVER (Google Public DNS recursive resolver)"
             echo "slowdns_suffix=$DOMAIN"
             echo "qtype=1F/SVCB"
             echo "paths=1"
             echo "noise_mode=nk"
             echo "noise_timeout_ms=20000"
-            echo "ssh_username_password_used=false"
+            echo "ssh_username_password_used=false (this probe ends at SSH identification banner, before SSH authentication)"
           } | tee "$BUILD_LOG"
 
           test -x "$PROBE"
@@ -90,6 +90,9 @@ jobs:
             echo "c_live_nk_probe=PASS" | tee -a "$BUILD_LOG"
           else
             echo "c_live_nk_probe=FAIL" | tee -a "$BUILD_LOG"
+            if [[ "$PROBE_STATUS" -eq 0 ]]; then
+              exit 24
+            fi
             exit "$PROBE_STATUS"
           fi
 
@@ -97,7 +100,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: engineb-c-live-nk-profile-key
+          name: engineb-c-live-active-profile-key
           path: ${{ runner.temp }}/engineb-c-live-nk/
           if-no-files-found: warn
           retention-days: 7
