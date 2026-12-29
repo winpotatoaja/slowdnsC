@@ -1913,3 +1913,20 @@ A comparison with Run [#52496250394](https://github.com/winpotatoaja/slowdnsC/ac
 - Keep the production C transport, DNS carrier, XQ codec, and Noise implementation unchanged.
 
 Run #97 will re-run the integrated capture and exact-key C NK probe. The meaningful result remains the Engine B DNS/XQ/Noise exchange and the C probe's SSH identification over smux, not merely a successful Actions job.
+
+
+### Run #97 — Android guest did not reach boot-complete; remove runtime pubkey capture (2026-12-30)
+
+Run [#52549391516](https://github.com/winpotatoaja/slowdnsC/actions/runs/52549391516), job `162587443283`, passed Intel macOS/HVF preflight, stable Emulator SDK installation, and Android API 35 x86_64 image setup. ADB initially registered the emulator, but `sys.boot_completed` never reached `1`. The watchdog-setting diagnostic repeatedly returned `Can't find service: settings`; the final ADB device state was `offline`, and the guest kernel log showed failed Binder transactions to the system-server process before shutdown. The helper stopped at guest boot and skipped APK install, profile import, DNS capture, and C NK. No conclusion about the Engine B account or C protocol can be drawn from this run.
+
+Correction: the Run #97 artifact does not support the earlier suggestion that adopted storage reset was its cause. That storage-reset diagnosis belonged to Run #96. Run #97's supported finding is Android framework/guest boot instability; its root trigger is still unproven.
+
+The workflow no longer needs runtime public-key capture. The user supplied the current 64-hex server public key directly, and comparison showed it differed from the old test fixture. The fixture `Slow-Dns-C/testdata/engineb-profile-server-pubkey.hex` has been refreshed with the supplied public key. The Android workflow now disables native-process metadata capture and, when its optional C step is run, reads the supplied fixture instead of collecting `-pubkey` from the app process.
+
+### Run #98 — direct C-only NK probe against the supplied active profile (2026-12-30)
+
+To avoid making C validation depend on the unstable Android guest, the dedicated C live-profile workflow now uses the supplied profile server public key, suffix `ns-id.vipreem.my.id`, resolver `8.8.8.8`, QTYPE label `1F` (SVCB/QTYPE 64), one XQ path, and Noise NK. It builds `build/engineb-xq-probe` on Ubuntu and checks Noise authentication, smux stream creation, and the returned SSH identification banner.
+
+This probe deliberately does not use the SSH username/password: the current executable stops at the SSH identification banner and does not implement SSH user authentication or a full local TCP forwarding runtime. Credentials must not be embedded in workflow YAML, fixtures, or logs. The next gate after Noise+smux is implementing/running a real SSH client through the smux stream; only that stage can test username/password authentication.
+
+Run [#52571591143](https://github.com/winpotatoaja/slowdnsC/actions/runs/52571591143), job `162664838440`, was triggered through a one-shot marker and the workflow was immediately restored to `workflow_dispatch` only; the marker was deleted. At the latest inspection, checkout had passed and native build dependency installation was in progress. No protocol result is available yet.
