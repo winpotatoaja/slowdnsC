@@ -2,10 +2,6 @@ name: Engine B Android QEMU emulator capture
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - ".github/engineb-run85-child-gating-validation.txt"
     inputs:
       instrument_noise_mode:
         description: "Record only the official APK runtime Noise pattern branch (NK or KK); no key material is read"
@@ -27,7 +23,7 @@ concurrency:
 jobs:
   android-qemu:
     name: Boot Android API 35 ARM64 with QEMU 11 TCG and adopted app storage
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 180
     steps:
       - name: Checkout
