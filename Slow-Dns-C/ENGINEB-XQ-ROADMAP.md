@@ -1780,3 +1780,23 @@ This is the first captured live session in this workstream that proves the offic
 - No production C source or protocol implementation changed as part of Run #90.
 
 Next implementation work should use this PCAP and the matching installed `libdnstt.so` as the live reference for the C DNS carrier/SVCB parser and XQ request/response framing. Keep the NK/KK selection and end-to-end C parity probe as separate unresolved gates; do not treat the successful Android session alone as proof that the C runtime is complete.
+
+
+### Run #90 — detailed live PCAP to C wire-format parity (2026-12-29)
+
+The full report is committed as [ENGINEB-RUN90-PCAP-ANALYSIS.md](ENGINEB-RUN90-PCAP-ANALYSIS.md) in commit [8e1c95e](https://github.com/winpotatoaja/slowdnsC/commit/8e1c95e4afc235a0c511e5d2afcdbd67593fd02a).
+
+Additional offline reconstruction of the raw PCAP confirms:
+- All 1,216 QTYPE 64 query QNAME payloads Base32-decode; each has the same 8-byte client-ID prefix and its following seed byte equals the low octet of the DNS transaction ID.
+- Reversing the existing C SplitMix64 mask algorithm using that seed yields a structurally valid XQ packet for all 1,216 queries. Query counters are unique 1..1216; ordering in packet capture includes nine adjacent inversions, while ordering by DNS transaction ID is strictly monotonic.
+- Query XQ flag counts: COUNTER=568, DATA|COUNTER=575, SACK|COUNTER=72, DATA|SACK|COUNTER=1.
+- All 1,201 successful SVCB 0xff00 values parse as valid XQ packets. Response flag counts: ACK/control=816, DATA=272, SACK=106, DATA|SACK=2, DATA|STATE=5.
+- Client-to-server DATA reassembly: sequences 0..549, 550 unique payloads, 26 duplicates/retransmissions, zero gaps, zero conflicting duplicate payloads; 35,685-byte stream, 172 complete 2-byte big-endian length-prefixed records.
+- Server-to-client DATA reassembly: sequences 0..276, 277 unique payloads, 2 duplicates, zero gaps, zero conflicting duplicate payloads; 50,186-byte stream, 148 complete records. Both streams are fully consumed by the record parser with no partial/trailing bytes.
+- The first record body in each direction is 48 bytes. The client and server each transmit the length prefix 00 30 and the 48-byte body as separate XQ DATA segments. This strongly indicates a two-message Noise_NK handshake; it remains a wire-format inference because neither Frida mode hook fired.
+
+Parity review of current C source:
+- xq_carrier.c, xq_dns_query.c, xq_dns_response.c, and xq_packet.c already match the live wire layouts. In particular the SVCB decoder key 65280/root-target/raw-length handling matches all 1,201 successful answers.
+- No production C change is justified for these four wire codecs from Run #90; avoid rewriting already matching code.
+- Remaining engineering focus is sender/receiver scheduling under real out-of-order deliveries, repeated sends, SACK and unanswered queries, then a real C NK handshake against the same live endpoint.
+- Before the C parity workflow is used for this profile, correct its stale probe resolver/suffix to 8.8.8.8 / ns-id.vipreem.my.id. The exact native -pubkey capture is server public-key material only; do not capture or inspect the app's private client identity.
