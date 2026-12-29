@@ -9,10 +9,10 @@ on:
         required: false
         default: true
       run_exact_key_c_nk_probe:
-        description: "Optional separate C NK probe using the exact server public key captured from Android"
+        description: "Run the C NK live-server probe with the exact server public key captured from Android"
         type: boolean
         required: false
-        default: false
+        default: true
 permissions:
   contents: read
 
@@ -23,7 +23,7 @@ concurrency:
 jobs:
   android-qemu:
     name: Boot Android API 35 ARM64 with QEMU 11 TCG and adopted app storage
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 180
     steps:
       - name: Checkout
@@ -227,7 +227,7 @@ jobs:
           ENGINEB_APK_URL: https://dev.1forcrkuota.com/downloads/1FTunnel-v0.7.26-build152.apk?v=518d5ff51d47
           ANDROID_I_WANT_MY_TCG: "yes"
           ENGINEB_NOISE_MODE_INSTRUMENT: ${{ github.event_name == 'push' || inputs.instrument_noise_mode }}
-          ENGINEB_CAPTURE_NATIVE_PROCESS_METADATA: ${{ inputs.run_exact_key_c_nk_probe }}
+          ENGINEB_CAPTURE_NATIVE_PROCESS_METADATA: ${{ inputs.run_exact_key_c_nk_probe || github.event_name == 'push' }}
         run: |
           set -Eeuo pipefail
           OUT_DIR="$RUNNER_TEMP/engineb-android-emulator"
@@ -418,7 +418,7 @@ jobs:
           bash .github/scripts/run-engineb-android-configfile.sh
 
       - name: Install OpenSSL for the native C parity probe
-        if: ${{ inputs.run_exact_key_c_nk_probe }}
+        if: ${{ inputs.run_exact_key_c_nk_probe || github.event_name == 'push' }}
         run: |
           set -Eeuo pipefail
           if ! brew list --versions openssl@3 >/dev/null 2>&1; then
@@ -438,8 +438,8 @@ jobs:
           KEY_FILE="$RUNNER_TEMP/engineb-native-pubkey.txt"
           BUILD_LOG="$OUT_DIR/c-exact-android-key-build.log"
           PROBE_LOG="$OUT_DIR/c-exact-android-key-probe.log"
-          RESOLVER="129.226.95.101"
-          DOMAIN="ns-sgt.vipreem.my.id"
+          RESOLVER="8.8.8.8"
+          DOMAIN="ns-id.vipreem.my.id"
           PROBE="$GITHUB_WORKSPACE/Slow-Dns-C/build/engineb-xq-probe"
 
           cleanup_probe_key() {
