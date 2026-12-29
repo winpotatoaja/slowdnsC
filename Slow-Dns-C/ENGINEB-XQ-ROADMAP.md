@@ -1874,3 +1874,21 @@ The temporary path filter and marker were removed after Run #94 was recorded; th
 Run #94's host proof is now durable: GitHub assigned an x86_64 Intel macOS 26 runner and the preflight confirmed `kern.hv_support=1`; the Android Emulator command itself was not reached because the runner's SDK manager did not publish the Preview package ID `emulators;latest`. The workflow has since switched to the stable channel-0 package `emulator` and now resolves the stable launcher path first. API 35 Google APIs x86_64, HVF preflight, `-accel on`, and the runtime ARM64 bridge checks are retained.
 
 Run [#52529354245](https://github.com/winpotatoaja/slowdnsC/actions/runs/52529354245) (Run #95; job `162518510303`) is now in progress using the corrected stable SDK package. The temporary push marker was removed after GitHub recorded the run; main was restored to `workflow_dispatch`-only with `macos-26-intel`. The host setup, checkout, and Intel Hypervisor.framework preflight steps have completed successfully, which confirms `macos_hypervisor_support=1` on this runner. The stable Emulator SDK install, Android guest boot, profile import, DNS capture, and C NK probe have not yet completed at this update. Frida branch instrumentation remains disabled by default. No production C implementation has been modified.
+
+
+### Run #95 — Intel HVF guest booted, then capture helper exited before app installation (2026-12-29)
+
+Run [#52529354245](https://github.com/winpotatoaja/slowdnsC/actions/runs/52529354245) (job `162518510303`) passed Intel macOS host verification, Hypervisor.framework acceleration checks, stable Emulator SDK installation, and Android API 35 Google APIs x86_64 image installation. The emulator process reported HVF acceleration and the guest eventually reached `sys.boot_completed=1`. Android startup took approximately 15 minutes; the emulator reported a 951,045 ms boot duration. Guest ABI advertisement was `x86_64,arm64-v8a`.
+
+The artifact [#18149416975](https://github.com/winpotatoaja/slowdnsC/actions/runs/52529354245/artifacts/18149416975) records severe guest scheduling pressure near startup: ActivityManager reported CPU pressure near 100% over the recent interval, the SystemUI service was recorded as the last ANR service, and Android logged a failed startup for `com.android.phone`. No Engine B APK installation, profile import, Connect attempt, Engine B DNS capture, server public-key capture, or C Noise NK probe occurred. This is an emulator/automation setup failure, not evidence of a SlowDNS C or account failure.
+
+The helper exited while checking the ARM64 translation library. The old implementation ran `find /system /vendor -name libndk_translation.so` as the unprivileged shell user under `set -euo pipefail`; the captured logcat shows SELinux `getattr` denials from `find` while traversing protected system binaries. The artifact does not contain the expected `guest-abi-check.txt`, consistent with the assignment failing before the diagnostic file was written. This is the most likely cause, though the original run did not preserve a direct shell exit trace proving that exact command was the final failing instruction.
+
+#### Run #95 corrective changes
+
+- Replace broad filesystem traversal with bounded probes of the standard native-bridge library paths under `/system/lib[64]` and `/vendor/lib[64]`; tolerate a missing candidate and always write the bridge properties to `guest-abi-check.txt` before applying the explicit validation gate.
+- Make cosmetic animation-setting commands non-fatal so a transient Settings service delay cannot terminate capture before the actual bridge check.
+- Reduce the guest from four to two vCPUs on the four-logical-CPU Intel hosted runner, leaving scheduler capacity for macOS, ADB, packet capture, and emulator device services. Guest RAM remains 4 GiB.
+- Continue to require all native-bridge properties and a readable bridge library before APK installation. Do not treat ABI advertisement alone as proof of ARM64 translation.
+
+The C transport, DNS carrier, XQ codec, and Noise implementation remain unchanged.
