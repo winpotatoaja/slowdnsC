@@ -22,7 +22,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           sudo apt-get update -qq
-          sudo apt-get install --no-install-recommends -y build-essential libssl-dev
+          sudo apt-get install --no-install-recommends -y build-essential libssl-dev tcpdump
           gcc --version
           openssl version
 
@@ -30,6 +30,12 @@ jobs:
         run: |
           set -Eeuo pipefail
           make -C Slow-Dns-C build/engineb-xq-probe
+
+      - name: Verify the full local DNS/XQ/Noise/smux interop path
+        run: |
+          set -Eeuo pipefail
+          go version
+          make -C Slow-Dns-C test-engineb-xq-integration
 
       - name: Run C NK using the supplied active-profile server public key
         env:
@@ -45,7 +51,12 @@ jobs:
           RESOLVER="8.8.8.8"
           DOMAIN="ns-id.vipreem.my.id"
 
+          TCPDUMP_PID=""
           cleanup() {
+            if [[ -n "$TCPDUMP_PID" ]]; then
+              sudo kill -INT "$TCPDUMP_PID" >/dev/null 2>&1 || true
+              wait "$TCPDUMP_PID" 2>/dev/null || true
+            fi
             unset SERVER_PUBKEY
             rm -f -- "$KEY_FILE"
           }
@@ -75,6 +86,30 @@ jobs:
           } | tee "$BUILD_LOG"
 
           test -x "$PROBE"
+          PCAP="$OUT_DIR/c-live-dns.pcap"
+          sudo tcpdump -nni any -s0 -U -w "$PCAP" \
+            "host $RESOLVER and udp port 53" \
+            > "$OUT_DIR/tcpdump.log" 2>&1 &
+          TCPDUMP_PID=$!
+          CAPTURE_READY=false
+          for attempt in $(seq 1 30); do
+            if [[ -s "$PCAP" ]] && kill -0 "$TCPDUMP_PID" 2>/dev/null; then
+              CAPTURE_READY=true
+              break
+            fi
+            if ! kill -0 "$TCPDUMP_PID" 2>/dev/null; then
+              cat "$OUT_DIR/tcpdump.log"
+              echo "::error::tcpdump exited before the C live probe started."
+              exit 25
+            fi
+            sleep 0.2
+          done
+          if [[ "$CAPTURE_READY" != "true" ]]; then
+            cat "$OUT_DIR/tcpdump.log"
+            echo "::error::tcpdump did not create the raw DNS capture."
+            exit 26
+          fi
+          echo "c_live_raw_dns_capture=started"
           set +e
           timeout --signal=TERM --kill-after=5s 110s \
             env SC_XQ_TRACE=1 "$PROBE" "$RESOLVER" "$DOMAIN" "$SERVER_PUBKEY" \
@@ -82,6 +117,15 @@ jobs:
               > "$PROBE_LOG" 2>&1
           PROBE_STATUS=$?
           set -e
+          sudo kill -INT "$TCPDUMP_PID" >/dev/null 2>&1 || true
+          wait "$TCPDUMP_PID" 2>/dev/null || true
+          TCPDUMP_PID=""
+          if [[ -s "$PCAP" ]]; then
+            echo "c_live_raw_dns_capture_bytes=$(wc -c < "$PCAP" | tr -d ' ')"
+            sudo tcpdump -nn -r "$PCAP" -c 12 2>/dev/null || true
+          else
+            echo "::warning::Raw DNS capture file is empty."
+          fi
 
           cat "$PROBE_LOG"
           echo "c_live_nk_probe_exit=$PROBE_STATUS" | tee -a "$BUILD_LOG"
