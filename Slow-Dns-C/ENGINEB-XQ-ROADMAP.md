@@ -1800,3 +1800,15 @@ Parity review of current C source:
 - No production C change is justified for these four wire codecs from Run #90; avoid rewriting already matching code.
 - Remaining engineering focus is sender/receiver scheduling under real out-of-order deliveries, repeated sends, SACK and unanswered queries, then a real C NK handshake against the same live endpoint.
 - Before the C parity workflow is used for this profile, correct its stale probe resolver/suffix to 8.8.8.8 / ns-id.vipreem.my.id. The exact native -pubkey capture is server public-key material only; do not capture or inspect the app's private client identity.
+
+
+### Prepare and trigger the first live C NK parity run for the active profile — Run #91 queued
+
+The C NK probe defaults have been corrected from the expired profile to the active capture profile: resolver 8.8.8.8, suffix ns-id.vipreem.my.id, and QTYPE label 1F. The workflow now enables the optional native process monitor to copy only the server's public -pubkey argument into private runner temp storage; the value is not logged or uploaded, and the helper explicitly does not inspect the app's private client identity. The C probe consumes this exact public key and uses Noise_NK to test the live server, then checks for an SSH identification string over smux.
+
+- Workflow config commit: [b1f1b4a](https://github.com/winpotatoaja/slowdnsC/commit/b1f1b4aab4fb5ebd78c4a4484344058a8afa76c6), followed by [7363296](https://github.com/winpotatoaja/slowdnsC/commit/7363296cf808835afd189ada8f581367a042dfa8) to enable the C probe on the one-shot push event.
+- One-shot trigger commit: 5ebebecd3e1e972b6aa1157da69e6e20957e6403. Run [#52501750208](https://github.com/winpotatoaja/slowdnsC/actions/runs/52501750208) was confirmed created with status queued.
+- The temporary push trigger and marker file were immediately removed. Workflow main was verified restored to workflow_dispatch only; the corrected resolver/suffix and C-probe default remain. Runner is set to macos-15, the Apple Silicon runner class that has already executed the Android capture successfully.
+- The Android helper already contains the post-connect early-break and explicit app Disconnect action (commit [4f0cf69](https://github.com/winpotatoaja/slowdnsC/commit/4f0cf698846bf2499598e503c3a7a7225db2b70e)). Run #91 is the first integrated execution of that behavior together with the exact-key C NK live-server probe.
+
+Do not treat a queued workflow or successful GitHub job conclusion as C transport success. The meaningful result is whether Android connects, the exact native server public key is captured privately, and the C probe reaches a valid smux-carried SSH identification. No production C protocol implementation has been changed by this workflow preparation.
