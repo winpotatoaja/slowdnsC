@@ -2068,6 +2068,7 @@ echo "native_backup_view_intent_sent=true"
 # original activity and its import intent remain alive, then keep polling.
 IMPORT_UI_SEEN=false
 IMPORT_ANR_WAIT_COUNT=0
+IMPORT_ANR_PERSISTED=false
 IMPORT_PASSWORD_REQUIRED=false
 for attempt in $(seq 1 18); do
   sleep 5
@@ -2082,6 +2083,7 @@ for attempt in $(seq 1 18); do
     echo "android_anr_during_native_import=true attempt=$IMPORT_ANR_WAIT_COUNT"
     adb_bounded 20 shell dumpsys activity lastanr > "$OUT_DIR/native-import-last-anr-$IMPORT_ANR_WAIT_COUNT.txt" 2>&1 || true
     if [[ "$IMPORT_ANR_WAIT_COUNT" -gt 1 ]]; then
+      IMPORT_ANR_PERSISTED=true
       echo "native_import_anr_persisted_after_wait=true"
       collect_import_ui_diagnostics
       break
@@ -2092,6 +2094,7 @@ for attempt in $(seq 1 18); do
       continue
     fi
     echo "native_import_anr_wait_selected=false"
+    IMPORT_ANR_PERSISTED=true
     collect_import_ui_diagnostics
     break
   fi
@@ -2099,6 +2102,7 @@ for attempt in $(seq 1 18); do
   if grep -Eq 'android:id/aerr_close' "$OUT_DIR/native-backup-import-result.xml"; then
     # Never close/relaunch here: it discards the ACTION_VIEW payload.
     echo "native_import_anr_close_only_dialog=true"
+    IMPORT_ANR_PERSISTED=true
     collect_import_ui_diagnostics
     break
   fi
@@ -2125,6 +2129,13 @@ for attempt in $(seq 1 18); do
     fi
   done
 done
+
+if [[ "$IMPORT_ANR_PERSISTED" == "true" ]]; then
+  echo "config_import_state=stopped_android_anr" | tee "$OUT_DIR/profile-import-result.txt"
+  echo "connect_skipped=android_anr_not_recovered" | tee -a "$OUT_DIR/profile-import-result.txt"
+  echo "::error::Android did not recover from the import ANR; stopping without further UI actions."
+  exit 13
+fi
 
 if [[ "$IMPORT_PASSWORD_REQUIRED" == "true" ]]; then
   echo "config_import_state=password_required" | tee "$OUT_DIR/profile-import-result.txt"
