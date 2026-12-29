@@ -493,6 +493,29 @@ enable_verbose_app_logs() {
 
   sleep 2
   ui_snapshot log-options-selected || true
+
+  # Selecting a log filter does not always close the separate Android popup
+  # window. Dismiss it before any home-screen control is located or tapped.
+  if ! grep -Fq 'connectButton' "$OUT_DIR/log-options-selected.xml" 2>/dev/null; then
+    adb_bounded 8 shell input keyevent 4 >/dev/null 2>&1 || true
+    sleep 1
+  fi
+  ui_snapshot log-options-dismissed || true
+  if ! grep -Fq 'connectButton' "$OUT_DIR/log-options-dismissed.xml" 2>/dev/null; then
+    # Back can be swallowed by the popup on some Android 15 builds. Tapping
+    # outside its bounds dismisses it without selecting another log filter.
+    adb_bounded 8 shell input tap 650 800 >/dev/null 2>&1 || true
+    sleep 1
+    ui_snapshot log-options-dismissed-outside-tap || true
+    if grep -Fq 'connectButton' "$OUT_DIR/log-options-dismissed-outside-tap.xml" 2>/dev/null; then
+      cp "$OUT_DIR/log-options-dismissed-outside-tap.xml" "$OUT_DIR/log-options-dismissed.xml"
+    fi
+  fi
+  if grep -Fq 'connectButton' "$OUT_DIR/log-options-dismissed.xml" 2>/dev/null; then
+    echo "app_log_options_dismissal=verified"
+  else
+    echo "app_log_options_dismissal=not_verified"
+  fi
   capture_internal_log log-options-selected || true
 }
 capture_runtime_metadata() {
@@ -2145,8 +2168,29 @@ ui_tap id clearLogsButton before-clear-logs || true
 sleep 1
 capture_internal_log app-log-cleared || true
 ui_snapshot ready-to-connect || true
+if ! grep -Fq 'connectButton' "$OUT_DIR/ready-to-connect.xml" 2>/dev/null; then
+  # Never attempt Connect against a stale popup-only accessibility tree.
+  adb_bounded 8 shell input keyevent 4 >/dev/null 2>&1 || true
+  sleep 1
+  ui_snapshot ready-to-connect-after-back || true
+  if grep -Fq 'connectButton' "$OUT_DIR/ready-to-connect-after-back.xml" 2>/dev/null; then
+    cp "$OUT_DIR/ready-to-connect-after-back.xml" "$OUT_DIR/ready-to-connect.xml"
+  else
+    adb_bounded 8 shell input tap 650 800 >/dev/null 2>&1 || true
+    sleep 1
+    ui_snapshot ready-to-connect-after-outside-tap || true
+    if grep -Fq 'connectButton' "$OUT_DIR/ready-to-connect-after-outside-tap.xml" 2>/dev/null; then
+      cp "$OUT_DIR/ready-to-connect-after-outside-tap.xml" "$OUT_DIR/ready-to-connect.xml"
+    fi
+  fi
+fi
+if ! grep -Fq 'connectButton' "$OUT_DIR/ready-to-connect.xml" 2>/dev/null; then
+  echo "::error::Home screen was not restored after closing the log options popup."
+  exit 15
+fi
 
-# The Frida observer now discovers the native process itself. The separate
+# The Frida observer attaches to the main app process and watches for
+# libdnstt.so to be loaded there when the connection starts.
 # /proc monitor is needed only when the optional exact-key C probe is requested.
 if [[ "${ENGINEB_CAPTURE_NATIVE_PROCESS_METADATA:-false}" == "true" ]]; then
   start_native_process_monitor
