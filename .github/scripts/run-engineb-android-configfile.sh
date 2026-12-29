@@ -1001,17 +1001,33 @@ fi
 # The accelerated x86_64 Google APIs image must expose Google's ARM64
 # native bridge. Android itself runs x86_64 under HVF; the official Engine B
 # ARM64 libraries are translated in-process by libndk_translation.
-GUEST_ABIS="$(adb -s "$SERIAL" shell getprop ro.product.cpu.abilist | tr -d '\r')"
-GUEST_NATIVE_BRIDGE="$(adb -s "$SERIAL" shell getprop ro.dalvik.vm.native.bridge | tr -d '\r')"
-GUEST_ARM64_ISA="$(adb -s "$SERIAL" shell getprop ro.dalvik.vm.isa.arm64 | tr -d '\r')"
-GUEST_NATIVE_BRIDGE_EXEC="$(adb -s "$SERIAL" shell getprop ro.enable.native.bridge.exec | tr -d '\r')"
-GUEST_BRIDGE_LIBRARY="$(adb -s "$SERIAL" shell find /system /vendor -name libndk_translation.so -print -quit 2>/dev/null | tr -d '\r')"
+# Probe the exact shared-library locations instead of walking all of /system.
+# Android 15's SELinux policy denies shell getattr on many executable files;
+# a broad find can therefore exit 1 under pipefail even when the bridge exists.
+GUEST_ABIS="$(adb -s "$SERIAL" shell getprop ro.product.cpu.abilist 2>/dev/null | tr -d '\r' || true)"
+GUEST_NATIVE_BRIDGE="$(adb -s "$SERIAL" shell getprop ro.dalvik.vm.native.bridge 2>/dev/null | tr -d '\r' || true)"
+GUEST_ARM64_ISA="$(adb -s "$SERIAL" shell getprop ro.dalvik.vm.isa.arm64 2>/dev/null | tr -d '\r' || true)"
+GUEST_NATIVE_BRIDGE_EXEC="$(adb -s "$SERIAL" shell getprop ro.enable.native.bridge.exec 2>/dev/null | tr -d '\r' || true)"
+GUEST_BRIDGE_LIBRARY="$(adb -s "$SERIAL" shell '
+for candidate in \
+  /system/lib64/libndk_translation.so \
+  /system/lib/libndk_translation.so \
+  /vendor/lib64/libndk_translation.so \
+  /vendor/lib/libndk_translation.so; do
+  if [ -r "$candidate" ]; then
+    printf "%s\\n" "$candidate"
+    exit 0
+  fi
+done
+exit 1
+' 2>/dev/null | tr -d '\r' || true)"
 {
   echo "guest_abi_list=$GUEST_ABIS"
   echo "guest_native_bridge=$GUEST_NATIVE_BRIDGE"
   echo "guest_arm64_isa=$GUEST_ARM64_ISA"
   echo "guest_native_bridge_exec=$GUEST_NATIVE_BRIDGE_EXEC"
   echo "guest_native_bridge_library=$GUEST_BRIDGE_LIBRARY"
+  echo "guest_native_bridge_probe=explicit_library_paths"
 } | tee "$OUT_DIR/guest-abi-check.txt"
 if [[ "$GUEST_ABIS" != *x86_64* || "$GUEST_ABIS" != *arm64-v8a* ]]; then
   echo "::error::The x86_64 Google APIs guest does not advertise both x86_64 and ARM64 ABIs."
@@ -1026,9 +1042,9 @@ if [[ "$GUEST_NATIVE_BRIDGE" != "libndk_translation.so" ||
 fi
 echo "x86_64_hvf_guest_with_arm64_native_bridge_verified=true"
 
-adb -s "$SERIAL" shell settings put global window_animation_scale 0
-adb -s "$SERIAL" shell settings put global transition_animation_scale 0
-adb -s "$SERIAL" shell settings put global animator_duration_scale 0
+adb -s "$SERIAL" shell settings put global window_animation_scale 0 >/dev/null 2>&1 || true
+adb -s "$SERIAL" shell settings put global transition_animation_scale 0 >/dev/null 2>&1 || true
+adb -s "$SERIAL" shell settings put global animator_duration_scale 0 >/dev/null 2>&1 || true
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
   CAPTURE_INTERFACE="$(route -n get default 2>/dev/null | awk '/interface:/{print $2; exit}')"
