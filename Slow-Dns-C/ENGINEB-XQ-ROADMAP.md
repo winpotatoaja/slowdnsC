@@ -1892,3 +1892,24 @@ The helper exited while checking the ARM64 translation library. The old implemen
 - Continue to require all native-bridge properties and a readable bridge library before APK installation. Do not treat ABI advertisement alone as proof of ARM64 translation.
 
 The C transport, DNS carrier, XQ codec, and Noise implementation remain unchanged.
+
+
+### Run #96 — ARM64 native bridge verified; Android storage reset prevented APK install (2026-12-29)
+
+Run [#52538943188](https://github.com/winpotatoaja/slowdnsC/actions/runs/52538943188) (job `162551409473`) passed the corrected explicit ARM64 bridge probe on Intel macOS + HVF:
+- Android API 35 guest reported `x86_64,arm64-v8a`.
+- `ro.dalvik.vm.native.bridge=libndk_translation.so`, `ro.dalvik.vm.isa.arm64=x86_64`, and `ro.enable.native.bridge.exec=1` were present.
+- The library was found at `/system/lib64/libndk_translation.so`; `x86_64_hvf_guest_with_arm64_native_bridge_verified=true` was recorded.
+
+The failure moved forward into adopted-storage preparation. The AOSP virtual disk appeared as adoptable (512 MiB) and the mount service and virtual-disk property checks passed. The helper initially observed `emulated;0` as mounted, but it did not remain mounted through the post-settle quiet window. Android repeatedly reset vold / ExternalStorageService, unmounted the emulated FUSE volume, and emitted multiple process-start ANRs (including `com.android.phone`, Google services, and Settings). During the reset cycle, vold also logged `sgdisk failed to scan` on the still-unpartitioned virtual disk. The helper correctly stopped before `sm partition`, app installation, profile import, Connect, DNS capture, public-key capture, or the C NK probe. This is an Android guest/storage lifecycle failure; it is not a SlowDNS/XQ/Noise result.
+
+A comparison with Run [#52496250394](https://github.com/winpotatoaja/slowdnsC/actions/runs/52496250394) is relevant: that ARM64 guest had three vCPUs, passed the same adopted-storage setup, partitioned the same 512 MiB AOSP virtual disk, installed Engine B on the private volume, imported the profile, and emitted the expected SlowDNS DNS traffic. Run #96's guest was explicitly restricted to two vCPUs. The CPU allocation is therefore the leading variable to correct, not a proven sole cause.
+
+#### Run #96 corrective changes
+
+- Restore the Intel HVF guest to four vCPUs in both AVD config and emulator launch, matching the Run #95 allocation that reached guest boot and avoiding the two-vCPU starvation observed in Run #96.
+- Extend the pre-partition post-settle stability window from 10 to 45 observations. A transient vold/FUSE reset can then complete and be followed by three consecutive mounted observations; the helper still fails safely if the volume never stabilizes.
+- Keep the explicit, bounded ARM64 bridge-path probe from Run #96. That check is now proven to work and must not be replaced with a broad filesystem traversal.
+- Keep the production C transport, DNS carrier, XQ codec, and Noise implementation unchanged.
+
+Run #97 will re-run the integrated capture and exact-key C NK probe. The meaningful result remains the Engine B DNS/XQ/Noise exchange and the C probe's SSH identification over smux, not merely a successful Actions job.
