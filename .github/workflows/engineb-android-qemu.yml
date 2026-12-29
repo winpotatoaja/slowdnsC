@@ -270,6 +270,7 @@ jobs:
             -gpu swiftshader_indirect \
             -no-metrics -no-window -no-audio -no-boot-anim \
             -no-snapshot -no-snapshot-save \
+            -dns-server 8.8.8.8 \
             -cores "$EMU_CORES" -memory 4096 \
             -port 5554 \
             -verbose -show-kernel \
