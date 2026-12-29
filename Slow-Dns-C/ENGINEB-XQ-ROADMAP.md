@@ -1833,3 +1833,11 @@ The Run #92 artifact is [#18139770111](https://github.com/winpotatoaja/slowdnsC/
 The Frida module-observer API is supported by the pinned Frida runtime and reports existing modules as well as later module loads. This allows the branch hook to be installed before the app calls into a newly loaded library; it does not itself prove that the hook will fire or determine NK/KK until a successful connection attempt is captured. See the [official Frida JavaScript API](https://frida.re/docs/javascript-api/) and [Frida 17.30 Android module-observer notes](https://frida.re/news/2026/11/30/frida-17-30-0-released/).
 
 The workflow remains manual-only (`workflow_dispatch`) and selects `macos-26`. The next capture reuses the active profile, resolver 8.8.8.8, suffix `ns-id.vipreem.my.id`, QTYPE 1F and Noise NK C probe. No production C protocol source or wire codec has been changed based on Run #92.
+
+### Run #93 — retry macOS 26 with verified popup recovery and app-process module observer (2026-12-29)
+
+Run [#52509240608](https://github.com/winpotatoaja/slowdnsC/actions/runs/52509240608) was successfully created from the corrected main revision, with job [162450489646](https://github.com/winpotatoaja/slowdnsC/actions/runs/52509240608) initially queued on `macos-26`. This run repeats the active-profile Android capture with resolver 8.8.8.8, suffix `ns-id.vipreem.my.id`, QTYPE 1F and the exact-key C NK parity probe enabled.
+
+The Run #92 popup recovery branch is now fixed even when the accessibility bridge returns a null root: it always attempts BACK, takes a new snapshot, and taps outside the measured popup only if the Home `connectButton` remains absent. The helper refuses to proceed until it can verify the Home screen again. The Frida observer is now given the app PID, attached once to the app process, and listens for the `libdnstt.so` module load before installing the already reverse-engineered, key-safe hooks.
+
+The one-shot push path filter and marker were removed immediately after Run #93 was recorded. The workflow was fetched again and verified to be `workflow_dispatch`-only and still set to `runs-on: macos-26`. No temporary trigger file remains. Run #93 is only queued at this point; its Android capture, NK/KK observation and C probe results remain unknown until the job executes. No production C protocol source was changed.
