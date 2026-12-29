@@ -2,9 +2,6 @@ name: Engine B C live NK probe with supplied active profile server key
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - ".github/workflow-triggers/run100-engineb-dns-resolver.marker"
 permissions:
   contents: read
 
