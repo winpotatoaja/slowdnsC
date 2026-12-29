@@ -1812,3 +1812,8 @@ The C NK probe defaults have been corrected from the expired profile to the acti
 - The Android helper already contains the post-connect early-break and explicit app Disconnect action (commit [4f0cf69](https://github.com/winpotatoaja/slowdnsC/commit/4f0cf698846bf2499598e503c3a7a7225db2b70e)). Run #91 is the first integrated execution of that behavior together with the exact-key C NK live-server probe.
 
 Do not treat a queued workflow or successful GitHub job conclusion as C transport success. The meaningful result is whether Android connects, the exact native server public key is captured privately, and the C probe reaches a valid smux-carried SSH identification. No production C protocol implementation has been changed by this workflow preparation.
+
+
+### macOS 26 runner requested — Run #92 queued (2026-12-29)
+
+The user requested that the integrated Android + exact-key C NK parity run be tried on macOS 26 instead of macOS 15. Run #91 [52501750208](https://github.com/winpotatoaja/slowdnsC/actions/runs/52501750208) was still queued without a runner assignment and was automatically cancelled by the workflow's `cancel-in-progress: true` concurrency policy when Run #92 was created. New Run [#52504096092](https://github.com/winpotatoaja/slowdnsC/actions/runs/52504096092) was created with the workflow revision selecting `runs-on: macos-26`; at the first status check it is queued. The temporary push trigger and marker were removed immediately; main is verified restored to `workflow_dispatch` only and retains macos-26 as the runner. Active-profile C probe inputs remain resolver 8.8.8.8, suffix ns-id.vipreem.my.id, QTYPE 1F, and Noise NK. Do not claim a runner assignment or test result until the job actually starts.
