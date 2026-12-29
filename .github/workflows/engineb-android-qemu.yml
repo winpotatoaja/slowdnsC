@@ -1,6 +1,9 @@
 name: Engine B Android accelerated x86_64 emulator capture
 
 on:
+  push:
+    paths:
+      - ".github/workflow-triggers/run94-engineb-macos26-intel-hvf.marker"
   workflow_dispatch:
     inputs:
       instrument_noise_mode:
