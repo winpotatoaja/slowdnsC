@@ -431,7 +431,7 @@ jobs:
           echo "native_c_probe_openssl_path=$OPENSSL_PREFIX"
 
       - name: Run C NK with the exact server public key used by Android
-        if: ${{ inputs.run_exact_key_c_nk_probe }}
+        if: ${{ inputs.run_exact_key_c_nk_probe || github.event_name == 'push' }}
         run: |
           set -Eeuo pipefail
           OUT_DIR="$RUNNER_TEMP/engineb-android-emulator"
