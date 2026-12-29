@@ -2218,10 +2218,11 @@ PY
 )" || HEADER_STATUS=""
   echo "connection_header_status_attempt_$attempt=$HEADER_STATUS"
   if [[ "$HEADER_STATUS" == "Terhubung" || "$HEADER_STATUS" == "Connected" ]]; then
-    if ! grep -Eiq 'WARN SlowDNS engine exited before connecting|SlowDNS belum merespons' "$APP_LOG_RAW" 2>/dev/null; then
-      CONNECTED_SEEN=true
-      break
-    fi
+    # A positive connected header is authoritative. Do not let an older
+    # transient SlowDNS warning in the cumulative app log delay collection.
+    CONNECTED_SEEN=true
+    echo "connected_header_confirmed=true"
+    break
   fi
 done
 stop_noise_mode_observer
@@ -2364,6 +2365,38 @@ fi
 # This activity dump is optional post-connect context; never let it block key capture.
 adb_bounded 12 shell dumpsys activity activities 2>&1 |
   grep -E 'mResumedActivity|topResumedActivity|ResumedActivity' > "$OUT_DIR/resumed-activity.txt" || true
+if [[ "$CONNECTED_SEEN" == "true" ]]; then
+  # Capture the completed handshake, then disconnect the app before stopping
+  # tcpdump. The Connect control becomes Putuskan/Disconnect under this state.
+  echo "disconnect_after_connected=begin"
+  if ui_tap id connectButton connection-state; then
+    echo "disconnect_after_connected_button_pressed=true"
+  else
+    echo "disconnect_after_connected_button_pressed=false"
+  fi
+  sleep 2
+  ui_snapshot after-connected-disconnect || true
+  capture_internal_log after-connected-disconnect || true
+  python3 - "$OUT_DIR/after-connected-disconnect.xml" <<'PY'
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    print("disconnect_ui_status=unavailable")
+    raise SystemExit(0)
+values = {}
+for node in root.iter("node"):
+    rid = node.attrib.get("resource-id", "")
+    if rid.endswith("/headerStatusText"):
+        values["header"] = node.attrib.get("text", "").strip()
+    elif rid.endswith("/connectButton"):
+        values["button"] = node.attrib.get("text", "").strip()
+print("disconnect_header_status=" + values.get("header", "unavailable"))
+print("disconnect_button_label=" + values.get("button", "unavailable"))
+PY
+else
+  echo "disconnect_after_connected=not_applicable"
+fi
 sleep 2
 stop_capture
 finalize_diagnostics
