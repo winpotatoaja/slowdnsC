@@ -1,6 +1,9 @@
 name: Engine B Android QEMU emulator capture
 
 on:
+  push:
+    paths:
+      - '.github/workflows/engineb-android-qemu.trigger'
   workflow_dispatch:
     inputs:
       instrument_noise_mode:
@@ -28,7 +31,7 @@ concurrency:
 jobs:
   android-qemu:
     name: Boot Android API 35 ARM64 with QEMU 11 TCG and adopted app storage
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 180
     steps:
       - name: Checkout
