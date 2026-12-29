@@ -158,7 +158,7 @@ jobs:
           tag.id=google_apis
           abi.type=x86_64
           hw.cpu.arch=x86_64
-          hw.ramSize=3072
+          hw.ramSize=4096
           disk.dataPartition.size=8G
           hw.lcd.width=720
           hw.lcd.height=1600
