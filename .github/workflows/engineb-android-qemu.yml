@@ -146,13 +146,13 @@ jobs:
           cat > "$AVD_HOME/engineb_x86_64.ini" <<EOF
           avd.ini.encoding=UTF-8
           avd.ini.displayname=EngineB x86_64 API 35 with ARM64 translation
-          path=$AVD_HOME/engineb_arm64.avd
-          path.rel=avd/engineb_arm64.avd
+          path=$AVD_HOME/engineb_x86_64.avd
+          path.rel=avd/engineb_x86_64.avd
           target=android-35
           EOF
-          cat > "$AVD_HOME/engineb_arm64.avd/config.ini" <<'EOF'
-          AvdId=engineb_arm64
-          avd.ini.displayname=EngineB ARM64 API 35
+          cat > "$AVD_HOME/engineb_x86_64.avd/config.ini" <<'EOF'
+          AvdId=engineb_x86_64
+          avd.ini.displayname=EngineB x86_64 API 35 with ARM64 translation
           image.sysdir.1=system-images/android-35/google_apis/x86_64/
           target=android-35
           tag.id=google_apis
@@ -177,7 +177,7 @@ jobs:
           fi
           QEMU_BIN="$(find "$NEW_SDK" -type f -name qemu-system-x86_64 -perm -111 -print -quit)"
           if [ -z "$EMULATOR_BIN" ] || [ -z "$QEMU_BIN" ]; then
-            find "$NEW_SDK" -maxdepth 6 -type f \( -name emulator -o -name qemu-system-aarch64 \) -print || true
+            find "$NEW_SDK" -maxdepth 6 -type f \( -name emulator -o -name qemu-system-x86_64 \) -print || true
             echo "::error::Could not resolve installed Android Emulator or QEMU x86_64 binaries."
             exit 4
           fi
@@ -202,7 +202,7 @@ jobs:
             file "$EMULATOR_BIN" "$QEMU_BIN" "$NEW_SDK/platform-tools/adb"
             echo "== dynamic dependencies: emulator launcher =="
             otool -L "$EMULATOR_BIN"
-            echo "== dynamic dependencies: QEMU ARM64 engine =="
+            echo "== dynamic dependencies: QEMU x86_64 engine =="
             otool -L "$QEMU_BIN"
             echo "== dynamic dependencies: adb =="
             otool -L "$NEW_SDK/platform-tools/adb"
@@ -214,13 +214,13 @@ jobs:
           if ! {
             echo "== emulator launcher version =="
             "$EMULATOR_BIN" -version
-            echo "== QEMU ARM64 engine binary =="
+            echo "== QEMU x86_64 engine binary =="
             file "$QEMU_BIN"
             shasum -a 256 "$QEMU_BIN"
             echo "== ADB version =="
             "$NEW_SDK/platform-tools/adb" version
             echo "== Android x86_64 Google APIs system image =="
-            ls -la "$NEW_SDK/system-images/android-35/default/arm64-v8a"
+            ls -la "$NEW_SDK/system-images/android-35/google_apis/x86_64"
           } >> "$SDK_DIAG" 2>&1; then
             cat "$SDK_DIAG"
             echo "::error::An Android SDK executable failed its version or payload check."
@@ -238,10 +238,10 @@ jobs:
           OUT_DIR="$RUNNER_TEMP/engineb-android-emulator"
           mkdir -p "$OUT_DIR"
           EMULATOR="${EMULATOR_BIN:-$ANDROID_HOME/emulators/latest/emulator}"
-          QEMU="${QEMU_BIN:-$(find "$ANDROID_HOME" -type f -name qemu-system-aarch64 -perm -111 -print -quit)}"
+          QEMU="${QEMU_BIN:-$(find "$ANDROID_HOME" -type f -name qemu-system-x86_64 -perm -111 -print -quit)}"
           ADB="$ANDROID_HOME/platform-tools/adb"
           if [ ! -x "$EMULATOR" ] || [ ! -x "$QEMU" ] || [ ! -x "$ADB" ]; then
-            echo "::error::Android Emulator Preview, QEMU AArch64, or platform-tools is missing."
+            echo "::error::Android Emulator, QEMU x86_64, or platform-tools is missing."
             exit 4
           fi
           echo "emulator_version:"
