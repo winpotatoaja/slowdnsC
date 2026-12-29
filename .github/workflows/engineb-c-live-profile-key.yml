@@ -1,56 +1,62 @@
-name: Engine B C live NK probe with supplied active profile server key
+name: Engine B C direct delegated-authority NK probe
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflow-triggers/run102-engineb-direct-authority.marker
+
 permissions:
   contents: read
 
 concurrency:
-  group: engineb-c-live-nsid-profile-key-probe
+  group: engineb-c-live-direct-delegated-authority
   cancel-in-progress: false
 
 jobs:
   c-live-nk:
-    name: Build C runtime and compare direct authoritative DNS servers
+    name: Build C runtime and probe the delegated Engine B authority once
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install native build and DNS diagnostic dependencies
+      - name: Install native build and DNS capture dependencies
         run: |
           set -Eeuo pipefail
           sudo apt-get update -qq
-          sudo apt-get install --no-install-recommends -y build-essential libssl-dev tcpdump bind9-dnsutils
+          sudo apt-get install --no-install-recommends -y build-essential libssl-dev tcpdump bind9-dnsutils iproute2
           gcc --version
           openssl version
           dig -v
+          tcpdump --version
 
       - name: Build native Engine B XQ + Noise + smux probe
         run: |
           set -Eeuo pipefail
           make -C Slow-Dns-C build/engineb-xq-probe
 
-      - name: Verify the full local DNS/XQ/Noise/smux interop path
+      - name: Verify integrated local NK and KK interoperation
         run: |
           set -Eeuo pipefail
           go version
           make -C Slow-Dns-C test-engineb-xq-integration
 
-      - name: Resolve authoritative DNS and run C NK directly against each authority
+      - name: Probe delegated authority directly with raw UDP PCAP
         env:
           PROFILE_SERVER_PUBKEY_FILE: Slow-Dns-C/testdata/engineb-profile-server-pubkey.hex
         run: |
           set -Eeuo pipefail
-          OUT_DIR="$RUNNER_TEMP/engineb-c-live-nk"
+          OUT_DIR="$RUNNER_TEMP/engineb-c-direct-authority"
           mkdir -p "$OUT_DIR"
           BUILD_LOG="$OUT_DIR/build-info.txt"
+          AUTHORITY="31.58.103.173"
+          DOMAIN="ns-id.vipreem.my.id"
           KEY_FILE="$RUNNER_TEMP/engineb-active-profile-server-pubkey.txt"
           PROBE="$GITHUB_WORKSPACE/Slow-Dns-C/build/engineb-xq-probe"
-          DOMAIN="ns-id.vipreem.my.id"
-          PARENT_DOMAIN="vipreem.my.id"
-          BOOTSTRAP_RESOLVER="1.1.1.1"
           TCPDUMP_PID=""
 
           cleanup() {
@@ -66,7 +72,7 @@ jobs:
           test -s "$PROFILE_SERVER_PUBKEY_FILE"
           SERVER_PUBKEY="$(tr -d '[:space:]' < "$PROFILE_SERVER_PUBKEY_FILE")"
           if [[ ! "$SERVER_PUBKEY" =~ ^[0-9A-Fa-f]{64}$ ]]; then
-            echo "::error::Active profile server public key is not exactly 64 hexadecimal characters."
+            echo "::error::Profile responder public key must be exactly 64 hexadecimal characters."
             exit 21
           fi
           echo "::add-mask::$SERVER_PUBKEY"
@@ -74,120 +80,110 @@ jobs:
           chmod 600 "$KEY_FILE"
           test -x "$PROBE"
 
-          {
-            echo "probe=Engine B native C live NK to authoritative DNS"
-            echo "server_key_source=public key supplied in current active profile (masked)"
-            echo "slowdns_suffix=$DOMAIN"
-            echo "parent_domain=$PARENT_DOMAIN"
-            echo "bootstrap_resolver=$BOOTSTRAP_RESOLVER"
-            echo "noise_mode=nk"
-            echo "qtype=1F/SVCB"
-            echo "paths=1"
-            echo "probe_stops_at=SSH identification banner before SSH authentication"
-          } | tee "$BUILD_LOG"
-
-          mapfile -t AUTH_NS < <(dig "@$BOOTSTRAP_RESOLVER" +time=4 +tries=1 +short NS "$PARENT_DOMAIN" | sed 's/\.$//' | sort -u)
-          if [[ ${#AUTH_NS[@]} -eq 0 ]]; then
-            echo "::error::Could not discover the parent zone's authoritative nameservers."
+          ROUTE_INFO="$(ip -4 route get "$AUTHORITY")"
+          IFACE="$(awk '{for (i=1; i<=NF; i++) if ($i=="dev") {print $(i+1); exit}}' <<< "$ROUTE_INFO")"
+          EGRESS_SRC="$(awk '{for (i=1; i<=NF; i++) if ($i=="src") {print $(i+1); exit}}' <<< "$ROUTE_INFO")"
+          if [[ -z "$IFACE" ]]; then
+            echo "::error::Could not determine the actual IPv4 egress interface for $AUTHORITY."
             exit 22
           fi
 
-          OVERALL_PASS=false
-          AUTH_INDEX=0
-          for NS_HOST in "${AUTH_NS[@]}"; do
-            mapfile -t NS_IPS < <(dig "@$BOOTSTRAP_RESOLVER" +time=4 +tries=1 +short A "$NS_HOST" | grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' | sort -u)
-            if [[ ${#NS_IPS[@]} -eq 0 ]]; then
-              echo "authoritative_ns=$NS_HOST ipv4=unresolved" | tee -a "$BUILD_LOG"
-              continue
+          {
+            echo "probe=single Engine B native C live NK session"
+            echo "authority_ipv4=$AUTHORITY"
+            echo "authority_port=53/udp"
+            echo "slowdns_suffix=$DOMAIN"
+            echo "egress_interface=$IFACE"
+            echo "egress_source_ipv4=$EGRESS_SRC"
+            echo "noise_mode=nk"
+            echo "qtype=1F/SVCB(64)"
+            echo "paths=1"
+            echo "dns_timeout_ms=5000"
+            echo "noise_timeout_ms=20000"
+            echo "probe_stops_at=SSH identification banner before SSH authentication"
+            echo "protocol_source_changes=none"
+          } | tee "$BUILD_LOG"
+
+          # One direct authority check only. No recursive resolver or parent NS.
+          # The handler's observed apex response is AA=1 NXDOMAIN with EDNS 4096.
+          set +e
+          dig "@$AUTHORITY" "$DOMAIN" SOA +norecurse +bufsize=4096 +time=4 +tries=1 \
+            > "$OUT_DIR/direct-authority-preflight.txt" 2>&1
+          PREFLIGHT_STATUS=$?
+          set -e
+          cat "$OUT_DIR/direct-authority-preflight.txt"
+          if ! grep -q 'status: NXDOMAIN' "$OUT_DIR/direct-authority-preflight.txt" \
+             || ! grep -Eq 'flags:.* aa([ ;]|$)' "$OUT_DIR/direct-authority-preflight.txt" \
+             || ! grep -Eq 'EDNS:.*udp: 4096' "$OUT_DIR/direct-authority-preflight.txt"; then
+            echo "direct_authority_preflight=INCONCLUSIVE dig_exit=$PREFLIGHT_STATUS" | tee -a "$BUILD_LOG"
+            echo "::error::Delegated authority did not return expected direct AA=1 NXDOMAIN / EDNS-4096. No tunnel probe was sent."
+            exit 24
+          fi
+          echo "direct_authority_preflight=PASS aa=1 rcode=NXDOMAIN edns_udp=4096" | tee -a "$BUILD_LOG"
+
+          PCAP="$OUT_DIR/engineb-direct-31.58.103.173.pcap"
+          PROBE_LOG="$OUT_DIR/c-live-nk-probe.log"
+          TCPDUMP_LOG="$OUT_DIR/tcpdump.log"
+          sudo tcpdump -nni "$IFACE" -s0 -U -w "$PCAP" "host $AUTHORITY and udp port 53" > "$TCPDUMP_LOG" 2>&1 &
+          TCPDUMP_PID=$!
+
+          CAPTURE_READY=false
+          for attempt in $(seq 1 40); do
+            if grep -qi 'listening on' "$TCPDUMP_LOG" && kill -0 "$TCPDUMP_PID" 2>/dev/null; then
+              CAPTURE_READY=true
+              break
             fi
-
-            # One representative anycast IPv4 for each published authority.
-            RESOLVER="${NS_IPS[0]}"
-            AUTH_INDEX=$((AUTH_INDEX + 1))
-            RESOLVER_DIR="$OUT_DIR/authority-$AUTH_INDEX"
-            mkdir -p "$RESOLVER_DIR"
-            echo "authority_test_start=$NS_HOST@$RESOLVER" | tee -a "$BUILD_LOG"
-
-            {
-              echo "authoritative_nameserver=$NS_HOST"
-              echo "authoritative_ipv4=$RESOLVER"
-              echo "=== parent zone NS (non-recursive) ==="
-              dig "@$RESOLVER" "$PARENT_DOMAIN" NS +norecurse +time=4 +tries=1
-              echo "=== suffix NS (non-recursive) ==="
-              dig "@$RESOLVER" "$DOMAIN" NS +norecurse +time=4 +tries=1
-              echo "=== suffix SOA (non-recursive) ==="
-              dig "@$RESOLVER" "$DOMAIN" SOA +norecurse +time=4 +tries=1
-              echo "=== suffix A (non-recursive) ==="
-              dig "@$RESOLVER" "$DOMAIN" A +norecurse +time=4 +tries=1
-            } > "$RESOLVER_DIR/authoritative-diagnostics.txt" 2>&1 || true
-
-            PCAP="$RESOLVER_DIR/live-dns.pcap"
-            PROBE_LOG="$RESOLVER_DIR/c-live-nk-probe.log"
-            TCPDUMP_LOG="$RESOLVER_DIR/tcpdump.log"
-            sudo tcpdump -nni any -s0 -U -w "$PCAP" "host $RESOLVER and udp port 53" > "$TCPDUMP_LOG" 2>&1 &
-            TCPDUMP_PID=$!
-            CAPTURE_READY=false
-            for attempt in $(seq 1 30); do
-              if [[ -s "$PCAP" ]] && kill -0 "$TCPDUMP_PID" 2>/dev/null; then
-                CAPTURE_READY=true
-                break
-              fi
-              if ! kill -0 "$TCPDUMP_PID" 2>/dev/null; then
-                cat "$TCPDUMP_LOG"
-                break
-              fi
-              sleep 0.2
-            done
-
-            if [[ "$CAPTURE_READY" != "true" ]]; then
-              echo "authority=$NS_HOST@$RESOLVER raw_capture=FAIL" | tee -a "$BUILD_LOG"
-              sudo kill -INT "$TCPDUMP_PID" >/dev/null 2>&1 || true
-              wait "$TCPDUMP_PID" 2>/dev/null || true
-              TCPDUMP_PID=""
-              continue
+            if ! kill -0 "$TCPDUMP_PID" 2>/dev/null; then
+              cat "$TCPDUMP_LOG"
+              break
             fi
-
-            echo "authority=$NS_HOST@$RESOLVER raw_capture=started" | tee -a "$BUILD_LOG"
-            set +e
-            timeout --signal=TERM --kill-after=5s 45s env SC_XQ_TRACE=1 \
-              "$PROBE" "$RESOLVER" "$DOMAIN" "$SERVER_PUBKEY" \
-              "1F" 1 5000 --noise-mode nk --noise-timeout-ms 20000 \
-              > "$PROBE_LOG" 2>&1
-            PROBE_STATUS=$?
-            set -e
-
-            sudo kill -INT "$TCPDUMP_PID" >/dev/null 2>&1 || true
-            wait "$TCPDUMP_PID" 2>/dev/null || true
-            TCPDUMP_PID=""
-
-            if [[ -s "$PCAP" ]]; then
-              echo "authority=$NS_HOST@$RESOLVER pcap_bytes=$(wc -c < "$PCAP" | tr -d ' ')" | tee -a "$BUILD_LOG"
-            else
-              echo "authority=$NS_HOST@$RESOLVER pcap=EMPTY" | tee -a "$BUILD_LOG"
-            fi
-            cat "$PROBE_LOG"
-            echo "authority=$NS_HOST@$RESOLVER probe_exit=$PROBE_STATUS" | tee -a "$BUILD_LOG"
-
-            if [[ "$PROBE_STATUS" -eq 0 ]] && grep -Fq "ENGINEB_XQ_SMUX_SSH_BANNER_OK" "$PROBE_LOG"; then
-              echo "authority=$NS_HOST@$RESOLVER c_live_nk_probe=PASS" | tee -a "$BUILD_LOG"
-              OVERALL_PASS=true
-            else
-              echo "authority=$NS_HOST@$RESOLVER c_live_nk_probe=FAIL" | tee -a "$BUILD_LOG"
-            fi
+            sleep 0.25
           done
 
-          if [[ "$OVERALL_PASS" == "true" ]]; then
-            echo "c_live_nk_probe=PASS" | tee -a "$BUILD_LOG"
+          if [[ "$CAPTURE_READY" != "true" ]]; then
+            echo "::error::tcpdump did not become ready on egress interface $IFACE."
+            exit 25
+          fi
+          echo "pcap_capture=started interface=$IFACE filter=host-$AUTHORITY-udp-53" | tee -a "$BUILD_LOG"
+
+          set +e
+          timeout --signal=TERM --kill-after=5s 45s env SC_XQ_TRACE=1 \
+            "$PROBE" "$AUTHORITY" "$DOMAIN" "$SERVER_PUBKEY" \
+            "1F" 1 5000 --noise-mode nk --noise-timeout-ms 20000 \
+            > "$PROBE_LOG" 2>&1
+          PROBE_STATUS=$?
+          set -e
+
+          sudo kill -INT "$TCPDUMP_PID" >/dev/null 2>&1 || true
+          wait "$TCPDUMP_PID" 2>/dev/null || true
+          TCPDUMP_PID=""
+
+          if [[ -s "$PCAP" ]]; then
+            echo "pcap_bytes=$(wc -c < "$PCAP" | tr -d ' ')" | tee -a "$BUILD_LOG"
+            sudo tcpdump -nn -tttt -vvv -r "$PCAP" > "$OUT_DIR/pcap-dns-summary.txt" 2>&1 || true
           else
-            echo "c_live_nk_probe=FAIL on all discovered authoritative servers" | tee -a "$BUILD_LOG"
-            exit 1
+            echo "pcap=EMPTY" | tee -a "$BUILD_LOG"
+            : > "$OUT_DIR/pcap-dns-summary.txt"
           fi
 
-      - name: Upload C live probe diagnostics
+          echo "=== XQTRACE and probe result ==="
+          grep -E 'XQTRACE (TX_CONTROL|TX_DATA|RX_DNS|RX_XQ|DNS_EXPIRE|RX_UNMATCHED)|Engine B XQ RX REJECT|NOISE_.*AUTHENTICATED|ENGINEB_XQ_SMUX_SSH_BANNER_OK' "$PROBE_LOG" || true
+          cat "$PROBE_LOG"
+          echo "probe_exit=$PROBE_STATUS" | tee -a "$BUILD_LOG"
+
+          if [[ "$PROBE_STATUS" -eq 0 ]] && grep -Fq "ENGINEB_XQ_SMUX_SSH_BANNER_OK" "$PROBE_LOG"; then
+            echo "c_live_direct_authority_probe=PASS" | tee -a "$BUILD_LOG"
+          else
+            echo "c_live_direct_authority_probe=FAIL_OR_INCONCLUSIVE" | tee -a "$BUILD_LOG"
+            echo "::error::The single direct-authority NK probe did not reach SSH identification. Classify using PCAP DNS IDs and XQTRACE; no source protocol changes were made."
+            exit 23
+          fi
+
+      - name: Upload direct-authority PCAP and diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: engineb-c-live-authoritative-dns
-          path: ${{ runner.temp }}/engineb-c-live-nk/
+          name: engineb-c-direct-authority-pcap
+          path: ${{ runner.temp }}/engineb-c-direct-authority/
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 14
