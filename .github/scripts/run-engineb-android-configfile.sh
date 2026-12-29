@@ -13,11 +13,11 @@ sha256sum() {
   fi
 }
 OUT_DIR="$RUNNER_TEMP/engineb-android-emulator"
-CONFIG_REL="Slow-Dns-C/bansos5.1ftnl"
+CONFIG_REL="Slow-Dns-C/slowdns-vipreem.my.id.1ftnl"
 CONFIG_PATH="$GITHUB_WORKSPACE/$CONFIG_REL"
-CONFIG_NAME="bansos5.1ftnl"
-CONFIG_LABEL="bansos5"
-SLOWDNS_NS="ns-sgt.vipreem.my.id"
+CONFIG_NAME="slowdns-vipreem.my.id.1ftnl"
+CONFIG_LABEL="aduhh"
+SLOWDNS_NS="ns-id.vipreem.my.id"
 ANDROID_CONFIG=""
 OUT_CONFIG_URI=""
 APP_DATA_DIR=""
