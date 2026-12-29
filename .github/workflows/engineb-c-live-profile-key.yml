@@ -89,7 +89,7 @@ jobs:
           } | tee "$BUILD_LOG"
 
           OVERALL_PASS=false
-          for RESOLVER in "\${RESOLVERS[@]}"; do
+          for RESOLVER in "${RESOLVERS[@]}"; do
             RESOLVER_DIR="$OUT_DIR/$RESOLVER"
             mkdir -p "$RESOLVER_DIR"
             echo "resolver_test_start=$RESOLVER" | tee -a "$BUILD_LOG"
@@ -177,6 +177,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: engineb-c-live-resolver-comparison
-          path: \${{ runner.temp }}/engineb-c-live-nk/
+          path: ${{ runner.temp }}/engineb-c-live-nk/
           if-no-files-found: warn
           retention-days: 7
