@@ -86,7 +86,7 @@ jobs:
             echo "probe_stops_at=SSH identification banner before SSH authentication"
           } | tee "$BUILD_LOG"
 
-          mapfile -t AUTH_NS < <(dig +time=4 +tries=1 +short NS "$PARENT_DOMAIN" "@$BOOTSTRAP_RESOLVER" | sed 's/\.$//' | sort -u)
+          mapfile -t AUTH_NS < <(dig "@$BOOTSTRAP_RESOLVER" +time=4 +tries=1 +short NS "$PARENT_DOMAIN" | sed 's/\.$//' | sort -u)
           if [[ ${#AUTH_NS[@]} -eq 0 ]]; then
             echo "::error::Could not discover the parent zone's authoritative nameservers."
             exit 22
@@ -95,7 +95,7 @@ jobs:
           OVERALL_PASS=false
           AUTH_INDEX=0
           for NS_HOST in "${AUTH_NS[@]}"; do
-            mapfile -t NS_IPS < <(dig +time=4 +tries=1 +short A "$NS_HOST" "@$BOOTSTRAP_RESOLVER" | grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' | sort -u)
+            mapfile -t NS_IPS < <(dig "@$BOOTSTRAP_RESOLVER" +time=4 +tries=1 +short A "$NS_HOST" | grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' | sort -u)
             if [[ ${#NS_IPS[@]} -eq 0 ]]; then
               echo "authoritative_ns=$NS_HOST ipv4=unresolved" | tee -a "$BUILD_LOG"
               continue
