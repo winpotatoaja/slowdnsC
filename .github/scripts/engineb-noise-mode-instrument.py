@@ -168,6 +168,7 @@ def main() -> int:
         identifier: str,
         resume_after_attach: bool = False,
         discovery_source: str = "process-poll",
+        enable_child_gating: bool = False,
     ) -> None:
         with state_lock:
             if pid in attach_attempted:
@@ -195,11 +196,15 @@ def main() -> int:
             script = None
             try:
                 session = device.attach(pid)
+                if enable_child_gating:
+                    session.enable_child_gating()
                 script = session.create_script(js_source)
                 script.on("message", lambda message, data: on_message(pid, message, data))
                 script.load()
                 sessions.append(session)
                 scripts.append(script)
+                if enable_child_gating:
+                    child_gating_sessions.append(session)
                 append_status(status_path, "target_hook_attached", "true")
                 append_status(status_path, "target_attach_attempts", attempt)
                 final_error = None
@@ -424,39 +429,22 @@ def main() -> int:
 
     def attach_parent_process(pid: int) -> None:
         # libdnstt.so is an Android shared library loaded into the app process,
-        # not normally a process whose name is "libdnstt.so". Attach the hook
-        # agent to the app now; its ModuleObserver will install the safe VA
-        # hooks when the native library is loaded after Connect.
+        # not normally a process whose name is "libdnstt.so". Attach once and
+        # enable child gating on the same Frida session; another attach to the
+        # same PID can fail because it is already being debugged.
         append_status(status_path, "parent_process_pid", pid)
         attach_target(
             pid,
             "com.oneftunnel.app",
             resume_after_attach=False,
             discovery_source="parent-process",
+            enable_child_gating=True,
         )
-
-        # Retain child gating as a fallback for builds that exec a separate
-        # native helper instead of loading libdnstt.so in the app process.
-        session = None
-        try:
-            session = device.attach(pid)
-            session.enable_child_gating()
-            sessions.append(session)
-            child_gating_sessions.append(session)
+        if pid in attach_attempted and not attach_failure_seen.is_set():
             append_status(status_path, "parent_process_attached", "true")
             append_status(status_path, "parent_child_gating_enabled", "true")
-        except Exception as exc:
+        else:
             append_status(status_path, "parent_process_attached", "false")
-            append_status(
-                status_path,
-                "parent_child_gating_error",
-                f"{type(exc).__name__}:{' '.join(str(exc).split())[:180]}"
-            )
-            if session is not None:
-                try:
-                    session.detach()
-                except Exception:
-                    pass
 
     append_status(status_path, "event_dispatch_mode", "single_worker_queue")
     device.on("spawn-added", on_spawn)
