@@ -1978,3 +1978,28 @@ This timing/gating discrepancy is a strong alternative explanation for the live 
 **Next discriminating client-side experiment:** change only the startup scheduling to match Run #90: issue CONTROL first, then transmit DATA seq=0 and seq=1 back-to-back without waiting for the CONTROL response or seq=0 ACK. Preserve QTYPE/SVCB, carrier bytes, prefix/body framing, Noise_NK, and the supplied responder key. Capture a C-side UDP PCAP or equivalent raw-query/response trace for this one integrated run. If the server returns M2, the earlier rejection was caused by launch scheduling/gating rather than a required KK identity. If it still rejects, the strict-NK/AppLock or responder-key hypothesis becomes stronger. Do not extract the app's client private identity and do not repeat the unchanged NK probe.
 
 A separate observed non-match is the DNS transaction-ID initial value: Android began at 34269 (carrier mask seeds 0xdd, 0xde, 0xdf); C Run #98 began at IDs 1, 2, 3 (seeds 0x01, 0x02, 0x03) because t->dns_id starts at zero. This should be randomized for Android parity, but the timing/gate change is the primary discriminator.
+
+
+### Gemini second review — confirmed startup scheduler defect and minimal C fix (2026-12-30)
+
+The second independent review correctly traced why Run #98's DATA seq=1 followed the seq=0 ACK rather than immediately following the prefix. The original scheduler used `gate_open` both as lifecycle/endpoint state and as a transmit gate. In addition, the initial CONTROL branch and the ordinary pump epilogue called `sd_xq_tunnel_complete_write_locked()` even when the waiting outbound stream write had not yet been sent. This let the two separate Noise `io.write()` calls be marked complete while their chunks remained queued behind the gate.
+
+The fix is limited to `src/xq_tunnel.c`:
+- Add an independent `startup_control_sent` state.
+- Send exactly one startup CONTROL request before DATA, but do not complete the waiting stream write in the CONTROL branch.
+- Keep the write request pending so the next pump pass gets its baseline send and emits DATA seq=0.
+- Allow outbound DATA after the startup CONTROL has been sent, without waiting for `gate_open` / the CONTROL response. Keep `gate_open` for lifecycle, NXDOMAIN support detection and startup timeout handling.
+- Randomize the initial 16-bit DNS transaction ID with the existing OpenSSL RNG before sequential allocation, matching the official client's random initial ID behavior more closely.
+
+The change is [commit f2a00b7](https://github.com/winpotatoaja/slowdnsC/commit/f2a00b7fc0ae80fb43f23075d7ded089796bdc3f). No Noise framing, carrier, Base32, DNS, SVCB, or XQ packet codec was changed. The source comment at the gate now explicitly records the Run #90 observed schedule.
+
+The dedicated live C workflow was expanded to first run the complete local DNS/XQ/Noise/smux integration in both NK and KK modes, then execute one active-profile NK probe with a private raw UDP/53 PCAP captured to the workflow artifact. Workflow update: [commit aa5e7b9](https://github.com/winpotatoaja/slowdnsC/commit/aa5e7b989ac72eda41f6b4d53b77ba68394057b9).
+
+**Validation still pending:** no real-server conclusion is claimed until the local integration step passes and the live C trace/PCAP confirms:
+1. CONTROL counter=1 is the first query.
+2. DATA seq=0 (counter=2, prefix 00 30) follows without waiting for CONTROL response.
+3. DATA seq=1 (counter=3, 48-byte M1) follows without waiting for seq=0 ACK.
+4. Server response to M1 (M2) is actually visible in the raw capture / XQ response.
+5. Noise authentication, smux stream and SSH identification banner succeed.
+
+If the corrected schedule still receives REJECT with no M2, strict NK/AppLock policy and responder-key mismatch remain unresolved independent hypotheses. A 48-byte Noise record is not evidence that the official app chose NK or KK.
