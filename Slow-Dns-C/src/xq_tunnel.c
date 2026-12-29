@@ -2289,11 +2289,11 @@ static void *sd_xq_tunnel_pump_main(void *context) {
         }
 
         /*
-         * Engine B's first normal XQ exchange is a control-only COUNTER
-         * packet. The official Android capture sends this and receives a
-         * valid response before placing the Noise length prefix in DATA
-         * sequence 0. Keep stream DATA queued until that first response
-         * opens the gate.
+         * Run #90's official Android PCAP shows CONTROL first, but then
+         * DATA seq=0 (Noise length prefix) and seq=1 (48-byte M1) are both
+         * transmitted before the CONTROL response arrives. This gate still
+         * waits for that response before releasing stream DATA, so it is a
+         * known startup-scheduling mismatch under investigation.
          */
         if (run_sender && first_pass_budget != 0u && !t->gate_open &&
             t->outbound_head != NULL && active_requests == 0u &&
