@@ -2,11 +2,6 @@ name: Frida child gating compatibility smoke
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - ".github/scripts/frida-child-gating-smoke.py"
-      - ".github/workflows/frida-child-gating-smoke.yml"
 
 permissions:
   contents: read
