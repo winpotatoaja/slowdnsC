@@ -1709,3 +1709,8 @@ To isolate the Run #85 regression candidate, the Android helper now makes parent
 - The temporary path-filtered push trigger and marker file were removed immediately after run creation. The workflow on `main` is verified restored to `workflow_dispatch` only, `runs-on: macos-26`, with `instrument_parent_children=false` by default.
 
 At first status check, Run #86 was queued; no runtime result is claimed yet. This is one controlled capture to isolate the parent attach/child-gating variable. Do not add another attempt while it is queued or active. No production C source or XQ/Noise protocol behavior was changed.
+
+
+### New active Vipreem profile selected for the next Android capture
+
+The user supplied a newly active Engine B account that was independently confirmed to connect successfully in the official Android app. The repository backup is `Slow-Dns-C/slowdns-vipreem.my.id.1ftnl`; the capture helper is now configured to import that file, expect the profile label `aduhh`, and detect the DNS suffix `ns-id.vipreem.my.id`. The Android emulator is launched with its system DNS resolver explicitly set to `8.8.8.8` via the emulator `-dns-server` option. The previous expired `bansos5.1ftnl` profile and its suffix are no longer used by this capture path. The new SSH credentials and server public key are intentionally not copied into logs or documentation. Run #86 was cancelled before producing a usable Android capture; it is not a protocol failure. No production C protocol code has been changed.
