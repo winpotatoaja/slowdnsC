@@ -1735,3 +1735,48 @@ Run #88 was cancelled while the Android guest repeatedly displayed an ANR dialog
 Run #89 (Actions 52490287666) used the restored Run #83 workflow baseline, the active Vipreem backup, and resolver 8.8.8.8. The app reached the home UI after language selection, but the subsequent `ACTION_VIEW` import opened a second `MainActivity` while the previous app process was still alive. Android reported an input-dispatch ANR on the new activity; repeated Wait taps did not recover it. No Connect press or DNS transport occurred. This is not an SSH authentication failure and not evidence against the account or SlowDNS protocol.
 
 Run #87's import preview confirms the new backup parses and displays the profile title and endpoint, and its home snapshot shows the new profile in the selector; the previous failure there was only the guessed label mismatch. The helper now uses the actual title. For the next integrated capture, the helper additionally force-stops 1FTunnel after staging and before ACTION_VIEW, verifies the process is gone, and thus asks Android to cold-start one MainActivity for the import intent rather than adding a second activity to an active task. ANR recovery is bounded to one Wait; if the dialog persists, the run captures diagnostics and exits instead of repeating the same ineffective tap many times. Backup, profile title, nameserver, 8.8.8.8 resolver, APK, and XQ/Noise implementation remain unchanged.
+
+
+### Run #90 — successful Engine B session and first full SVCB/XQ PCAP (2026-12-29)
+
+Run [#52496250394](https://github.com/winpotatoaja/slowdnsC/actions/runs/52496250394) completed successfully on 2026-12-29. The Android diagnostics artifact is [#18134583046](https://github.com/winpotatoaja/slowdnsC/actions/runs/52496250394/artifacts/18134583046) (4,269,018 bytes; expires 2027-01-01). The uploaded ZIP contains the raw PCAP, tcpdump-decoded output, redacted Android logcat and app log, import/connect UI snapshots, Frida observer output, native runtime metadata, and the exact APK `libdnstt.so` extracted from the installed ARM64 package.
+
+The active Vipreem profile imported and was selectable. The app log records the complete success sequence:
+- `VPN siap`
+- `SlowDNS memilih 1F`
+- `Transport SlowDNS tersambung`
+- `Mengautentikasi`
+- `SSH fingerprint trusted`
+- `Server SSH siap`
+- `SSH tersambung`
+- `Forwarding SSH siap`
+- `UDPGW siap`
+- `Engine aktif`
+- `Rute VPN aktif` / `Rute VPN siap`
+- `Connection is ready` and `Tersambung`
+
+The `Multi Login BANNED!!` phrase is part of the server's welcome/terms banner; it is not an authentication failure in this run. The later explicit SSH connected, forwarding-ready, engine-active, route-ready, and connection-ready messages confirm that the session succeeded.
+
+#### Raw PCAP findings
+
+The raw file `engineb-android-qemu-dns.pcap` is 548,679 bytes. It contains 2,623 captured UDP DNS packets; tcpdump reported zero packets dropped by the capture kernel. The tunnel portion spans approximately 10:10:32–10:16:17 UTC (344.6 seconds).
+
+Independent parsing of the DNS wire format confirms:
+- 1,216 outgoing tunnel queries use QTYPE 64 (SVCB), class IN, sent directly to resolver `8.8.8.8:53`.
+- Every one of those 1,216 queries carries an EDNS OPT record advertising UDP payload size 4096.
+- Every tunnel QNAME ends with the marker and suffix `.0.ns-id.vipreem.my.id`. Encoded data is carried in one or more labels; the longest labels reach the DNS 63-octet label limit and longer names are split across labels.
+- 1,203 matching DNS responses were captured. 1,201 are NOERROR SVCB answers; each contains private SvcParam key 65280 (`0xff00`). The SVCB records use priority 1, root target, and TTL 60. The private parameter value lengths range from 3 to 922 bytes (RDLENGTH 10 to 929 bytes), giving both small control/ack-like values and larger payload-bearing responses for offline XQ framing analysis.
+- Two other responses are SERVFAIL with EDNS Extended DNS Error code 22 (No Reachable Authority). Thirteen query IDs have no matching response in this capture. The capture itself reports zero kernel drops, so those are resolver/upstream unanswered transactions rather than local tcpdump drop evidence; their precise cause is not established.
+- The response OPT records advertise UDP payload size 512. Ordinary platform DNS traffic is also present in the PCAP and is distinct from the tunnel's QTYPE 64 traffic.
+
+This is the first captured live session in this workstream that proves the official client completed the Engine B SVCB carrier, Noise/SSH setup, and full SSH/VPN readiness while using the new profile and Google DNS. The QTYPE, QNAME marker/suffix, EDNS request size, private SvcParam ID, and raw SvcParam values are now grounded by a real PCAP rather than inferred only from APK inspection.
+
+#### Remaining gaps — do not overclaim
+
+- Frida successfully attached to native PID 3744 and installed both the keypair-branch hook at static VA `0x6e88b8` and KK-template-copy hook at `0x6e88c0`, with no install errors. Neither hook fired; `noise_pattern_observed=false`, selected template is unknown, and NK versus KK is still **not established**. The hooks were installed around the time the transport was coming up, after the helper process already existed; a late attach is a plausible explanation, not a proven cause.
+- Native process metadata capture and exact `-pubkey` argument capture were not requested. `native_pubkey_capture=skipped_not_requested`; the optional C NK parity-probe steps were skipped. Therefore this run does not demonstrate that the C client can exchange the captured response stream with the server.
+- The capture script version used by Run #90 polled the connected header twelve times and did not explicitly press Disconnect in the app. It nevertheless stopped tcpdump gracefully, finalized redacted diagnostics, and uploaded the full artifact. The later early-break plus explicit app-disconnect behavior is implemented in commit [`4f0cf698`](https://github.com/winpotatoaja/slowdnsC/commit/4f0cf698846bf2499598e503c3a7a7225db2b70e); Run #90 predates that fix.
+- The optional C probe in the workflow still contains the previous resolver and DNS suffix values. Before enabling it for this profile, update those inputs to `8.8.8.8` and `ns-id.vipreem.my.id`; do not run the stale `129.226.95.101` / `ns-sgt.vipreem.my.id` probe as if it were this session.
+- No production C source or protocol implementation changed as part of Run #90.
+
+Next implementation work should use this PCAP and the matching installed `libdnstt.so` as the live reference for the C DNS carrier/SVCB parser and XQ request/response framing. Keep the NK/KK selection and end-to-end C parity probe as separate unresolved gates; do not treat the successful Android session alone as proof that the C runtime is complete.
