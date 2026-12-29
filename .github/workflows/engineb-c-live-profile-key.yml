@@ -2,11 +2,6 @@ name: Engine B C direct delegated-authority NK probe
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - .github/workflow-triggers/run102-engineb-direct-authority.marker
 
 permissions:
   contents: read
