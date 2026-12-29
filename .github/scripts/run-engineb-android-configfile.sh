@@ -998,23 +998,33 @@ fi
   echo "device=$(adb -s "$SERIAL" shell getprop ro.product.device | tr -d '\r')"
 } | tee "$OUT_DIR/emulator-info.txt"
 
-# Do not proceed on an x86_64 guest with an ARM translation layer. The
-# Engine B child is a standalone AArch64 ELF; its Bionic linker must match.
+# The accelerated x86_64 Google APIs image must expose Google's ARM64
+# native bridge. Android itself runs x86_64 under HVF; the official Engine B
+# ARM64 libraries are translated in-process by libndk_translation.
 GUEST_ABIS="$(adb -s "$SERIAL" shell getprop ro.product.cpu.abilist | tr -d '\r')"
 GUEST_NATIVE_BRIDGE="$(adb -s "$SERIAL" shell getprop ro.dalvik.vm.native.bridge | tr -d '\r')"
+GUEST_ARM64_ISA="$(adb -s "$SERIAL" shell getprop ro.dalvik.vm.isa.arm64 | tr -d '\r')"
+GUEST_NATIVE_BRIDGE_EXEC="$(adb -s "$SERIAL" shell getprop ro.enable.native.bridge.exec | tr -d '\r')"
+GUEST_BRIDGE_LIBRARY="$(adb -s "$SERIAL" shell find /system /vendor -name libndk_translation.so -print -quit 2>/dev/null | tr -d '\r')"
 {
   echo "guest_abi_list=$GUEST_ABIS"
   echo "guest_native_bridge=$GUEST_NATIVE_BRIDGE"
+  echo "guest_arm64_isa=$GUEST_ARM64_ISA"
+  echo "guest_native_bridge_exec=$GUEST_NATIVE_BRIDGE_EXEC"
+  echo "guest_native_bridge_library=$GUEST_BRIDGE_LIBRARY"
 } | tee "$OUT_DIR/guest-abi-check.txt"
-if [[ "$GUEST_ABIS" != *arm64-v8a* || "$GUEST_ABIS" == *x86_64* ]]; then
-  echo "::error::The Android guest is not a native ARM64 system image."
+if [[ "$GUEST_ABIS" != *x86_64* || "$GUEST_ABIS" != *arm64-v8a* ]]; then
+  echo "::error::The x86_64 Google APIs guest does not advertise both x86_64 and ARM64 ABIs."
   exit 21
 fi
-if [[ -n "$GUEST_NATIVE_BRIDGE" && "$GUEST_NATIVE_BRIDGE" != "0" ]]; then
-  echo "::error::Unexpected Android native bridge in the ARM64 guest: $GUEST_NATIVE_BRIDGE"
+if [[ "$GUEST_NATIVE_BRIDGE" != "libndk_translation.so" ||
+      "$GUEST_ARM64_ISA" != "x86_64" ||
+      "$GUEST_NATIVE_BRIDGE_EXEC" != "1" ||
+      -z "$GUEST_BRIDGE_LIBRARY" ]]; then
+  echo "::error::The Google APIs image does not expose a complete ARM64 native-bridge runtime."
   exit 21
 fi
-echo "native_arm64_guest_verified=true"
+echo "x86_64_hvf_guest_with_arm64_native_bridge_verified=true"
 
 adb -s "$SERIAL" shell settings put global window_animation_scale 0
 adb -s "$SERIAL" shell settings put global transition_animation_scale 0
@@ -1848,14 +1858,27 @@ adb -s "$SERIAL" shell cmd appops get com.oneftunnel.app ACTIVATE_VPN | tr -d '\
 adb -s "$SERIAL" shell cmd deviceidle whitelist +com.oneftunnel.app >> "$OUT_DIR/android-permissions.txt" 2>&1 || true
 
 
-# Start the main activity directly; recover once if the Pixel launcher ANR blocks UI.
+# Start 1FTunnel only after Android launcher/system services are responsive.
+# If the ANR dialog cannot be recovered, stop here; do not carry a dead
+# SystemUI/Settings state into import and create secondary UI errors.
 if ! adb -s "$SERIAL" shell am start -W -n com.oneftunnel.app/.MainActivity > "$OUT_DIR/app-first-launch.txt" 2>&1; then
-  dismiss_android_anr
-  adb -s "$SERIAL" shell am force-stop com.google.android.apps.nexuslauncher >/dev/null 2>&1 || true
-  adb -s "$SERIAL" shell am start -W -n com.oneftunnel.app/.MainActivity > "$OUT_DIR/app-first-launch.txt" 2>&1 || { echo "::error::Could not launch 1FTunnel MainActivity."; exit 9; }
+  if ! dismiss_android_anr; then
+    collect_import_ui_diagnostics
+    echo "::error::Android was not responsive enough to launch 1FTunnel; stopping before profile import."
+    exit 9
+  fi
+  if ! adb -s "$SERIAL" shell am start -W -n com.oneftunnel.app/.MainActivity > "$OUT_DIR/app-first-launch-retry.txt" 2>&1; then
+    collect_import_ui_diagnostics
+    echo "::error::Could not launch 1FTunnel MainActivity after bounded Android recovery."
+    exit 9
+  fi
 fi
 sleep 5
-dismiss_android_anr || true
+if ! dismiss_android_anr; then
+  collect_import_ui_diagnostics
+  echo "::error::Android ANR remains after first launch; refusing to continue to backup import."
+  exit 9
+fi
 
 # Complete the same first-run language screen that run #18 handled before
 # sending ACTION_VIEW. If its hierarchy cannot be read, do not send an import
@@ -2041,7 +2064,7 @@ echo "native_backup_view_intent_sent=true"
 
 # Do not close/relaunch 1FTunnel while its ACTION_VIEW import is in progress:
 # doing so would replace the backup intent with a plain MainActivity launch.
-# If Android raises an ANR dialog during TCG processing, choose Wait so the
+# If Android raises an ANR dialog during app import, choose Wait so the
 # original activity and its import intent remain alive, then keep polling.
 IMPORT_UI_SEEN=false
 IMPORT_ANR_WAIT_COUNT=0
