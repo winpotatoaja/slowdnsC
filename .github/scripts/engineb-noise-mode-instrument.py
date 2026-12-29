@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 import os
 import signal
 import sys
@@ -77,6 +78,8 @@ def main() -> int:
     append_status(status_path, "frida_remote_endpoint", args.endpoint)
 
     state_lock = threading.Lock()
+    event_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="frida-event-worker")
+    queued_target_pids = set()
     target_process_seen = threading.Event()
     hooks_installed = threading.Event()
     branch_seen = threading.Event()
@@ -256,18 +259,59 @@ def main() -> int:
             except Exception:
                 pass
 
-    def on_spawn(spawn) -> None:
-        identifier = str(getattr(spawn, "identifier", "") or "")
+    def queue_process_target(pid: int, identifier: str, discovery_source: str) -> None:
+        # Process polling runs on the observer thread, but all Frida attach and
+        # resume operations are serialized on the worker with device signals.
+        with state_lock:
+            if pid in attach_attempted or pid in queued_target_pids:
+                return
+            queued_target_pids.add(pid)
+
+        def attach_when_ready() -> None:
+            try:
+                attach_target(
+                    pid,
+                    identifier,
+                    resume_after_attach=False,
+                    discovery_source=discovery_source,
+                )
+            finally:
+                with state_lock:
+                    queued_target_pids.discard(pid)
+
+        try:
+            event_executor.submit(attach_when_ready)
+        except RuntimeError:
+            with state_lock:
+                queued_target_pids.discard(pid)
+
+    def process_spawn_event(pid: int, identifier: str) -> None:
         if os.path.basename(identifier) == TARGET_BASENAME:
             attach_target(
-                spawn.pid,
+                pid,
                 identifier,
                 resume_after_attach=True,
                 discovery_source="spawn-gating",
             )
         else:
             try:
-                device.resume(spawn.pid)
+                device.resume(pid)
+            except Exception:
+                pass
+
+    def on_spawn(spawn) -> None:
+        # Frida callbacks must not perform synchronous attach() work. Snapshot
+        # only the PID and executable identifier, then hand it to the worker.
+        try:
+            pid = int(spawn.pid)
+        except Exception:
+            return
+        identifier = str(getattr(spawn, "identifier", "") or "")
+        try:
+            event_executor.submit(process_spawn_event, pid, identifier)
+        except RuntimeError:
+            try:
+                device.resume(pid)
             except Exception:
                 pass
 
@@ -310,20 +354,15 @@ def main() -> int:
             except Exception:
                 pass
 
-    def on_child_added(child) -> None:
+    def process_child_added(
+        pid: int,
+        parent_pid: int,
+        origin: str,
+        path: str,
+        identifier: str,
+    ) -> None:
         # Child metadata contains executable path/argv; retain only the
         # basename, origin, and PIDs. Never log arguments or environment.
-        try:
-            pid = int(child.pid)
-        except Exception:
-            return
-        try:
-            parent_pid = int(getattr(child, "parent_pid", 0) or 0)
-        except Exception:
-            parent_pid = 0
-        origin = str(getattr(child, "origin", "unknown") or "unknown").lower()
-        path = str(getattr(child, "path", "") or "")
-        identifier = str(getattr(child, "identifier", "") or "")
         basename = os.path.basename(path or identifier)
         append_status(
             status_path,
@@ -341,6 +380,36 @@ def main() -> int:
         elif origin == "fork":
             attach_child_monitor(pid, origin)
         else:
+            try:
+                device.resume(pid)
+            except Exception:
+                pass
+
+    def on_child_added(child) -> None:
+        # Keep the Frida Device signal callback non-blocking. The child stays
+        # gated while the worker attaches instrumentation and then resumes it.
+        try:
+            pid = int(child.pid)
+        except Exception:
+            return
+        try:
+            parent_pid = int(getattr(child, "parent_pid", 0) or 0)
+        except Exception:
+            parent_pid = 0
+        origin = str(getattr(child, "origin", "unknown") or "unknown").lower()
+        path = str(getattr(child, "path", "") or "")
+        identifier = str(getattr(child, "identifier", "") or "")
+        try:
+            event_executor.submit(
+                process_child_added,
+                pid,
+                parent_pid,
+                origin,
+                path,
+                identifier,
+            )
+        except RuntimeError:
+            # Fail open during shutdown; never strand a gated child.
             try:
                 device.resume(pid)
             except Exception:
@@ -372,6 +441,7 @@ def main() -> int:
                 except Exception:
                     pass
 
+    append_status(status_path, "event_dispatch_mode", "single_worker_queue")
     device.on("spawn-added", on_spawn)
     device.on("child-added", on_child_added)
     try:
@@ -379,6 +449,12 @@ def main() -> int:
         append_status(status_path, "spawn_gating_enabled", "true")
     except Exception as exc:
         append_status(status_path, "instrumentation_error", f"spawn_gating_failed:{type(exc).__name__}")
+        try:
+            device.off("spawn-added", on_spawn)
+            device.off("child-added", on_child_added)
+        except Exception:
+            pass
+        event_executor.shutdown(wait=True)
         return 6
 
     if args.parent_pid > 0:
@@ -392,11 +468,10 @@ def main() -> int:
     try:
         for process in device.enumerate_processes():
             if os.path.basename(process.name) == TARGET_BASENAME:
-                attach_target(
-                    process.pid,
-                    process.name,
-                    resume_after_attach=False,
-                    discovery_source="initial-enumeration",
+                queue_process_target(
+                    int(process.pid),
+                    str(process.name),
+                    "initial-enumeration",
                 )
     except Exception as exc:
         append_status(status_path, "initial_process_scan", f"failed:{type(exc).__name__}")
@@ -429,11 +504,10 @@ def main() -> int:
                                 process_inventory_seen.add(inventory_item)
                                 append_status(status_path, "process_inventory", inventory_item)
                         if os.path.basename(process_name) == TARGET_BASENAME:
-                            attach_target(
-                                process.pid,
+                            queue_process_target(
+                                int(process.pid),
                                 process_name,
-                                resume_after_attach=False,
-                                discovery_source="process-poll",
+                                "process-poll",
                             )
                 except Exception as exc:
                     process_scan_errors += 1
@@ -442,6 +516,18 @@ def main() -> int:
             time.sleep(0.05)
         append_status(status_path, "process_poll_errors", process_scan_errors)
     finally:
+        # Stop new callbacks first, then finish every queued attach/resume task
+        # before disabling gating and detaching the sessions they may use.
+        try:
+            device.off("spawn-added", on_spawn)
+        except Exception:
+            pass
+        try:
+            device.off("child-added", on_child_added)
+        except Exception:
+            pass
+        event_executor.shutdown(wait=True)
+        append_status(status_path, "event_worker_shutdown", "complete")
         try:
             device.disable_spawn_gating()
             append_status(status_path, "spawn_gating_enabled", "false")
@@ -462,14 +548,6 @@ def main() -> int:
                 session.detach()
             except Exception:
                 pass
-        try:
-            device.off("spawn-added", on_spawn)
-        except Exception:
-            pass
-        try:
-            device.off("child-added", on_child_added)
-        except Exception:
-            pass
 
     append_status(status_path, "target_process_seen", str(target_process_seen.is_set()).lower())
     append_status(status_path, "target_attach_failure_seen", str(attach_failure_seen.is_set()).lower())
