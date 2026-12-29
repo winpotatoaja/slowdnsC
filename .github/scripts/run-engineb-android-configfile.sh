@@ -1364,7 +1364,9 @@ fi
 echo "adoptable_storage_prepartition_volumes_ready=true"
 echo "adoptable_storage_prepartition_stable_streak=3"
 sleep 10
-if ! wait_for_emulated_stable "adoptable-storage-prepartition-after-settle" 10; then
+# Android may perform one delayed vold/FUSE reset after boot; allow
+# the service to recover and produce three consecutive mounted observations.
+if ! wait_for_emulated_stable "adoptable-storage-prepartition-after-settle" 45; then
   echo "adoptable_storage_prepartition_quiet_period_verified=false"
   collect_adoptable_disk_diagnostics
   echo "::error::emulated;0 did not remain mounted after the pre-partition quiet period."
