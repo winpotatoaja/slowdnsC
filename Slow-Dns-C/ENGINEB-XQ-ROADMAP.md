@@ -1697,3 +1697,15 @@ The *workflow* succeeded because the optional Noise observer is nonfatal and the
 **Next controlled action:** preserve the worker-queued observer and global spawn-gating, but disable only the optional parent-PID attach/child-gating path for one integrated Android capture, keeping the same profile, APK, and runner label. This isolates whether attaching to the MainActivity process changes app behavior. Do not modify production C or infer an NK/KK mode from Run #85. If the carrier returns, retain that capture and pursue earlier helper instrumentation without reading key material; if the invalid-config error remains, compare runner/runtime differences before changing protocol code.
 
 No C source, XQ framing, Noise framing, or key material handling was changed by Run #85.
+
+
+### Isolated capture with parent child-gating disabled — Run #86 queued
+
+To isolate the Run #85 regression candidate, the Android helper now makes parent-process attachment/child-gating explicitly opt-in. The worker queue, global Frida spawn-gating, and repeated process polling remain enabled regardless. A manual workflow input `instrument_parent_children` defaults to false; enabling it is no longer implicit.
+
+- Helper change: [7a7fa8423e12cbd3a1d2a6716c6c7e563e867728](https://github.com/winpotatoaja/slowdnsC/commit/7a7fa8423e12cbd3a1d2a6716c6c7e563e867728).
+- Workflow input/env wiring: [a815cec50b30779638cafb458cd219179fce959b](https://github.com/winpotatoaja/slowdnsC/commit/a815cec50b30779638cafb458cd219179fce959b).
+- One integrated Android run [#52449937779](https://github.com/winpotatoaja/slowdnsC/actions/runs/52449937779) was queued on 2026-12-29 from trigger commit `c238ebab5d3ff3fb648d3908aa301f74f8faf9d9`, using the same `macos-15` ARM64 runner class as Run #85. On the triggering commit, parent child-gating is disabled; Frida global spawn-gating and worker-side attach/resume remain enabled.
+- The temporary path-filtered push trigger and marker file were removed immediately after run creation. The workflow on `main` is verified restored to `workflow_dispatch` only, `runs-on: macos-26`, with `instrument_parent_children=false` by default.
+
+At first status check, Run #86 was queued; no runtime result is claimed yet. This is one controlled capture to isolate the parent attach/child-gating variable. Do not add another attempt while it is queued or active. No production C source or XQ/Noise protocol behavior was changed.
