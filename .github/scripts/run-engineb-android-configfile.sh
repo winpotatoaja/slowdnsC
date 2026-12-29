@@ -1033,7 +1033,7 @@ adb -s "$SERIAL" shell settings put global animator_duration_scale 0
 if [[ "$(uname -s)" == "Darwin" ]]; then
   CAPTURE_INTERFACE="$(route -n get default 2>/dev/null | awk '/interface:/{print $2; exit}')"
   if [[ -z "$CAPTURE_INTERFACE" ]]; then
-    echo "::error::Could not resolve the Apple Silicon runner's default network interface."
+    echo "::error::Could not resolve the macOS runner's default network interface."
     exit 6
   fi
   echo "packet_capture_backend=macos_host_interface:$CAPTURE_INTERFACE"
