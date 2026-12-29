@@ -1834,10 +1834,33 @@ The Frida module-observer API is supported by the pinned Frida runtime and repor
 
 The workflow remains manual-only (`workflow_dispatch`) and selects `macos-26`. The next capture reuses the active profile, resolver 8.8.8.8, suffix `ns-id.vipreem.my.id`, QTYPE 1F and Noise NK C probe. No production C protocol source or wire codec has been changed based on Run #92.
 
-### Run #93 — retry macOS 26 with verified popup recovery and app-process module observer (2026-12-29)
+### Run #93 — macOS ARM64 TCG stalled Android System Server before app onboarding (2026-12-29)
 
-Run [#52509240608](https://github.com/winpotatoaja/slowdnsC/actions/runs/52509240608) was successfully created from the corrected main revision, with job [162450489646](https://github.com/winpotatoaja/slowdnsC/actions/runs/52509240608) initially queued on `macos-26`. This run repeats the active-profile Android capture with resolver 8.8.8.8, suffix `ns-id.vipreem.my.id`, QTYPE 1F and the exact-key C NK parity probe enabled.
+Run [#52509240608](https://github.com/winpotatoaja/slowdnsC/actions/runs/52509240608) completed with failure. Artifact [#18141373682](https://github.com/winpotatoaja/slowdnsC/actions/runs/52509240608/artifacts/18141373682) (718,794 bytes; expires 2027-01-01) was inspected directly.
 
-The Run #92 popup recovery branch is now fixed even when the accessibility bridge returns a null root: it always attempts BACK, takes a new snapshot, and taps outside the measured popup only if the Home `connectButton` remains absent. The helper refuses to proceed until it can verify the Home screen again. The Frida observer is now given the app PID, attached once to the app process, and listens for the `libdnstt.so` module load before installing the already reverse-engineered, key-safe hooks.
+Confirmed sequence:
+- macOS 26 ARM64 hosted runner booted Android API 35 ARM64 using full-system QEMU TCG (`-accel off`). The emulator was not using HVF.
+- 1FTunnel's MainActivity start returned `Status: ok`, but Android platform services then became unstable. The recorded ANR was `com.android.settings/.FallbackHome`; the focused-window snapshot also showed ANR windows for `com.android.systemui` and Settings.
+- Watchdog runtime log explicitly records `Blocked in handler on main thread (main) for 67s`, followed by `WATCHDOG KILLING SYSTEM PROCESS` and `GOODBYE`. The blocked stack is inside `Log.println_native` / `Looper.showSlowLog` in `system_server`. Six subsequent Bluetooth stack SIGABRT summaries were also captured.
+- The helper selected Wait repeatedly, then correctly refused to send the backup intent while the first-run UI remained unavailable. The later "first-run UI is neither language screen nor main screen" error was a secondary guard after the platform ANR, not a profile-import or SlowDNS error.
+- Connect was never pressed, the nameserver was not contacted, and both the C NK steps were skipped. No evidence about the SlowDNS C protocol or active account was produced.
 
-The one-shot push path filter and marker were removed immediately after Run #93 was recorded. The workflow was fetched again and verified to be `workflow_dispatch`-only and still set to `runs-on: macos-26`. No temporary trigger file remains. Run #93 is only queued at this point; its Android capture, NK/KK observation and C probe results remain unknown until the job executes. No production C protocol source was changed.
+The earlier hypothesis that simply changing the ARM64 macOS runner to HVF would solve this was not valid. GitHub's own runner documentation states nested virtualization is not supported on arm64 macOS runners because of Apple's Virtualization Framework. GitHub's runner-images issue #13505 (closed as not planned on 2026-01-08) explicitly confirms that Hypervisor.framework remains unavailable on those hosted ARM64 VMs. GitHub's ARM64 hosted Linux runners also do not expose nested KVM according to runner-images issue #14062 (maintainer comment 2026-08-20). References: [GitHub macOS ARM64 limitations](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#limitations-for-arm64-macos-runners), [runner-images #13505](https://github.com/actions/runner-images/issues/13505), [runner-images #14062](https://github.com/actions/runner-images/issues/14062).
+
+The Run #92 UI-popup recovery and app-process Frida observer changes remain in the repository. However, they were not exercised meaningfully in Run #93 because Android did not reach a stable first-run state.
+
+### Run #94 — switch to Intel macOS + HVF x86_64 guest with ARM64 translation (2026-12-29)
+
+The GitHub-hosted runner matrix confirms that `macos-26-intel` is available as a 4-vCPU / 14-GB Intel runner. Unlike the ARM64 macOS runner, the Intel macOS path can use Hypervisor.framework; GitHub's runner-images issue #9460 documents the HVF limitation specifically on ARM64 macOS while its Intel macOS runners were working. References: [GitHub runner matrix](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), [runner-images #9460](https://github.com/actions/runner-images/issues/9460).
+
+The workflow and capture helper have been changed for the next run:
+- Runner: `macos-26-intel`; host preflight requires `x86_64`, `kern.hv_support=1`, and a successful Android Emulator `-accel-check` showing Hypervisor.framework. Emulator launch forces `-accel on`; there is no TCG fallback.
+- Android guest: API 35 `google_apis;x86_64`, with AVD name `engineb_x86_64`. Android itself runs x86_64 under HVF.
+- The helper checks both `x86_64` and `arm64-v8a` ABI advertisement, `ro.dalvik.vm.native.bridge=libndk_translation.so`, `ro.dalvik.vm.isa.arm64=x86_64`, `ro.enable.native.bridge.exec=1`, and the actual `libndk_translation.so` runtime file before importing the official APK. The official ARM64 `libdnstt.so` payload is still SHA-256 checked against the known APK build.
+- Frida's ARM64 branch instrumentation is disabled by default for this capture. It remains an optional manual input, but native-bridge execution can differ from ARM64-native execution and Frida hook parity is not assumed.
+- The native process monitor remains enabled for the exact server public `-pubkey` capture. The C parity step still runs Noise NK with resolver 8.8.8.8, suffix `ns-id.vipreem.my.id`, QTYPE 1F, and checks for an SSH identification string over smux. It never reads the app's private client identity.
+- ANR recovery is now fail-fast both at first launch and during backup import. When Android cannot recover, the helper captures diagnostics and exits without continuing into unrelated UI checks.
+
+This is an execution-model change, not a production C protocol change. ARM64 libraries will be translated by Google's x86_64 Android native bridge rather than executed natively. OWASP warns that ARM binary translation can change behavior or cause crashes; therefore a successful run will prove the Engine B flow under this documented translated environment, but should not be conflated with a native ARM64 device result. Reference: [OWASP MASTG — ARM binary translation on x86 emulators](https://mas.owasp.org/MASTG/0x05b-Android-Security-Testing/).
+
+Before the next Actions trigger, the workflow is manual-only (`workflow_dispatch`), the runner is `macos-26-intel`, and the one-shot marker will be removed immediately after the push event creates Run #94. No production C transport or codec source has been modified.
