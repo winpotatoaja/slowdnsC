@@ -2003,3 +2003,30 @@ The dedicated live C workflow was expanded to first run the complete local DNS/X
 5. Noise authentication, smux stream and SSH identification banner succeed.
 
 If the corrected schedule still receives REJECT with no M2, strict NK/AppLock policy and responder-key mismatch remain unresolved independent hypotheses. A 48-byte Noise record is not evidence that the official app chose NK or KK.
+
+
+## Run #99 and Run #100 — corrected C schedule passes locally; recursive DNS comparison reaches XQ REJECT (2026-12-30)
+
+### Run #99 — scheduler correction
+[Run #99](https://github.com/winpotatoaja/slowdnsC/actions/runs/52599948188) tested the minimal startup scheduling correction in commit [f2a00b7](https://github.com/winpotatoaja/slowdnsC/commit/f2a00b7fc0ae80fb43f23075d7ded089796bdc3f).
+
+- Native C build passed.
+- The integrated local DNS/XQ/Noise/smux responder passed for both NK and KK.
+- The live profile-only NK attempt sent CONTROL counter 1, DATA seq=0/counter 2 (Noise length prefix 00 30), and DATA seq=1/counter 3 (48-byte M1) back-to-back without waiting for the CONTROL or seq=0 response.
+- Google Public DNS returned RCODE=2 / SERVFAIL for the dynamic seq=1 carrier query. Its EDNS Extended DNS Error was code 22, identifying no reachable authority at the reported ns-id.vipreem.my.id delegation. The raw PCAP confirms that this was a DNS resolver failure, not a Noise authentication result.
+
+### Run #100 — Google versus Cloudflare recursive resolvers
+[Run #100](https://github.com/winpotatoaja/slowdnsC/actions/runs/52601005315) passed the native build and local NK/KK integration again. Its live outcomes differed by recursive resolver:
+
+- Google 8.8.8.8: the CONTROL and DATA requests received RCODE=2 / SERVFAIL with EDE 22. No XQ reply was available for those failed DNS transactions.
+- Cloudflare 1.1.1.1: the dynamic carrier requests received DNS NOERROR and SVCB answers. The answer correlated with client DATA seq=1 decoded as an XQ packet with REJECT flag 0x04; it did not contain the responder Noise message.
+- Apex NS/SOA/A queries for ns-id.vipreem.my.id returned NXDOMAIN through both recursive resolvers. The parent zone vipreem.my.id returned Cloudflare nameservers. Apex NXDOMAIN is recorded as diagnostic context only; the decisive live carrier result is the correlated SVCB answer carrying XQ REJECT.
+
+**Interpretation:** the C startup scheduler mismatch is fixed and validated against the local integration responder. The real recursive-DNS path is now proven to deliver the carrier query to a service that returns an XQ REJECT when the C profile-only NK client submits its first 48-byte Noise message. Neither the Noise responder flight nor Noise authentication, smux, or SSH banner was reached. The generic XQ REJECT does not encode its reason, so it does not by itself prove a wrong server key, an expired SSH account, or strict AppLock.
+
+The APK/source audit remains relevant but conditional: the inspected Android build enables its AppLock identity path and selects KK when that identity is available, while the standalone C NK probe has no such client identity. A prior protected C-KK preflight confirmed that the ENGINEB_CLIENT_STATIC_KEY Actions secret is not configured. Do not repeat the same recursive NK probe, generate an unregistered KK identity, extract/reconstruct the APK's embedded private identity, or alter XQ/Noise framing without new wire evidence.
+
+### Next discriminating check
+The workflow was updated in commits [c95538c](https://github.com/winpotatoaja/slowdnsC/commit/c95538ccf783d29bef853d05ee293aac3eba6e5e) and [bec3ec0](https://github.com/winpotatoaja/slowdnsC/commit/bec3ec0ca8bd27f1bf3f85ad5eea2b6d39ffe211) to discover the parent zone's published Cloudflare nameservers, resolve their IPv4 addresses, and run one captured C NK session directly against each authoritative nameserver rather than through a recursive resolver. This distinguishes recursive-resolver behavior from the authoritative service response without changing client protocol bytes.
+
+If the direct authoritative response is also XQ REJECT at DATA seq=1, the client-side evidence will have exhausted the useful resolver-path differential. M2 then remains blocked on a server admission/Noise identity condition or a separately verified profile/service endpoint; a real Noise reply is required before changing the C Noise or smux layers. The workflow remains manual-only after its one-shot test trigger is removed.
