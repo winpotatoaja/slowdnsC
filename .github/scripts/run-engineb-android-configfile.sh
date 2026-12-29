@@ -171,7 +171,7 @@ start_noise_mode_observer() {
   local parent_pid
   # libdnstt.so is loaded inside this Android app process. Give Frida its PID
   # before Connect so the ModuleObserver can catch the later native dlopen.
-  parent_pid="$(adb_bounded 10 shell pidof com.oneftunnel.app 2>/dev/null | tr -d '\\r' | awk '{print $1}' || true)"
+  parent_pid="$(adb_bounded 10 shell pidof com.oneftunnel.app 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)"
   if [[ ! "$parent_pid" =~ ^[0-9]+$ ]]; then
     echo "::warning::Could not resolve the live 1FTunnel PID for the Noise observer."
     return 1
