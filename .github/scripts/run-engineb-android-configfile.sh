@@ -494,26 +494,24 @@ enable_verbose_app_logs() {
   # clickable LinearLayout, so ui_tap resolves the parent and taps it.
   if ui_tap label "Semua log" log-options-menu; then
     echo "app_log_option_selected=Semua log"
+    sleep 2
+    ui_snapshot log-options-selected || true
   else
+    # Android can return a null accessibility root while the app's separate
+    # PopupWindow is focused. Still dismiss that native window; do not return
+    # before the common verification/recovery path below.
     echo "app_log_options=all_logs_not_selectable"
     ui_snapshot log-options-unavailable || true
-    adb -s "$SERIAL" shell input keyevent 4 >/dev/null 2>&1 || true
-    return 0
   fi
 
-  sleep 2
-  ui_snapshot log-options-selected || true
-
-  # Selecting a log filter does not always close the separate Android popup
-  # window. Dismiss it before any home-screen control is located or tapped.
-  if ! grep -Fq 'connectButton' "$OUT_DIR/log-options-selected.xml" 2>/dev/null; then
-    adb_bounded 8 shell input keyevent 4 >/dev/null 2>&1 || true
-    sleep 1
-  fi
+  # The log filter is a separate PopupWindow. First send BACK, then verify
+  # the underlying Home controls are visible in a fresh hierarchy snapshot.
+  adb_bounded 8 shell input keyevent 4 >/dev/null 2>&1 || true
+  sleep 1
   ui_snapshot log-options-dismissed || true
   if ! grep -Fq 'connectButton' "$OUT_DIR/log-options-dismissed.xml" 2>/dev/null; then
-    # Back can be swallowed by the popup on some Android 15 builds. Tapping
-    # outside its bounds dismisses it without selecting another log filter.
+    # Run #92 measured the popup at x=109..509 on a 720px-wide display.
+    # Tap outside its right edge in an inert note area to dismiss it.
     adb_bounded 8 shell input tap 650 800 >/dev/null 2>&1 || true
     sleep 1
     ui_snapshot log-options-dismissed-outside-tap || true
