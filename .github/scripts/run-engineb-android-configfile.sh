@@ -168,14 +168,21 @@ start_noise_mode_observer() {
   local status_file="$OUT_DIR/noise-mode-instrumentation-status.txt"
   local host_log="$OUT_DIR/noise-mode-instrumentation-host.log"
   local events_file="$OUT_DIR/noise-mode-observation.jsonl"
-  local parent_pid
   local -a parent_args=(--parent-pid 0)
-  parent_pid="$(tr -d '\r' < "$OUT_DIR/engineb-app-pid.txt" 2>/dev/null | awk '{print $1}' || true)"
-  if [[ "$parent_pid" =~ ^[0-9]+$ ]]; then
-    parent_args=(--parent-pid "$parent_pid")
-    echo "noise_mode_parent_pid=$parent_pid"
+  if [[ "${ENGINEB_PARENT_CHILD_GATING:-false}" == "true" ]]; then
+    local parent_pid
+    parent_pid="$(tr -d '\r' < "$OUT_DIR/engineb-app-pid.txt" 2>/dev/null | awk '{print $1}' || true)"
+    if [[ "$parent_pid" =~ ^[0-9]+$ ]]; then
+      parent_args=(--parent-pid "$parent_pid")
+      echo "noise_mode_parent_child_gating_requested=true"
+      echo "noise_mode_parent_pid=$parent_pid"
+    else
+      echo "noise_mode_parent_child_gating_requested=true"
+      echo "noise_mode_parent_pid=not_resolved"
+    fi
   else
-    echo "noise_mode_parent_pid=not_resolved"
+    echo "noise_mode_parent_child_gating_requested=false"
+    echo "noise_mode_parent_pid=not_requested"
   fi
 
   if ! : > "$status_file"; then
