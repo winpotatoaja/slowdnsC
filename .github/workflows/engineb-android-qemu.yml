@@ -8,6 +8,11 @@ on:
         type: boolean
         required: false
         default: true
+      instrument_parent_children:
+        description: "Attach to MainActivity and enable Frida parent child-gating (diagnostic only)"
+        type: boolean
+        required: false
+        default: false
       run_exact_key_c_nk_probe:
         description: "Optional separate C NK probe using the exact server public key captured from Android"
         type: boolean
@@ -227,6 +232,7 @@ jobs:
           ENGINEB_APK_URL: https://dev.1forcrkuota.com/downloads/1FTunnel-v0.7.26-build152.apk?v=518d5ff51d47
           ANDROID_I_WANT_MY_TCG: "yes"
           ENGINEB_NOISE_MODE_INSTRUMENT: ${{ github.event_name == 'push' || inputs.instrument_noise_mode }}
+          ENGINEB_PARENT_CHILD_GATING: ${{ github.event_name == 'workflow_dispatch' && inputs.instrument_parent_children || false }}
           ENGINEB_CAPTURE_NATIVE_PROCESS_METADATA: ${{ inputs.run_exact_key_c_nk_probe }}
         run: |
           set -Eeuo pipefail
