@@ -168,6 +168,15 @@ start_noise_mode_observer() {
   local status_file="$OUT_DIR/noise-mode-instrumentation-status.txt"
   local host_log="$OUT_DIR/noise-mode-instrumentation-host.log"
   local events_file="$OUT_DIR/noise-mode-observation.jsonl"
+  local parent_pid
+  # libdnstt.so is loaded inside this Android app process. Give Frida its PID
+  # before Connect so the ModuleObserver can catch the later native dlopen.
+  parent_pid="$(adb_bounded 10 shell pidof com.oneftunnel.app 2>/dev/null | tr -d '\\r' | awk '{print $1}' || true)"
+  if [[ ! "$parent_pid" =~ ^[0-9]+$ ]]; then
+    echo "::warning::Could not resolve the live 1FTunnel PID for the Noise observer."
+    return 1
+  fi
+  echo "noise_mode_parent_app_pid=$parent_pid"
 
   if ! : > "$status_file"; then
     echo "::warning::Could not create Noise observer status file; skipping observer."
@@ -175,6 +184,7 @@ start_noise_mode_observer() {
   fi
   "$FRIDA_PYTHON_PATH" .github/scripts/engineb-noise-mode-instrument.py \
     --endpoint 127.0.0.1:27042 \
+    --parent-pid "$parent_pid" \
     --js-path .github/scripts/engineb-noise-mode-hook.js \
     --library-file "$OUT_DIR/libdnstt-arm64.so" \
     --output "$events_file" \
