@@ -1930,3 +1930,23 @@ To avoid making C validation depend on the unstable Android guest, the dedicated
 This probe deliberately does not use the SSH username/password: the current executable stops at the SSH identification banner and does not implement SSH user authentication or a full local TCP forwarding runtime. Credentials must not be embedded in workflow YAML, fixtures, or logs. The next gate after Noise+smux is implementing/running a real SSH client through the smux stream; only that stage can test username/password authentication.
 
 Run [#52571591143](https://github.com/winpotatoaja/slowdnsC/actions/runs/52571591143), job `162664838440`, was triggered through a one-shot marker and the workflow was immediately restored to `workflow_dispatch` only; the marker was deleted. At the latest inspection, checkout had passed and native build dependency installation was in progress. No protocol result is available yet.
+
+
+### Run #98 — C built; live NK rejected at first 48-byte Noise message (2026-12-30, final result)
+
+Run [#52571591143](https://github.com/winpotatoaja/slowdnsC/actions/runs/52571591143), job `162664838440`, completed with failure. This was the C-only workflow on Ubuntu 24.04; it did not depend on Android or QEMU. Native dependencies installed and `Slow-Dns-C/build/engineb-xq-probe` compiled successfully with `-Werror`.
+
+The probe used the newly supplied active profile server public key from `Slow-Dns-C/testdata/engineb-profile-server-pubkey.hex`, resolver `8.8.8.8`, suffix `ns-id.vipreem.my.id`, Engine B label `1F` (QTYPE 64/SVCB), one path, and Noise NK.
+
+The authoritative progression in the C trace:
+1. Startup control request: QTYPE64, 74-byte DNS query; response was NOERROR with one answer and the XQ gate opened.
+2. Client DATA seq=0 carried the two-byte Noise record length `00 30`; server returned a valid response with cumulative ACK=1.
+3. Client DATA seq=1 carried a 48-byte Noise message 1.
+4. The same 48-byte DATA seq=1 was retransmitted once after approximately 1.13 seconds.
+5. The DNS response to the retransmission was NOERROR/SVCB at the DNS layer but carried XQ flags `0x04` (REJECT), with no DATA and no ACK. C logged `Noise NK C handshake failed at stage: read responder Noise message` and the session stopped before receiving a Noise responder message.
+
+This is a protocol-level result, not a build or Android-emulator failure. It localizes the current discrepancy to the server's treatment of the first 48-byte Noise message, or to the context/format that accompanies it. It does not by itself prove that the supplied public key is wrong, that the account is invalid, or that Noise NK is unsupported. The SSH username/password are not used by this probe; it stops before SSH authentication.
+
+The comparison reference is Run #90, [#52496250394](https://github.com/winpotatoaja/slowdnsC/actions/runs/52496250394), where the official Android app using this active profile and the same `8.8.8.8` / `ns-id.vipreem.my.id` / QTYPE64 carrier completed SSH and VPN readiness. Its PCAP recorded 1,216 outgoing tunnel queries, 1,201 successful SVCB responses carrying private SvcParam 65280, and fully reassembled bidirectional XQ DATA streams with no gaps. The Noise NK/KK mode remains unknown because the optional branch hooks did not fire. The APK inspection evidence that the app uses KK when its AppLock identity is present remains a hypothesis relevant to this discrepancy, not proof that Run #90 used KK.
+
+Do not repeat an unchanged NK test, alter already parity-confirmed DNS/XQ codecs without evidence, capture/extract the app's private identity, or contact a server operator. The next step is independent review of the Run #90 PCAP conclusions, Run #98 XQTRACE, Noise pattern requirements, and C implementation to identify one discriminating client-side explanation/experiment before further edits.
