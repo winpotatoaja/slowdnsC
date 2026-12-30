@@ -2,6 +2,9 @@ name: Engine B C paired direct-authority vs recursive-resolver NK probe
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflow-triggers/run104-engineb-route-pair.marker'
 
 permissions:
   contents: read
@@ -58,7 +61,9 @@ jobs:
           cleanup() {
             if [[ -n "$TCPDUMP_PID" ]]; then
               sudo kill -INT "$TCPDUMP_PID" >/dev/null 2>&1 || true
-              wait "$TCPDUMP_PID" 2>/dev/null || true
+              sleep 0.2
+              sudo kill -TERM "$TCPDUMP_PID" >/dev/null 2>&1 || true
+              TCPDUMP_PID=""
             fi
             unset SERVER_PUBKEY
             rm -f -- "$KEY_FILE"
@@ -109,7 +114,7 @@ jobs:
           run_probe() {
             local label="$1"
             local target="$2"
-            local route_info iface egress_src pcap probe_log tcpdump_log capture_ready probe_status
+            local route_info iface egress_src pcap probe_log tcpdump_log pidfile capture_ready probe_status tcpdump_pid
             route_info="$(ip -4 route get "$target")"
             iface="$(awk '{for (i=1; i<=NF; i++) if ($i=="dev") {print $(i+1); exit}}' <<< "$route_info")"
             egress_src="$(awk '{for (i=1; i<=NF; i++) if ($i=="src") {print $(i+1); exit}}' <<< "$route_info")"
@@ -121,25 +126,47 @@ jobs:
             pcap="$OUT_DIR/$label-$target-udp53.pcap"
             probe_log="$OUT_DIR/$label-probe.log"
             tcpdump_log="$OUT_DIR/$label-tcpdump.log"
+            pidfile="$OUT_DIR/$label-tcpdump.pid"
             echo "route=$label target=$target interface=$iface local_source_ipv4=$egress_src" | tee -a "$BUILD_LOG"
 
-            sudo tcpdump -nni "$iface" -s0 -U -w "$pcap" "host $target and udp port 53" > "$tcpdump_log" 2>&1 &
-            TCPDUMP_PID=$!
+            # Launch tcpdump inside a root shell and record the tcpdump PID itself.
+            # Do not rely on the background sudo wrapper PID: sudo may exit separately.
+            if sudo sh -c '
+              set -eu
+              iface="$1"
+              pcap="$2"
+              target="$3"
+              log="$4"
+              pidfile="$5"
+              nohup tcpdump -Z root -nni "$iface" -s0 -U -w "$pcap" "host $target and udp port 53" > "$log" 2>&1 < /dev/null &
+              echo "$!" > "$pidfile"
+            ' sh "$iface" "$pcap" "$target" "$tcpdump_log" "$pidfile"; then
+              tcpdump_pid="$(sudo cat "$pidfile")"
+              TCPDUMP_PID="$tcpdump_pid"
+            else
+              tcpdump_pid=""
+            fi
+
             capture_ready=false
-            for attempt in $(seq 1 40); do
-              if grep -qi 'listening on' "$tcpdump_log" && kill -0 "$TCPDUMP_PID" 2>/dev/null; then
-                capture_ready=true
-                break
-              fi
-              if ! kill -0 "$TCPDUMP_PID" 2>/dev/null; then
-                cat "$tcpdump_log"
-                break
-              fi
-              sleep 0.25
-            done
-            if [[ "$capture_ready" != "true" ]]; then
-              echo "::error::tcpdump failed to start for route $label."
-              return 1
+            if [[ -n "$tcpdump_pid" ]]; then
+              for attempt in $(seq 1 40); do
+                if grep -qi 'listening on' "$tcpdump_log" && sudo kill -0 "$tcpdump_pid" 2>/dev/null; then
+                  capture_ready=true
+                  break
+                fi
+                if ! sudo kill -0 "$tcpdump_pid" 2>/dev/null; then
+                  cat "$tcpdump_log" 2>/dev/null || true
+                  break
+                fi
+                sleep 0.25
+              done
+            fi
+
+            if [[ "$capture_ready" == "true" ]]; then
+              echo "route=$label pcap_capture=READY tcpdump_pid=$tcpdump_pid" | tee -a "$BUILD_LOG"
+            else
+              echo "route=$label pcap_capture=NOT_READY probe_will_still_run=true" | tee -a "$BUILD_LOG"
+              cat "$tcpdump_log" 2>/dev/null || true
             fi
 
             set +e
@@ -150,9 +177,17 @@ jobs:
             probe_status=$?
             set -e
 
-            sudo kill -INT "$TCPDUMP_PID" >/dev/null 2>&1 || true
-            wait "$TCPDUMP_PID" 2>/dev/null || true
-            TCPDUMP_PID=""
+            if [[ -n "$tcpdump_pid" ]]; then
+              sudo kill -INT "$tcpdump_pid" >/dev/null 2>&1 || true
+              for attempt in $(seq 1 20); do
+                if ! sudo kill -0 "$tcpdump_pid" 2>/dev/null; then
+                  break
+                fi
+                sleep 0.25
+              done
+              sudo kill -TERM "$tcpdump_pid" >/dev/null 2>&1 || true
+              TCPDUMP_PID=""
+            fi
 
             if [[ -s "$pcap" ]]; then
               echo "route=$label pcap_bytes=$(wc -c < "$pcap" | tr -d ' ')" | tee -a "$BUILD_LOG"
@@ -170,7 +205,7 @@ jobs:
             return 0
           }
 
-          # Resolver path first, then direct authority, on the same runner.
+          # Run both paths even if packet capture startup fails on one path.
           run_probe resolver "$RESOLVER"
           run_probe direct "$AUTHORITY"
 
