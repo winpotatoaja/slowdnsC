@@ -2,6 +2,9 @@ name: Engine B Android accelerated x86_64 emulator capture
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflow-triggers/run106-engineb-noise-pattern.marker'
     inputs:
       instrument_noise_mode:
         description: "Optional observer for NK/KK branch only; no key material is read"
@@ -72,7 +75,7 @@ jobs:
           node --check .github/scripts/engineb-noise-mode-hook.js
 
       - name: Prepare optional Frida ARM64 observer (native bridge diagnostic only)
-        if: ${{ inputs.instrument_noise_mode }}
+        if: ${{ inputs.instrument_noise_mode || github.event_name == 'push' }}
         continue-on-error: true
         timeout-minutes: 10
         run: |
@@ -232,7 +235,7 @@ jobs:
       - name: Boot accelerated Android x86_64 and capture Engine B profile
         env:
           ENGINEB_APK_URL: https://dev.1forcrkuota.com/downloads/1FTunnel-v0.7.26-build152.apk?v=518d5ff51d47
-          ENGINEB_NOISE_MODE_INSTRUMENT: ${{ inputs.instrument_noise_mode }}
+          ENGINEB_NOISE_MODE_INSTRUMENT: ${{ inputs.instrument_noise_mode || github.event_name == 'push' }}
           ENGINEB_CAPTURE_NATIVE_PROCESS_METADATA: false
         run: |
           set -Eeuo pipefail
@@ -430,7 +433,7 @@ jobs:
           bash .github/scripts/run-engineb-android-configfile.sh
 
       - name: Install OpenSSL for the native C parity probe
-        if: ${{ inputs.run_exact_key_c_nk_probe || github.event_name == 'push' }}
+        if: ${{ inputs.run_exact_key_c_nk_probe && github.event_name == 'workflow_dispatch' }}
         run: |
           set -Eeuo pipefail
           if ! brew list --versions openssl@3 >/dev/null 2>&1; then
@@ -443,7 +446,7 @@ jobs:
           echo "native_c_probe_openssl_path=$OPENSSL_PREFIX"
 
       - name: Run C NK with the supplied active-profile server public key
-        if: ${{ inputs.run_exact_key_c_nk_probe || github.event_name == 'push' }}
+        if: ${{ inputs.run_exact_key_c_nk_probe && github.event_name == 'workflow_dispatch' }}
         env:
           PROFILE_SERVER_PUBKEY_FILE: Slow-Dns-C/testdata/engineb-profile-server-pubkey.hex
         run: |
