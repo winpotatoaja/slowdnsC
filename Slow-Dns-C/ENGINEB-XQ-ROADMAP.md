@@ -2045,3 +2045,14 @@ The earlier [Run #90](https://github.com/winpotatoaja/slowdnsC/actions/runs/5249
 Run #106 changed the host/guest combination to `macos-26-intel` + x86_64 guest + ARM64 native bridge + HVF and failed before Android framework boot completed. There is no evidence that this architecture change alone caused the failure, but the proven ARM64/TCG configuration is the better controlled baseline.
 
 Next attempt: retain the current parent-process Frida observer and branch-only hooks (which are started before Connect and observe the later `libdnstt.so` module load), but restore the proven `macos-26-arm64` + API 35 ARM64 guest + Emulator Preview/QEMU 11 TCG configuration. Keep the active profile, DNS resolver `8.8.8.8`, and suffix `ns-id.vipreem.my.id`. Keep the C NK parity step disabled for this run; the only objective is to capture a valid official-client session and record the NK/KK branch in that same session. Do not inspect or export private-key memory. No production C source, DNS/XQ codec, Noise framing, or smux code was changed by Run #106.
+
+
+### Run #107 — Android ARM64 booted; obsolete x86_64/native-bridge guard blocked capture (2026-12-30)
+
+[Run #107](https://github.com/winpotatoaja/slowdnsC/actions/runs/52774525708) completed with failure, but Android itself booted successfully on the intended `macos-26-arm64` runner. The guest was Android 15 / API 35, `sdk_phone64_arm64`, with ABI list `arm64-v8a`; `android_guest_boot_completed=true` was recorded. The ARM64 Frida 17.32.3 server and matching host Python package were downloaded and validated, and the observer script syntax checks passed.
+
+The capture helper then exited with code 21 at its ABI preflight. A guard left over from the former x86_64 + `libndk_translation.so` architecture required both `x86_64` and `arm64-v8a` in the guest ABI list, plus the translation bridge. Those conditions are intentionally absent from a direct ARM64 guest. This is a workflow preflight regression, not an Android boot failure, app failure, Frida attach result, or Engine B protocol result. The helper stopped before downloading/importing the APK, starting Frida in Android, pressing Connect, or capturing a session. No Noise pattern was observed.
+
+The configuration was compared against [Run #90](https://github.com/winpotatoaja/slowdnsC/actions/runs/52496250394): Run #90 used the same `default/arm64-v8a` API 35 image and also reported only `arm64-v8a`; it successfully ran the official app through SlowDNS, SSH connection, forwarding, and VPN readiness. Therefore the direct ARM64 configuration is the evidence-backed baseline. The ABI preflight must accept a native ARM64 guest without requiring a translation bridge, while retaining the x86_64 + ARM64-bridge check only for that alternate architecture.
+
+No production C, DNS carrier, XQ framing, Noise, smux, or SSH code was changed.
