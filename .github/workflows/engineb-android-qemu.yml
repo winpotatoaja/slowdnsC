@@ -1,4 +1,4 @@
-name: Engine B Android accelerated x86_64 emulator capture
+name: Engine B Android ARM64 TCG Noise-pattern observation
 
 on:
   workflow_dispatch:
@@ -13,43 +13,41 @@ on:
         type: boolean
         required: false
         default: true
+  push:
+    paths:
+      - '.github/workflow-triggers/run107-engineb-noise-pattern.marker'
+
 permissions:
   contents: read
 
 concurrency:
-  group: engineb-android-macos-intel-hvf
+  group: engineb-android-macos-arm64-tcg
   cancel-in-progress: true
 
 jobs:
   android-qemu:
-    name: Boot Android API 35 x86_64 with HVF and ARM64 native bridge
-    runs-on: macos-26-intel
+    name: Boot Android API 35 ARM64 with QEMU 11 TCG
+    runs-on: macos-26
     timeout-minutes: 180
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Verify Intel macOS host and Hypervisor.framework availability
+      - name: Verify macOS ARM64 host for ARM64 Android guest under QEMU TCG
         run: |
           set -euo pipefail
           HOST_ARCH="$(uname -m)"
           HOST_OS="$(uname -s)"
           echo "emulator_host_arch=$HOST_ARCH"
           echo "emulator_host_os=$HOST_OS"
-          if [ "$HOST_ARCH" != "x86_64" ] || [ "$HOST_OS" != "Darwin" ]; then
-            echo "::error::This workflow requires the macos-26-intel runner."
+          if [ "$HOST_ARCH" != "arm64" ] || [ "$HOST_OS" != "Darwin" ]; then
+            echo "::error::This workflow requires a macOS ARM64 runner."
             exit 2
           fi
-          HV_SUPPORT="$(sysctl -n kern.hv_support 2>/dev/null || echo 0)"
-          echo "macos_hypervisor_support=$HV_SUPPORT"
-          if [ "$HV_SUPPORT" != "1" ]; then
-            echo "::error::Apple Hypervisor.framework is unavailable on this runner; refusing to fall back to slow TCG."
-            exit 2
-          fi
-          echo "android_emulator_acceleration=HVF"
-          echo "android_emulator_host_arch=x86_64"
-          echo "android_emulator_guest_arch=x86_64"
-          echo "android_arm64_execution=native_bridge"
+          echo "android_emulator_acceleration=TCG"
+          echo "android_emulator_host_arch=arm64"
+          echo "android_emulator_guest_arch=arm64-v8a"
+          echo "android_emulator_hvf=disabled"
 
       - name: Verify macOS capture and ELF diagnostic tools
         run: |
@@ -72,7 +70,7 @@ jobs:
           node --check .github/scripts/engineb-noise-mode-hook.js
 
       - name: Prepare optional Frida ARM64 observer (native bridge diagnostic only)
-        if: ${{ inputs.instrument_noise_mode }}
+        if: ${{ inputs.instrument_noise_mode || github.event_name == 'push' }}
         continue-on-error: true
         timeout-minutes: 10
         run: |
@@ -110,7 +108,7 @@ jobs:
           echo "== existing Android SDK launcher =="
           file "$ANDROID_HOME/emulator/emulator" 2>/dev/null || true
 
-      - name: Install stable Android Emulator and API 35 Google APIs x86_64 image
+      - name: Install Android Emulator Preview (QEMU 11) and API 35 ARM64 image
         run: |
           set -euo pipefail
           OUT_DIR="$RUNNER_TEMP/engineb-android-emulator"
@@ -132,35 +130,34 @@ jobs:
           # the step fail under pipefail despite a successful package install.
           ANSWERS="$RUNNER_TEMP/sdkmanager-license-answers.txt"
           for _ in $(seq 1 100); do echo y; done > "$ANSWERS"
-          SDK_LOG="$OUT_DIR/sdkmanager-stable-install.log"
-          if ! "$SDKMANAGER" --sdk_root="$NEW_SDK" --channel=0 \
-            "emulator" \
+          SDK_LOG="$OUT_DIR/sdkmanager-preview-install.log"
+          if ! "$SDKMANAGER" --sdk_root="$NEW_SDK" --channel=3 \
+            "emulators;latest" \
             "platform-tools" \
-            "system-images;android-35;google_apis;x86_64" < "$ANSWERS" > "$SDK_LOG" 2>&1; then
+            "system-images;android-35;default;arm64-v8a" < "$ANSWERS" > "$SDK_LOG" 2>&1; then
             cat "$SDK_LOG"
-            echo "::error::Stable Android Emulator SDK package installation failed."
+            echo "::error::Android SDK Preview package installation failed."
             exit 3
           fi
           cat "$SDK_LOG"
-          mkdir -p "$AVD_HOME/engineb_x86_64.avd"
-          cat > "$AVD_HOME/engineb_x86_64.ini" <<EOF
+          mkdir -p "$AVD_HOME/engineb_arm64.avd"
+          cat > "$AVD_HOME/engineb_arm64.ini" <<EOF
           avd.ini.encoding=UTF-8
-          avd.ini.displayname=EngineB x86_64 API 35 with ARM64 translation
-          path=$AVD_HOME/engineb_x86_64.avd
-          path.rel=avd/engineb_x86_64.avd
+          avd.ini.displayname=EngineB ARM64 API 35
+          path=$AVD_HOME/engineb_arm64.avd
+          path.rel=avd/engineb_arm64.avd
           target=android-35
           EOF
-          cat > "$AVD_HOME/engineb_x86_64.avd/config.ini" <<'EOF'
-          AvdId=engineb_x86_64
-          avd.ini.displayname=EngineB x86_64 API 35 with ARM64 translation
-          image.sysdir.1=system-images/android-35/google_apis/x86_64/
+          cat > "$AVD_HOME/engineb_arm64.avd/config.ini" <<'EOF'
+          AvdId=engineb_arm64
+          avd.ini.displayname=EngineB ARM64 API 35
+          image.sysdir.1=system-images/android-35/default/arm64-v8a/
           target=android-35
-          tag.id=google_apis
-          abi.type=x86_64
-          hw.cpu.arch=x86_64
-          hw.ramSize=4096
-          hw.cpu.ncore=4
-          disk.dataPartition.size=8G
+          tag.id=default
+          abi.type=arm64-v8a
+          hw.cpu.arch=arm64
+          hw.ramSize=3072
+          disk.dataPartition.size=6G
           hw.lcd.width=720
           hw.lcd.height=1600
           hw.lcd.density=320
@@ -170,16 +167,16 @@ jobs:
           # directory layout. Android SDK packages may expose emulator under
           # emulator/ or emulators/latest/ depending on package revision.
           EMULATOR_BIN=""
-          for candidate in "$NEW_SDK/emulator/emulator" "$NEW_SDK/emulators/latest/emulator"; do
+          for candidate in "$NEW_SDK/emulators/latest/emulator" "$NEW_SDK/emulator/emulator"; do
             if [ -x "$candidate" ]; then EMULATOR_BIN="$candidate"; break; fi
           done
           if [ -z "$EMULATOR_BIN" ]; then
             EMULATOR_BIN="$(find "$NEW_SDK" -type f -name emulator -perm -111 -print -quit)"
           fi
-          QEMU_BIN="$(find "$NEW_SDK" -type f -name qemu-system-x86_64 -perm -111 -print -quit)"
+          QEMU_BIN="$(find "$NEW_SDK" -type f -name qemu-system-aarch64 -perm -111 -print -quit)"
           if [ -z "$EMULATOR_BIN" ] || [ -z "$QEMU_BIN" ]; then
-            find "$NEW_SDK" -maxdepth 6 -type f \( -name emulator -o -name qemu-system-x86_64 \) -print || true
-            echo "::error::Could not resolve installed Android Emulator or QEMU x86_64 binaries."
+            find "$NEW_SDK" -maxdepth 6 -type f \( -name emulator -o -name qemu-system-aarch64 \) -print || true
+            echo "::error::Could not resolve installed Android Emulator or QEMU AArch64 binaries."
             exit 4
           fi
           echo "ANDROID_HOME=$NEW_SDK" >> "$GITHUB_ENV"
@@ -203,7 +200,7 @@ jobs:
             file "$EMULATOR_BIN" "$QEMU_BIN" "$NEW_SDK/platform-tools/adb"
             echo "== dynamic dependencies: emulator launcher =="
             otool -L "$EMULATOR_BIN"
-            echo "== dynamic dependencies: QEMU x86_64 engine =="
+            echo "== dynamic dependencies: QEMU ARM64 engine =="
             otool -L "$QEMU_BIN"
             echo "== dynamic dependencies: adb =="
             otool -L "$NEW_SDK/platform-tools/adb"
@@ -215,13 +212,13 @@ jobs:
           if ! {
             echo "== emulator launcher version =="
             "$EMULATOR_BIN" -version
-            echo "== QEMU x86_64 engine binary =="
+            echo "== QEMU ARM64 engine binary =="
             file "$QEMU_BIN"
             shasum -a 256 "$QEMU_BIN"
             echo "== ADB version =="
             "$NEW_SDK/platform-tools/adb" version
-            echo "== Android x86_64 Google APIs system image =="
-            ls -la "$NEW_SDK/system-images/android-35/google_apis/x86_64"
+            echo "== Android ARM64 system image =="
+            ls -la "$NEW_SDK/system-images/android-35/default/arm64-v8a"
           } >> "$SDK_DIAG" 2>&1; then
             cat "$SDK_DIAG"
             echo "::error::An Android SDK executable failed its version or payload check."
@@ -229,20 +226,21 @@ jobs:
           fi
           cat "$SDK_DIAG"
 
-      - name: Boot accelerated Android x86_64 and capture Engine B profile
+      - name: Boot Android Emulator Preview with ARM64 TCG and capture profile
         env:
           ENGINEB_APK_URL: https://dev.1forcrkuota.com/downloads/1FTunnel-v0.7.26-build152.apk?v=518d5ff51d47
-          ENGINEB_NOISE_MODE_INSTRUMENT: ${{ inputs.instrument_noise_mode }}
+          ANDROID_I_WANT_MY_TCG: "yes"
+          ENGINEB_NOISE_MODE_INSTRUMENT: ${{ github.event_name == 'push' || inputs.instrument_noise_mode }}
           ENGINEB_CAPTURE_NATIVE_PROCESS_METADATA: false
         run: |
           set -Eeuo pipefail
           OUT_DIR="$RUNNER_TEMP/engineb-android-emulator"
           mkdir -p "$OUT_DIR"
-          EMULATOR="${EMULATOR_BIN:-$ANDROID_HOME/emulator/emulator}"
-          QEMU="${QEMU_BIN:-$(find "$ANDROID_HOME" -type f -name qemu-system-x86_64 -perm -111 -print -quit)}"
+          EMULATOR="${EMULATOR_BIN:-$ANDROID_HOME/emulators/latest/emulator}"
+          QEMU="${QEMU_BIN:-$(find "$ANDROID_HOME" -type f -name qemu-system-aarch64 -perm -111 -print -quit)}"
           ADB="$ANDROID_HOME/platform-tools/adb"
           if [ ! -x "$EMULATOR" ] || [ ! -x "$QEMU" ] || [ ! -x "$ADB" ]; then
-            echo "::error::Android Emulator, QEMU x86_64, or platform-tools is missing."
+            echo "::error::Android Emulator Preview, QEMU AArch64, or platform-tools is missing."
             exit 4
           fi
           echo "emulator_version:"
@@ -250,29 +248,23 @@ jobs:
           echo "qemu_engine_binary:"
           file "$QEMU"
           shasum -a 256 "$QEMU"
-          ACCEL_LOG="$OUT_DIR/hvf-accel-check.txt"
-          if ! "$EMULATOR" -accel-check > "$ACCEL_LOG" 2>&1; then
-            cat "$ACCEL_LOG"
-            echo "::error::Android Emulator cannot use Hypervisor.framework on this macOS Intel runner."
-            exit 5
-          fi
-          cat "$ACCEL_LOG"
-          if ! grep -Eiq 'Hypervisor\.Framework|HVF' "$ACCEL_LOG"; then
-            echo "::error::Android Emulator did not confirm Hypervisor.framework; refusing TCG fallback."
-            exit 5
-          fi
-          echo "acceleration=HVF"
+          echo "acceleration=TCG"
           echo "gpu_backend=swiftshader_indirect"
           HOST_CORES="$(sysctl -n hw.ncpu 2>/dev/null || echo 2)"
           case "$HOST_CORES" in ''|*[!0-9]*) HOST_CORES=2 ;; esac
-          # Run the guest with the full four-vCPU allocation used in Run 95.
-          # Two vCPUs caused repeated Android process-start ANRs and vold resets.
-          EMU_CORES=4
+          if [ "$HOST_CORES" -ge 4 ]; then
+            EMU_CORES=4
+          elif [ "$HOST_CORES" -ge 3 ]; then
+            EMU_CORES=3
+          else
+            EMU_CORES=2
+          fi
           echo "emulator_host_logical_cpus=$HOST_CORES"
           echo "android_guest_vcpus=$EMU_CORES"
-          # Use only the AOSP vold virtual disk for AdoptableHostTest-style storage.
-          "$EMULATOR" -avd engineb_x86_64 \
-            -accel on \
+          # Use only the AOSP vold virtual disk for AdoptableHostTest-style
+          # storage. The external -sdcard option is unsupported on Apple Silicon.
+          "$EMULATOR" -avd engineb_arm64 \
+            -accel off \
             -gpu swiftshader_indirect \
             -no-metrics -no-window -no-audio -no-boot-anim \
             -no-snapshot -no-snapshot-save \
@@ -321,7 +313,7 @@ jobs:
               break
             fi
             if ! kill -0 "$EMULATOR_PID" 2>/dev/null; then
-              echo "::error::Android Emulator exited before ADB registered the device."
+              echo "::error::Android Emulator Preview exited before ADB registered the device."
               break
             fi
             if (( attempt % 15 == 0 )); then
@@ -336,7 +328,7 @@ jobs:
             echo "== ADB poll stderr =="
             cat "$OUT_DIR/adb-poll.stderr" 2>/dev/null || true
             echo "== emulator process list =="
-            ps -Ao pid,etime,stat,command | grep -E 'emulator|qemu-system-x86_64|adb' | grep -v grep || true
+            ps -Ao pid,etime,stat,command | grep -E 'emulator|qemu-system-aarch64|adb' | grep -v grep || true
             tail -n 250 "$OUT_DIR/emulator-startup.log" || true
             echo "::error::ADB did not register emulator-5554 before the bounded startup deadline."
             exit 5
@@ -391,7 +383,7 @@ jobs:
               break
             fi
             if ! kill -0 "$EMULATOR_PID" 2>/dev/null; then
-              echo "::error::Android Emulator exited during guest boot."
+              echo "::error::Android Emulator Preview exited during guest boot."
               break
             fi
             if (( attempt % 15 == 0 )); then
@@ -430,7 +422,7 @@ jobs:
           bash .github/scripts/run-engineb-android-configfile.sh
 
       - name: Install OpenSSL for the native C parity probe
-        if: ${{ inputs.run_exact_key_c_nk_probe || github.event_name == 'push' }}
+        if: ${{ inputs.run_exact_key_c_nk_probe && github.event_name == 'workflow_dispatch' }}
         run: |
           set -Eeuo pipefail
           if ! brew list --versions openssl@3 >/dev/null 2>&1; then
@@ -443,7 +435,7 @@ jobs:
           echo "native_c_probe_openssl_path=$OPENSSL_PREFIX"
 
       - name: Run C NK with the supplied active-profile server public key
-        if: ${{ inputs.run_exact_key_c_nk_probe || github.event_name == 'push' }}
+        if: ${{ inputs.run_exact_key_c_nk_probe && github.event_name == 'workflow_dispatch' }}
         env:
           PROFILE_SERVER_PUBKEY_FILE: Slow-Dns-C/testdata/engineb-profile-server-pubkey.hex
         run: |
