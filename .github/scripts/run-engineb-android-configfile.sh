@@ -998,12 +998,11 @@ fi
   echo "device=$(adb -s "$SERIAL" shell getprop ro.product.device | tr -d '\r')"
 } | tee "$OUT_DIR/emulator-info.txt"
 
-# The accelerated x86_64 Google APIs image must expose Google's ARM64
-# native bridge. Android itself runs x86_64 under HVF; the official Engine B
-# ARM64 libraries are translated in-process by libndk_translation.
-# Probe the exact shared-library locations instead of walking all of /system.
-# Android 15's SELinux policy denies shell getattr on many executable files;
-# a broad find can therefore exit 1 under pipefail even when the bridge exists.
+# Run #90 proved that this workflow's direct arm64-v8a system image can boot
+# and run the official app. Accept that native guest without requiring an
+# x86_64 compatibility layer. Keep the older x86_64 + ARM64 native-bridge path
+# as an explicit alternative, but do not apply its requirements to ARM64 guests.
+GUEST_PRIMARY_ABI="$(adb -s "$SERIAL" shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r' || true)"
 GUEST_ABIS="$(adb -s "$SERIAL" shell getprop ro.product.cpu.abilist 2>/dev/null | tr -d '\r' || true)"
 GUEST_NATIVE_BRIDGE="$(adb -s "$SERIAL" shell getprop ro.dalvik.vm.native.bridge 2>/dev/null | tr -d '\r' || true)"
 GUEST_ARM64_ISA="$(adb -s "$SERIAL" shell getprop ro.dalvik.vm.isa.arm64 2>/dev/null | tr -d '\r' || true)"
@@ -1022,6 +1021,7 @@ done
 exit 1
 ' 2>/dev/null | tr -d '\r' || true)"
 {
+  echo "guest_primary_abi=$GUEST_PRIMARY_ABI"
   echo "guest_abi_list=$GUEST_ABIS"
   echo "guest_native_bridge=$GUEST_NATIVE_BRIDGE"
   echo "guest_arm64_isa=$GUEST_ARM64_ISA"
@@ -1029,18 +1029,26 @@ exit 1
   echo "guest_native_bridge_library=$GUEST_BRIDGE_LIBRARY"
   echo "guest_native_bridge_probe=explicit_library_paths"
 } | tee "$OUT_DIR/guest-abi-check.txt"
-if [[ "$GUEST_ABIS" != *x86_64* || "$GUEST_ABIS" != *arm64-v8a* ]]; then
-  echo "::error::The x86_64 Google APIs guest does not advertise both x86_64 and ARM64 ABIs."
+
+if [[ "$GUEST_PRIMARY_ABI" == "arm64-v8a" && "$GUEST_ABIS" == *arm64-v8a* ]]; then
+  echo "guest_execution_mode=direct_arm64"
+  echo "direct_arm64_guest_verified=true"
+  echo "arm64_native_bridge_required=false"
+elif [[ "$GUEST_PRIMARY_ABI" == "x86_64" &&
+        "$GUEST_ABIS" == *x86_64* &&
+        "$GUEST_ABIS" == *arm64-v8a* &&
+        "$GUEST_NATIVE_BRIDGE" == "libndk_translation.so" &&
+        "$GUEST_ARM64_ISA" == "x86_64" &&
+        "$GUEST_NATIVE_BRIDGE_EXEC" == "1" &&
+        -n "$GUEST_BRIDGE_LIBRARY" ]]; then
+  echo "guest_execution_mode=x86_64_with_arm64_native_bridge"
+  echo "x86_64_hvf_guest_with_arm64_native_bridge_verified=true"
+else
+  echo "::error::Unsupported Android ABI configuration for the ARM64 Engine B observer."
+  echo "Expected either a direct arm64-v8a guest or x86_64 with a verified ARM64 native bridge."
+  echo "Observed primary ABI: ${GUEST_PRIMARY_ABI:-unset}; ABI list: ${GUEST_ABIS:-unset}"
   exit 21
 fi
-if [[ "$GUEST_NATIVE_BRIDGE" != "libndk_translation.so" ||
-      "$GUEST_ARM64_ISA" != "x86_64" ||
-      "$GUEST_NATIVE_BRIDGE_EXEC" != "1" ||
-      -z "$GUEST_BRIDGE_LIBRARY" ]]; then
-  echo "::error::The Google APIs image does not expose a complete ARM64 native-bridge runtime."
-  exit 21
-fi
-echo "x86_64_hvf_guest_with_arm64_native_bridge_verified=true"
 
 adb -s "$SERIAL" shell settings put global window_animation_scale 0 >/dev/null 2>&1 || true
 adb -s "$SERIAL" shell settings put global transition_animation_scale 0 >/dev/null 2>&1 || true
