@@ -2,9 +2,6 @@ name: Engine B C paired direct-authority vs recursive-resolver NK probe
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - '.github/workflow-triggers/run104-engineb-route-pair.marker'
 
 permissions:
   contents: read
