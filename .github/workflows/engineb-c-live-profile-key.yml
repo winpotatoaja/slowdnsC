@@ -1,18 +1,21 @@
-name: Engine B C paired direct-authority vs recursive-resolver NK probe
+name: Engine B C resolver single-flight NK diagnostic
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflow-triggers/run105-engineb-single-flight.marker'
 
 permissions:
   contents: read
 
 concurrency:
-  group: engineb-c-live-route-pair
+  group: engineb-c-live-single-flight
   cancel-in-progress: false
 
 jobs:
-  c-live-route-pair:
-    name: Compare direct authority and recursive resolver with native C probe
+  c-live-single-flight:
+    name: Probe Engine B NK through recursive DNS with ordered XQ DATA
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -23,10 +26,9 @@ jobs:
         run: |
           set -Eeuo pipefail
           sudo apt-get update -qq
-          sudo apt-get install --no-install-recommends -y build-essential libssl-dev tcpdump bind9-dnsutils iproute2
+          sudo apt-get install --no-install-recommends -y build-essential libssl-dev tcpdump iproute2
           gcc --version
           openssl version
-          dig -v
           tcpdump --version
 
       - name: Build native Engine B XQ + Noise + smux probe
@@ -40,19 +42,22 @@ jobs:
           go version
           make -C Slow-Dns-C test-engineb-xq-integration
 
-      - name: Run paired live probes and capture both DNS paths
+      - name: Run one ordered live NK session and capture all interfaces
         env:
           PROFILE_SERVER_PUBKEY_FILE: Slow-Dns-C/testdata/engineb-profile-server-pubkey.hex
         run: |
           set -Eeuo pipefail
-          OUT_DIR="$GITHUB_WORKSPACE/engineb-c-route-pair-output"
+          OUT_DIR="$GITHUB_WORKSPACE/engineb-c-single-flight-output"
           mkdir -p "$OUT_DIR"
           BUILD_LOG="$OUT_DIR/build-info.txt"
-          AUTHORITY="31.58.103.173"
           RESOLVER="1.1.1.1"
           DOMAIN="ns-id.vipreem.my.id"
           KEY_FILE="$RUNNER_TEMP/engineb-active-profile-server-pubkey.txt"
           PROBE="$GITHUB_WORKSPACE/Slow-Dns-C/build/engineb-xq-probe"
+          PCAP="$OUT_DIR/resolver-any-interface.pcap"
+          PROBE_LOG="$OUT_DIR/c-live-nk-single-flight.log"
+          TCPDUMP_LOG="$OUT_DIR/tcpdump.log"
+          PIDFILE="$OUT_DIR/tcpdump.pid"
           TCPDUMP_PID=""
 
           cleanup() {
@@ -79,180 +84,105 @@ jobs:
           test -x "$PROBE"
 
           {
-            echo "experiment=paired direct authority versus recursive resolver"
-            echo "authority_ipv4=$AUTHORITY"
+            echo "experiment=single ordered Engine B native C NK session"
             echo "resolver_ipv4=$RESOLVER"
+            echo "resolver_port=53/udp"
             echo "slowdns_suffix=$DOMAIN"
             echo "noise_mode=nk"
             echo "qtype=1F/SVCB(64)"
-            echo "paths=1 per session"
+            echo "paths=1"
+            echo "xq_single_flight=true"
+            echo "xq_single_flight_semantics=wait for cumulative ACK of DATA seq N before sending DATA seq N+1"
             echo "dns_timeout_ms=5000"
             echo "noise_timeout_ms=20000"
+            echo "pcap_interface=any"
             echo "probe_stops_at=SSH identification banner before SSH authentication"
             echo "protocol_source_changes=none"
-            echo "test_order=recursive resolver then direct authority"
           } | tee "$BUILD_LOG"
 
+          # Capture on Linux 'any' so responses that are not visible on the
+          # selected egress device can still be checked in the same PCAP.
+          if sudo sh -c '
+            set -eu
+            pcap="$1"
+            resolver="$2"
+            log="$3"
+            pidfile="$4"
+            nohup tcpdump -Z root -nni any -s0 -U -w "$pcap" "host $resolver and udp port 53" > "$log" 2>&1 < /dev/null &
+            echo "$!" > "$pidfile"
+          ' sh "$PCAP" "$RESOLVER" "$TCPDUMP_LOG" "$PIDFILE"; then
+            TCPDUMP_PID="$(sudo cat "$PIDFILE")"
+          else
+            echo "::error::Could not launch tcpdump on any interface."
+            exit 25
+          fi
+
+          CAPTURE_READY=false
+          for attempt in $(seq 1 40); do
+            if grep -qi 'listening on' "$TCPDUMP_LOG" && sudo kill -0 "$TCPDUMP_PID" 2>/dev/null; then
+              CAPTURE_READY=true
+              break
+            fi
+            if ! sudo kill -0 "$TCPDUMP_PID" 2>/dev/null; then
+              cat "$TCPDUMP_LOG" || true
+              break
+            fi
+            sleep 0.25
+          done
+          if [[ "$CAPTURE_READY" != "true" ]]; then
+            echo "::error::tcpdump did not become ready on any interface."
+            exit 25
+          fi
+
           set +e
-          dig "@$AUTHORITY" "$DOMAIN" SOA +norecurse +bufsize=4096 +time=4 +tries=1 \
-            > "$OUT_DIR/direct-authority-preflight.txt" 2>&1
-          PREFLIGHT_STATUS=$?
+          timeout --signal=TERM --kill-after=5s 45s \
+            env SC_XQ_SINGLE_FLIGHT=1 SC_XQ_TRACE=1 \
+            "$PROBE" "$RESOLVER" "$DOMAIN" "$SERVER_PUBKEY" \
+            "1F" 1 5000 --noise-mode nk --noise-timeout-ms 20000 \
+            > "$PROBE_LOG" 2>&1
+          PROBE_STATUS=$?
           set -e
-          cat "$OUT_DIR/direct-authority-preflight.txt"
-          if ! grep -q 'status: NXDOMAIN' "$OUT_DIR/direct-authority-preflight.txt" \
-             || ! grep -Eq 'flags:.* aa([ ;]|$)' "$OUT_DIR/direct-authority-preflight.txt" \
-             || ! grep -Eq 'EDNS:.*udp: 4096' "$OUT_DIR/direct-authority-preflight.txt"; then
-            echo "direct_authority_preflight=INCONCLUSIVE dig_exit=$PREFLIGHT_STATUS" | tee -a "$BUILD_LOG"
-            echo "::error::Direct authority preflight did not return AA=1 NXDOMAIN / EDNS-4096."
-            exit 24
-          fi
-          echo "direct_authority_preflight=PASS aa=1 rcode=NXDOMAIN edns_udp=4096" | tee -a "$BUILD_LOG"
 
-          run_probe() {
-            local label="$1"
-            local target="$2"
-            local route_info iface egress_src pcap probe_log tcpdump_log pidfile capture_ready probe_status tcpdump_pid
-            route_info="$(ip -4 route get "$target")"
-            iface="$(awk '{for (i=1; i<=NF; i++) if ($i=="dev") {print $(i+1); exit}}' <<< "$route_info")"
-            egress_src="$(awk '{for (i=1; i<=NF; i++) if ($i=="src") {print $(i+1); exit}}' <<< "$route_info")"
-            if [[ -z "$iface" ]]; then
-              echo "::error::Could not determine egress interface for route $label."
-              return 1
+          sudo kill -INT "$TCPDUMP_PID" >/dev/null 2>&1 || true
+          for attempt in $(seq 1 20); do
+            if ! sudo kill -0 "$TCPDUMP_PID" 2>/dev/null; then
+              break
             fi
+            sleep 0.25
+          done
+          sudo kill -TERM "$TCPDUMP_PID" >/dev/null 2>&1 || true
+          TCPDUMP_PID=""
 
-            pcap="$OUT_DIR/$label-$target-udp53.pcap"
-            probe_log="$OUT_DIR/$label-probe.log"
-            tcpdump_log="$OUT_DIR/$label-tcpdump.log"
-            pidfile="$OUT_DIR/$label-tcpdump.pid"
-            echo "route=$label target=$target interface=$iface local_source_ipv4=$egress_src" | tee -a "$BUILD_LOG"
-
-            # Launch tcpdump inside a root shell and record the tcpdump PID itself.
-            # Do not rely on the background sudo wrapper PID: sudo may exit separately.
-            if sudo sh -c '
-              set -eu
-              iface="$1"
-              pcap="$2"
-              target="$3"
-              log="$4"
-              pidfile="$5"
-              nohup tcpdump -Z root -nni "$iface" -s0 -U -w "$pcap" "host $target and udp port 53" > "$log" 2>&1 < /dev/null &
-              echo "$!" > "$pidfile"
-            ' sh "$iface" "$pcap" "$target" "$tcpdump_log" "$pidfile"; then
-              tcpdump_pid="$(sudo cat "$pidfile")"
-              TCPDUMP_PID="$tcpdump_pid"
-            else
-              tcpdump_pid=""
-            fi
-
-            capture_ready=false
-            if [[ -n "$tcpdump_pid" ]]; then
-              for attempt in $(seq 1 40); do
-                if grep -qi 'listening on' "$tcpdump_log" && sudo kill -0 "$tcpdump_pid" 2>/dev/null; then
-                  capture_ready=true
-                  break
-                fi
-                if ! sudo kill -0 "$tcpdump_pid" 2>/dev/null; then
-                  cat "$tcpdump_log" 2>/dev/null || true
-                  break
-                fi
-                sleep 0.25
-              done
-            fi
-
-            if [[ "$capture_ready" == "true" ]]; then
-              echo "route=$label pcap_capture=READY tcpdump_pid=$tcpdump_pid" | tee -a "$BUILD_LOG"
-            else
-              echo "route=$label pcap_capture=NOT_READY probe_will_still_run=true" | tee -a "$BUILD_LOG"
-              cat "$tcpdump_log" 2>/dev/null || true
-            fi
-
-            set +e
-            timeout --signal=TERM --kill-after=5s 45s env SC_XQ_TRACE=1 \
-              "$PROBE" "$target" "$DOMAIN" "$SERVER_PUBKEY" \
-              "1F" 1 5000 --noise-mode nk --noise-timeout-ms 20000 \
-              > "$probe_log" 2>&1
-            probe_status=$?
-            set -e
-
-            if [[ -n "$tcpdump_pid" ]]; then
-              sudo kill -INT "$tcpdump_pid" >/dev/null 2>&1 || true
-              for attempt in $(seq 1 20); do
-                if ! sudo kill -0 "$tcpdump_pid" 2>/dev/null; then
-                  break
-                fi
-                sleep 0.25
-              done
-              sudo kill -TERM "$tcpdump_pid" >/dev/null 2>&1 || true
-              TCPDUMP_PID=""
-            fi
-
-            if [[ -s "$pcap" ]]; then
-              echo "route=$label pcap_bytes=$(wc -c < "$pcap" | tr -d ' ')" | tee -a "$BUILD_LOG"
-              sudo tcpdump -nn -tttt -vvv -r "$pcap" > "$OUT_DIR/$label-pcap-summary.txt" 2>&1 || true
-            else
-              echo "route=$label pcap=EMPTY" | tee -a "$BUILD_LOG"
-              : > "$OUT_DIR/$label-pcap-summary.txt"
-            fi
-
-            echo "=== $label XQTRACE ==="
-            grep -E 'XQTRACE (TX_CONTROL|TX_DATA|RX_DNS|RX_XQ|DNS_EXPIRE|RX_UNMATCHED)|Engine B XQ RX REJECT|NOISE_.*AUTHENTICATED|ENGINEB_XQ_SMUX_SSH_BANNER_OK' "$probe_log" || true
-            echo "route=$label probe_exit=$probe_status" | tee -a "$BUILD_LOG"
-            echo "=== $label packet summary ==="
-            cat "$OUT_DIR/$label-pcap-summary.txt"
-            return 0
-          }
-
-          # Run both paths even if packet capture startup fails on one path.
-          run_probe resolver "$RESOLVER"
-          run_probe direct "$AUTHORITY"
-
-          resolver_log="$OUT_DIR/resolver-probe.log"
-          direct_log="$OUT_DIR/direct-probe.log"
-          resolver_rx=false
-          direct_rx=false
-          resolver_reject=false
-          direct_reject=false
-          resolver_banner=false
-          direct_banner=false
-
-          grep -Eq 'XQTRACE RX_DNS|XQTRACE RX_XQ' "$resolver_log" && resolver_rx=true || true
-          grep -Eq 'XQTRACE RX_DNS|XQTRACE RX_XQ' "$direct_log" && direct_rx=true || true
-          grep -Fq 'Engine B XQ RX REJECT' "$resolver_log" && resolver_reject=true || true
-          grep -Fq 'Engine B XQ RX REJECT' "$direct_log" && direct_reject=true || true
-          grep -Fq 'ENGINEB_XQ_SMUX_SSH_BANNER_OK' "$resolver_log" && resolver_banner=true || true
-          grep -Fq 'ENGINEB_XQ_SMUX_SSH_BANNER_OK' "$direct_log" && direct_banner=true || true
-
-          {
-            echo "resolver_received_dns_response=$resolver_rx"
-            echo "direct_authority_received_dns_response=$direct_rx"
-            echo "resolver_xq_reject=$resolver_reject"
-            echo "direct_authority_xq_reject=$direct_reject"
-            echo "resolver_ssh_banner=$resolver_banner"
-            echo "direct_authority_ssh_banner=$direct_banner"
-          } | tee -a "$BUILD_LOG"
-
-          if [[ "$resolver_reject" == "true" && "$direct_rx" == "false" ]]; then
-            echo "paired_route_result=RESOLVER_XQ_REJECT_DIRECT_NO_RESPONSE" | tee -a "$BUILD_LOG"
-          elif [[ "$resolver_rx" == "true" && "$direct_rx" == "true" ]]; then
-            echo "paired_route_result=BOTH_PATHS_RETURN_DNS_RESPONSES" | tee -a "$BUILD_LOG"
-          elif [[ "$resolver_rx" == "false" && "$direct_rx" == "false" ]]; then
-            echo "paired_route_result=NEITHER_PATH_RETURNED_DNS_RESPONSES" | tee -a "$BUILD_LOG"
+          if [[ -s "$PCAP" ]]; then
+            echo "pcap_bytes=$(wc -c < "$PCAP" | tr -d ' ')" | tee -a "$BUILD_LOG"
+            sudo tcpdump -nn -tttt -vvv -r "$PCAP" > "$OUT_DIR/pcap-summary.txt" 2>&1 || true
           else
-            echo "paired_route_result=ASYMMETRIC_OTHER_RESPONSE_PATTERN" | tee -a "$BUILD_LOG"
+            echo "pcap=EMPTY" | tee -a "$BUILD_LOG"
+            : > "$OUT_DIR/pcap-summary.txt"
           fi
 
-          if [[ "$resolver_banner" == "true" || "$direct_banner" == "true" ]]; then
-            echo "paired_live_protocol_result=SSH_BANNER_REACHED" | tee -a "$BUILD_LOG"
+          echo "=== XQTRACE and probe result ==="
+          grep -E 'XQTRACE (SESSION|TX_CONTROL|TX_DATA|RX_UDP|RX_DNS|RX_XQ|GATE_OPEN|DNS_EXPIRE|RX_UNMATCHED)|Engine B XQ RX REJECT|NOISE_.*AUTHENTICATED|ENGINEB_XQ_SMUX_SSH_BANNER_OK' "$PROBE_LOG" || true
+          cat "$PROBE_LOG"
+          echo "probe_exit=$PROBE_STATUS" | tee -a "$BUILD_LOG"
+
+          if [[ "$PROBE_STATUS" -eq 0 ]] && grep -Fq "ENGINEB_XQ_SMUX_SSH_BANNER_OK" "$PROBE_LOG"; then
+            echo "single_flight_live_probe=PASS" | tee -a "$BUILD_LOG"
+          elif grep -Fq "Engine B XQ RX REJECT" "$PROBE_LOG"; then
+            echo "single_flight_live_probe=REJECT_WITH_ORDERED_DATA" | tee -a "$BUILD_LOG"
+          elif grep -Fq "XQTRACE RX_DNS" "$PROBE_LOG"; then
+            echo "single_flight_live_probe=DNS_RESPONSE_WITHOUT_SSH_BANNER" | tee -a "$BUILD_LOG"
           else
-            echo "paired_live_protocol_result=NOT_ESTABLISHED_DIAGNOSTIC_ONLY" | tee -a "$BUILD_LOG"
+            echo "single_flight_live_probe=NO_USABLE_DNS_RESPONSE" | tee -a "$BUILD_LOG"
           fi
-          echo "paired_live_probe_experiment=COMPLETED" | tee -a "$BUILD_LOG"
 
-      - name: Upload paired route PCAP and diagnostics
+          echo "single_flight_diagnostic=COMPLETED" | tee -a "$BUILD_LOG"
+
+      - name: Upload single-flight PCAP and diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: engineb-c-paired-route-pcap
-          path: engineb-c-route-pair-output/
+          name: engineb-c-single-flight-pcap
+          path: engineb-c-single-flight-output/
           if-no-files-found: warn
           retention-days: 14
