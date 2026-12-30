@@ -1,1 +1,0 @@
-Run 105: one Engine B C NK session through 1.1.1.1 with SC_XQ_SINGLE_FLIGHT=1, waiting for seq0 cumulative ACK before seq1; capture any interface to correlate all DNS IDs; no protocol source edits.
