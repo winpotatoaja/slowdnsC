@@ -2,9 +2,6 @@ name: Engine B C resolver single-flight NK diagnostic
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - '.github/workflow-triggers/run105-engineb-single-flight.marker'
 
 permissions:
   contents: read
