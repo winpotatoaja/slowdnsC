@@ -1,6 +1,6 @@
 # Engine B XQ Roadmap — Slow-Dns-C
 
-**Status date:** 2026-12-28  
+**Status date:** 2026-12-31  
 **Target repository:** `winpotatoaja/slowdnsC`  
 **Working branch:** `main`  
 **Implementation language:** C  
@@ -218,23 +218,26 @@ Only after M5:
 
 ## 6. Immediate next action
 
-**The Android-side M2 capture gate is now satisfied by Run #70.** The official 1FTunnel v0.7.26 build 152 ran on Android 15/API 35 ARM64, imported `bansos5`, launched its ARM64 `libdnstt.so`, and used the profile suffix `ns-sgt.vipreem.my.id`. The capture recorded 78 Engine B QTYPE64/SVCB queries with 78 corresponding NOERROR one-answer SVCB responses carrying XQ bytes in private SvcParam 65280. The app selected record alias `1F`, not AUTO TXT/NULL.
+**Keep M2 active. Do not move to M3/M4 or OpenWrt integration while the real-server Noise gate is blocked.** The official Android evidence in [Run #90](https://github.com/winpotatoaja/slowdnsC/actions/runs/52496250394) proves that the native client can complete the XQ exchange, receive the server Noise response, and proceed through SSH connection/forwarding. That run did not capture the NK/KK branch because the observer was attached too late.
 
-The decoded first XQ/Noise exchange shows the client sent the two-byte Noise length prefix (`00 30`) as seq=0 and received ACK=1. It then sent the separate 48-byte Noise message 1 as seq=1. The server returned the two-byte response length and a 48-byte second Noise flight, then bidirectional XQ traffic continued. The app log subsequently recorded `Transport SlowDNS tersambung`, `Mengautentikasi`, then `ERR Login SSH gagal. Periksa akun.`. This establishes the official Android path reached SSH authentication; the generic SSH error does not prove the account is expired or identify the exact credential/policy rejection.
+The C-side evidence after the scheduler correction is materially different from the earlier prefix/body timing hypothesis: the local integrated C NK/KK → Noise → smux responder passes, while the active profile-only C NK live probe receives XQ ACK for the startup/prefix stage and then XQ REJECT for DATA seq=1 carrying the 48-byte Noise M1. No authenticated M2 is received. This does not prove strict AppLock, an expired SSH account, a wrong server public key, or a network-interface problem.
 
-**The remaining M2 gate is now specifically the native C client against that same active profile.** The earlier C probe [#51821465397](https://github.com/winpotatoaja/slowdnsC/actions/runs/51821465397) hardcoded AUTO and used an earlier endpoint/service state. It is not a valid direct comparison with Run #70. The C response decoder already contains an SVCB/HTTPS path for private SvcParam 65280, so do not rewrite the decoder or XQ framing without a failing trace from the current endpoint.
+**Next discriminating task:** run one official Android ARM64/API 35 session with the existing Frida observer enabled *before* Connect, using Android's normal default network. Set `instrument_noise_mode=true` and disable the repeated C NK step (`run_exact_key_c_nk_probe=false`). The observer is limited to the NK/KK branch decision and AppLock state; it must not read, dump, or reconstruct private-key material.
 
-The existing manual workflow `.github/workflows/engineb-c-live-smux-probe.yml` has been updated in commit `c69a173610f74f123904f208651935c42332439e` to default to record selector `1F` (QTYPE64/SVCB), while keeping `AUTO` as an explicit alternate. The next evidence step is one live C run with:
-- suffix `ns-sgt.vipreem.my.id`;
-- the matching server public key for the same `bansos5` profile in the existing `SERVER_PUBKEY` Actions secret;
-- record selector `1F`;
-- the current profile-only `--noise-mode nk` default and 60-second handshake deadline.
+Interpret the result narrowly:
 
-Classify its output in order: SVCB DNS response decoding → XQ ACK/DATA → Noise authentication → smux stream → SSH identification banner. If C receives valid SVCB/XQ responses but Noise fails, preserve that exact trace. The Android run does not identify whether its authorized app context selected NK or KK; the inspected APK can select KK when its app-lock identity exists. Do not extract/reconstruct that private identity, change the NK default speculatively, or repeat the Android emulator run before the same-profile C result is known.
+- **KK branch observed:** the official session selected KK. That supports a client-identity difference as the explanation for why profile-only C NK is rejected, but does not by itself prove the server's exact admission policy. A valid, separately authorized client identity would still be required for a C KK test.
+- **NK branch observed:** a pattern-selection mismatch is less likely. Compare the same-session profile/server-key context and captured XQ request/response sequence before proposing any C change.
+- **No branch event or no app connection:** classify it as an instrumentation/UI capture failure, not as a Noise or server result. Preserve the artifact and fix only the demonstrated capture failure; do not add network switching or repeat unrelated UI experiments.
+
+Android's network transport is not a protocol variable for this task. The capture helper now leaves the emulator's default route untouched (commit [670a0dd](https://github.com/winpotatoaja/slowdnsC/commit/670a0dd96b64a3afe3e54aa9ae62714db682e589)); there is no cellular wait, Wi-Fi disable, or mobile-data command. No production C, DNS, XQ, Noise, or smux source was changed.
+
+**M2 exit gate remains unchanged:** C must receive and authenticate a real Noise response through the production XQ stream adapter. Do not repeat the same live NK probe, generate an unregistered KK identity, inspect the APK's private identity, or alter framing without new packet/source evidence.
 
 ## 7. Progress log
 
 | Date | Milestone | Result |
+| 2026-12-31 | M2 Android capture scope correction | [Run #114](https://github.com/winpotatoaja/slowdnsC/actions/runs/52921373393) was cancelled before any job steps ran, so it produced no Android, DNS, or protocol evidence. The experimental cellular-first preflight is abandoned. Helper commit [670a0dd](https://github.com/winpotatoaja/slowdnsC/commit/670a0dd96b64a3afe3e54aa9ae62714db682e589) restores use of Android's existing default network without switching or gating on the network type. Next M2 action is the pre-Connect NK/KK branch observation only; no production C source changed. |
 |---|---|---|
 | 2026-12-27 | M2 Android session capture | Run #70 confirmed the official app's `1F` / QTYPE64 SVCB carrier, XQ ACK for the 2-byte Noise prefix, a 48-byte server Noise response after the 48-byte client body, and progression to SSH authentication. Android evidence gate satisfied; C live gate remains open. |
 | 2026-12-27 | M2 C live workflow alignment | Commit `c69a173610f74f123904f208651935c42332439e` changes the manual C live workflow default from AUTO to Android-confirmed `1F` / QTYPE64, while retaining AUTO as an alternate. No live C result yet. |
