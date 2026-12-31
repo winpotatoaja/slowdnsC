@@ -13,6 +13,11 @@
 #define HC_EDNS_DEFAULT_UDP_SIZE 4096u
 #define HC_EDNS_MAX_UDP_SIZE 4096u
 
+/* Maximum complete DNS QNAME wire length, including root terminator. */
+#define HC_QNAME_MIN_WIRE_BUDGET 128u
+#define HC_QNAME_DEFAULT_WIRE_BUDGET 255u
+#define HC_QNAME_MAX_WIRE_BUDGET 255u
+
 #define HC_QTYPE_AUTO 0u
 #define HC_QTYPE_NS 2u
 #define HC_QTYPE_CNAME 5u
@@ -54,6 +59,8 @@ int hc_encode_frame(const uint8_t client_id[HC_CLIENT_ID_LEN],
                     const uint8_t *padding, size_t padding_len,
                     uint8_t *out, size_t out_cap, size_t *out_len);
 int hc_transport_mtu(const char *domain, uint16_t qtype);
+int hc_transport_mtu_ex(const char *domain, uint16_t qtype,
+                        uint16_t qname_wire_budget);
 int hc_build_query(const uint8_t client_id[HC_CLIENT_ID_LEN],
                    const uint8_t *packet, size_t packet_len,
                    const char *domain, uint16_t qtype,
@@ -63,6 +70,12 @@ int hc_build_query_ex(const uint8_t client_id[HC_CLIENT_ID_LEN],
                       const char *domain, uint16_t qtype,
                       uint16_t edns_udp_size,
                       uint8_t *out, size_t out_cap, size_t *out_len);
+int hc_build_query_profile(const uint8_t client_id[HC_CLIENT_ID_LEN],
+                           const uint8_t *packet, size_t packet_len,
+                           const char *domain, uint16_t qtype,
+                           uint16_t edns_udp_size,
+                           uint16_t qname_wire_budget,
+                           uint8_t *out, size_t out_cap, size_t *out_len);
 int hc_decode_response(const uint8_t *wire, size_t wire_len,
                        const char *domain, uint16_t qtype,
                        uint8_t **payload, size_t *payload_len);
