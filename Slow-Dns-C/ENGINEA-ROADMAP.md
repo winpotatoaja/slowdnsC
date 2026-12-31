@@ -83,6 +83,7 @@ Validated:
 - Production profile path (EDNS 1232 + QNAME 128), CLI validation, UDP exchange and sanitizer replay: [Run #52987312843](https://github.com/winpotatoaja/slowdnsC/actions/runs/52987312843).
 - Real KCP/Noise probe negative control and sanitizer replay: [Run #52989873987](https://github.com/winpotatoaja/slowdnsC/actions/runs/52989873987). The DNS echo fixture reflects the KCP PUSH but is not a Noise responder; the executor correctly records `NOISE_REJECTED` and the scorer refuses to rank it.
 - Positive authenticated NK reference interoperability, full focused integration suite and ASan/UBSan: [Run #52992700725](https://github.com/winpotatoaja/slowdnsC/actions/runs/52992700725). The independent Go reference responder and C client both complete the NK handshake; the executor records `MATCHED_KCP_PUSH` and the sample is rank-eligible.
+- Persistent cache v3 exact-key/expiry/CLI reuse, full positive/negative probe integrations and ASan/UBSan: [Run #52995177655](https://github.com/winpotatoaja/slowdnsC/actions/runs/52995177655). Cache keys include exact resolver/domain, server public-key fingerprint, explicit client-profile version, KCP window and Noise handshake timeout; candidate entries include QTYPE/EDNS/QNAME. Corrupt, stale, mismatched or incomplete cache matrices are treated as misses. Cache reads do not refresh creation time or extend TTL.
 
 Implemented:
 - `include/enginea_calibration.h` and `src/enginea_calibration.c` define a bounded planner over the six production legacy carriers only. The default matrix remains 54 combinations.
