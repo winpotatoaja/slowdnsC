@@ -77,8 +77,8 @@ build/test_enginea_probe: src/enginea_probe.c src/enginea_calibration.c src/http
 build/test_blake2s: src/blake2s.c tests/test_blake2s.c include/blake2s.h | build
 	$(CC) -Iinclude $(CFLAGS) -Werror src/blake2s.c tests/test_blake2s.c -o $@
 
-build/slowdns: src/main.c src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c src/kcp_tunnel.c src/blake2s.c src/noise.c src/noise_kcp.c src/smux_session.c src/smux_v2.c vendor/kcp/ikcp.c include/httpcustom.h include/carrier_registry.h include/httpcustom_udp.h include/kcp_tunnel.h include/blake2s.h include/noise.h include/noise_kcp.h include/smux_session.h include/smux_v2.h vendor/kcp/ikcp.h | build
-	$(CC) -Iinclude -Ivendor/kcp $(CFLAGS) -Wno-unused-parameter -Werror src/main.c src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c src/kcp_tunnel.c src/blake2s.c src/noise.c src/noise_kcp.c src/smux_session.c src/smux_v2.c vendor/kcp/ikcp.c -lcrypto -lpthread -o $@
+build/slowdns: src/main.c src/enginea_cache.c src/enginea_calibration.c src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c src/kcp_tunnel.c src/blake2s.c src/noise.c src/noise_kcp.c src/smux_session.c src/smux_v2.c vendor/kcp/ikcp.c include/enginea_cache.h include/enginea_calibration.h include/httpcustom.h include/carrier_registry.h include/httpcustom_udp.h include/kcp_tunnel.h include/blake2s.h include/noise.h include/noise_kcp.h include/smux_session.h include/smux_v2.h vendor/kcp/ikcp.h | build
+	$(CC) -Iinclude -Ivendor/kcp $(CFLAGS) -Wno-unused-parameter -Werror src/main.c src/enginea_cache.c src/enginea_calibration.c src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c src/kcp_tunnel.c src/blake2s.c src/noise.c src/noise_kcp.c src/smux_session.c src/smux_v2.c vendor/kcp/ikcp.c -lcrypto -lpthread -o $@
 
 build/test_httpcustom: src/httpcustom.c src/carrier_registry.c tests/test_httpcustom.c include/httpcustom.h include/carrier_registry.h | build
 	$(CC) -Iinclude $(CFLAGS) -Werror src/httpcustom.c src/carrier_registry.c tests/test_httpcustom.c -o $@
