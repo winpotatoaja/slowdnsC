@@ -76,12 +76,13 @@ Verified:
 
 ### EA-2 — Bounded calibration planner, measurement model, and probe executor
 
-Status: **planner/scorer PASS; production profile plumbing and the real NK probe executor are implemented. A positive handshake against an independently compatible Engine A server remains pending.**
+Status: **planner/scorer PASS; production profile plumbing and real NK probe executor PASS against an independent local reference responder. External Engine A server compatibility and persistent cache remain pending.**
 
 Validated:
 - Planner/scorer strict-build and ASan/UBSan: [Run #52984872010](https://github.com/winpotatoaja/slowdnsC/actions/runs/52984872010).
 - Production profile path (EDNS 1232 + QNAME 128), CLI validation, UDP exchange and sanitizer replay: [Run #52987312843](https://github.com/winpotatoaja/slowdnsC/actions/runs/52987312843).
 - Real KCP/Noise probe negative control and sanitizer replay: [Run #52989873987](https://github.com/winpotatoaja/slowdnsC/actions/runs/52989873987). The DNS echo fixture reflects the KCP PUSH but is not a Noise responder; the executor correctly records `NOISE_REJECTED` and the scorer refuses to rank it.
+- Positive authenticated NK reference interoperability, full focused integration suite and ASan/UBSan: [Run #52992700725](https://github.com/winpotatoaja/slowdnsC/actions/runs/52992700725). The independent Go reference responder and C client both complete the NK handshake; the executor records `MATCHED_KCP_PUSH` and the sample is rank-eligible.
 
 Implemented:
 - `include/enginea_calibration.h` and `src/enginea_calibration.c` define a bounded planner over the six production legacy carriers only. The default matrix remains 54 combinations.
@@ -94,9 +95,9 @@ Implemented:
 - The fixed EDNS/QNAME profile is propagated through CLI → DNS UDP → KCP → Noise NK → SMUX. Existing entry points still default to EDNS 4096 and QNAME 255.
 
 Still pending:
-- Validate a **successful** authenticated Noise NK handshake repeatedly against an independently compatible Engine A test server. The echo negative control is deliberately not treated as positive interoperability.
+- Validate repeated authenticated Noise NK handshakes against a compatible external Engine A server/profile. The local independent reference responder proves client/server framing and cryptographic handshake interoperability, but does not establish compatibility with every remote Engine A deployment.
 - Run the full selected candidate matrix against that compatible test server and confirm stable results over repeated samples.
-- Persist measurements only with an exact key covering resolver, tunnel domain, server public-key fingerprint, carrier/profile parameters and client configuration, plus an expiry rule and corruption-safe atomic update.
+- Implement persistent measurement cache with an exact key covering resolver, tunnel domain, server public-key fingerprint, KCP/client profile and version, plus expiry and corruption-safe atomic update.
 - Keep all measured results informational until the EA-3 single-session selector has its own acceptance gate. The normal `slowdns` runtime does not automatically select or apply a calibrated profile yet.
 
 Acceptance: strict and sanitizer builds pass; the live executor demonstrates repeatable authenticated NK + matching KCP PUSH against a compatible server; cache key/expiry behavior is verified before any result can influence a live session.
