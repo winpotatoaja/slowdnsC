@@ -929,7 +929,7 @@ int main(int argc, char **argv) {
             edns_udp_size = cached_profile.spec.edns_udp_size;
             qname_wire_budget = cached_profile.spec.qname_wire_budget;
             fprintf(stderr,
-                    "Engine A calibration cache selected QTYPE=%s EDNS=%u QNAME=%u score=%u/10000; profile pinned for process lifetime\\n",
+                    "Engine A calibration cache selected QTYPE=%s EDNS=%u QNAME=%u score=%u/10000; profile pinned for process lifetime\n",
                     hc_qtype_name(qtype_code),
                     (unsigned)edns_udp_size,
                     (unsigned)qname_wire_budget,
