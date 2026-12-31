@@ -390,7 +390,7 @@ int ea_calibration_cache_load(const char *path, const ea_cache_key *key,
     if (ttl_seconds) *ttl_seconds = 0;
     if (!path || !key_valid(key, &resolver_len, &domain_len) ||
         !now_unix_seconds || !out || !out_count ||
-        out_capacity > EA_CAL_MAX_PROBES || out_capacity == 0)
+        out_capacity == 0)
         return -1;
 
     read_rc = read_file(path, &buffer, &length);
@@ -404,12 +404,6 @@ int ea_calibration_cache_load(const char *path, const ea_cache_key *key,
                EA_CACHE_DIGEST_LEN) != 0)
         goto done;
 
-    if (take_bytes(buffer, payload_end, &offset,
-                   resolver, 0) != 0) /* no-op keeps offset validation uniform */
-        goto done;
-    if (take_bytes(buffer, payload_end, &offset,
-                   (void *)EA_CACHE_MAGIC, 0) != 0)
-        goto done;
     if (offset + EA_CACHE_MAGIC_LEN > payload_end ||
         memcmp(buffer + offset, EA_CACHE_MAGIC, EA_CACHE_MAGIC_LEN) != 0)
         goto done;
@@ -490,7 +484,7 @@ int ea_calibration_cache_save(const char *path, const ea_cache_key *key,
     uint8_t *buffer;
     uint8_t digest[SHA256_DIGEST_LENGTH];
     size_t resolver_len, domain_len, offset = 0, i, total;
-    char temporary[PATH_MAX];
+    char temporary[PATH_MAX] = {0};
     int fd = -1, saved_errno, rc = -1;
 
     if (!path || !key_valid(key, &resolver_len, &domain_len) ||
