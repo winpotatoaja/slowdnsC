@@ -333,6 +333,19 @@ The function `stopUnansweredExtendedST` is called from `attemptRecord` immediate
 
 The helper constructs a `time.AfterFunc` timer. The computed delay is derived from a supplied duration divided by three and is capped at **2 seconds**; when the supplied duration is nonpositive, the helper substitutes a large default before applying the cap. The timer's nested closure and cancellation behavior are not fully understood from the available stripped call graph, so this is recorded only as a bounded timer lifecycle around the automatic authentication attempt. The function name is not taken as proof of the exact wire-level unanswered condition or recovery action.
 
+### 3.16 Dedicated calibration/cache selection for the FF10 short-TXT profile
+
+The caller relationship was traced through `selectCalibratedRecord`:
+
+- `selectCalibratedRecord` checks its requested candidate TYPE. When it equals **`0xFF10`**, it branches to `selectCalibratedShortTXT`; other candidates follow the general calibrated-record path.
+- `selectCalibratedShortTXT` builds a dedicated key using `shortTXTCalibrationKey`, acquires a per-key calibration gate through `acquireCalibration`, and checks the short-TXT calibration cache.
+- The cache-hit path returns the stored calibrated result and runs the selected-calibration logging path.
+- On a cache miss, the resolver path calls `resolveSTCalibration`; results are stored through `calibrationCache.putFor`. The selection function also has an explicit call to `fallbackShortTXTCalibration` for a fallback branch.
+- `resolveSTCalibration` has a branch that sends an existing candidate pair through `testShortRecordPair`. When that path does not produce the selected result, another branch invokes `calibrateShortRecordPair`, which runs the bounded QNAME candidate search and pair measurement.
+- The call graph therefore establishes that FF10 is a dedicated short-TXT calibrated-record candidate with its own cache/single-flight path. This selection result is not the same thing as a new DNS question QTYPE: the limited FF10 attempt still reaches `sendShortTXTLoop` and its base/extended TXT/IN query builders.
+
+The exact fields included in `shortTXTCalibrationKey`, the complete return-struct semantics, and the precise condition that chooses the pair-test fast path versus a new search remain to be decoded. This section records the selection/caching control flow only.
+
 ## 3. Conventional DNSTT baseline — known separately from Engine A extensions
 
 The public DNSTT protocol description documents a conventional carrier with these properties:
@@ -364,7 +377,7 @@ The current artifacts do not establish any of the following:
 | `startAuthenticatedShortTXTPolling` | The qualified name exists in the native string metadata, and `authenticateAutomatic` has a short-TXT-specific post-Noise branch. No matching function range was recovered from `.gopclntab`, so the polling payload, authentication field, interval, retry policy and exact callback target remain unknown. |
 | `shortTXTWindow` | A distinct wait/expiry/sent-poll/sent-packet/receive state machine is mapped. It uses a 100 ms initial interval, 2x/4x retry growth capped at 2 s, time-based expiry checks, and a receive-history cap of 64. Internal keys, all flag meanings and complete expiry/eviction semantics remain unknown. |
 | `pollShortTXT` / `writeShortTXTPoll` | Both have Go PC ranges. Polling runs wait → EDNS tier → incrementing 16-bit query object → writer → window sent-poll accounting. The base path uses the short-TXT builder with optional OPT TYPE 41; the extended path uses `writeExtendedSTQuery`. The counter's protocol meaning remains unknown. |
-| `calibrateShortRecordPair` | No definition of the “pair”, candidate space, or how its result is applied to a session. |
+| `calibrateShortRecordPair` | The selection flow is now known: `selectCalibratedRecord` routes FF10 to `selectCalibratedShortTXT`; the dedicated function checks a per-key cache and `resolveSTCalibration` can test an existing pair or run `calibrateShortRecordPair`. The exact pair field meanings and the return-struct fields applied by the caller remain unknown. |
 | `unverifiedExtendedSTError` | The error symbol exists; the cause, state transition and recovery behavior are unknown. |
 | `stopUnansweredExtendedST` | Called by `attemptRecord` immediately before `authenticateAutomatic`; its returned stop handle is invoked after authentication returns. It uses a `time.AfterFunc` delay derived from one-third of a supplied duration and capped at 2 s. The timer callback's exact state transition/recovery behavior remains unresolved. |
 | Interoperability | No preserved independent ST server vector or packet capture proves that a third-party client can exchange ST traffic with the Engine A server. |
