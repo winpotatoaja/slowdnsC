@@ -991,24 +991,92 @@ else
   echo "::warning::The stored Watchdog timeout was not confirmed in Watchdog's own update log."
 fi
 
-# Match Run #90's verified Android default network before starting 1FTunnel.
-# Run #90 had MOBILE[HSPA] as the active default; Run #112 selected WIFI even
-# though the emulator's mobile network was also connected. Disable Wi-Fi and
-# enable mobile data, then verify the active default from ConnectivityService.
-if ! adb_bounded 12 shell svc wifi disable > "$OUT_DIR/mobile-network-wifi-disable.txt" 2>&1; then
-  echo "::error::Could not disable Android Wi-Fi for the Run #90 network baseline."
-  exit 16
+# Match Run #90's verified Android default path without forcing the radio service.
+# Run #112 had both WIFI and MOBILE[HSPA] connected, with WIFI selected as the
+# default. Wait for Android's cellular network to exist naturally while Wi-Fi
+# remains available; only then disable Wi-Fi and verify MOBILE becomes default.
+MOBILE_PREFLIGHT_RAW="$RUNNER_TEMP/mobile-network-connectivity.raw"
+MOBILE_AVAILABLE=false
+for attempt in $(seq 1 180); do
+  if adb_bounded 15 shell dumpsys connectivity > "$MOBILE_PREFLIGHT_RAW" 2> "$OUT_DIR/mobile-network-connectivity.stderr"; then
+    if python3 - "$MOBILE_PREFLIGHT_RAW" "$OUT_DIR/mobile-network-availability.txt" <<'PY' >/dev/null
+import re
+import sys
+
+raw = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+mobile_line = next(
+    (line for line in raw.splitlines()
+     if re.search(r"ni\{MOBILE\[[^]]+\] CONNECTED", line)),
+    None,
+)
+if mobile_line is None:
+    raise SystemExit(1)
+
+network_id = re.search(r"NetworkAgentInfo\{network\{(\d+)\}", mobile_line)
+mobile_info = re.search(r"ni\{(MOBILE\[[^]]+\] CONNECTED[^}]*)\}", mobile_line)
+factory_present = "TelephonyNetworkFactory[0]" in raw
+with open(sys.argv[2], "w", encoding="utf-8") as output:
+    output.write("mobile_network_available=true\n")
+    output.write("mobile_network_state=CONNECTED\n")
+    output.write(f"mobile_network_id={network_id.group(1) if network_id else 'unknown'}\n")
+    output.write(f"mobile_network_info={mobile_info.group(1) if mobile_info else 'unknown'}\n")
+    output.write(f"telephony_network_factory_present={str(factory_present).lower()}\n")
+PY
+    then
+      MOBILE_AVAILABLE=true
+      echo "mobile_network_available=true attempt=$attempt"
+      break
+    fi
+  fi
+  if (( attempt % 12 == 0 )); then
+    echo "mobile_network_wait_attempt=$attempt"
+    adb_bounded 8 shell service check phone > "$OUT_DIR/mobile-phone-service-check.txt" 2>&1 || true
+    adb_bounded 8 shell pidof com.android.phone > "$OUT_DIR/mobile-phone-process-pid.txt" 2>&1 || true
+  fi
+  sleep 5
+done
+
+if [[ "$MOBILE_AVAILABLE" != "true" ]]; then
+  adb_bounded 10 shell service check phone > "$OUT_DIR/mobile-phone-service-check-final.txt" 2>&1 || true
+  adb_bounded 10 shell pidof com.android.phone > "$OUT_DIR/mobile-phone-process-pid-final.txt" 2>&1 || true
+  python3 - "$MOBILE_PREFLIGHT_RAW" "$OUT_DIR/mobile-network-preflight.txt" <<'PY'
+import re
+import sys
+
+try:
+    raw = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+except OSError:
+    raw = ""
+lines = raw.splitlines()
+selected = []
+for line in lines:
+    if (
+        "Active default network:" in line
+        or "TelephonyNetworkFactory" in line
+        or re.search(r"NetworkAgentInfo\{.*ni\{(MOBILE|WIFI)", line)
+    ):
+        selected.append(line.strip())
+with open(sys.argv[2], "w", encoding="utf-8") as output:
+    output.write("mobile_network_available=false\n")
+    output.write("reason=cellular_network_not_connected_before_deadline\n")
+    for line in selected:
+        output.write(line + "\n")
+PY
+  echo "mobile_network_available=false"
+  echo "default_network_preflight_failed=cellular_network_not_connected"
+  echo "::error::Android did not expose a connected MOBILE network before the preflight deadline."
+  exit 18
 fi
-if ! adb_bounded 12 shell svc data enable > "$OUT_DIR/mobile-network-data-enable.txt" 2>&1; then
-  echo "::error::Could not enable Android mobile data for the Run #90 network baseline."
-  exit 16
+
+if ! adb_bounded 12 shell svc wifi disable > "$OUT_DIR/mobile-network-wifi-disable.txt" 2>&1; then
+  echo "::error::Could not disable Android Wi-Fi after confirming MOBILE was connected."
+  exit 19
 fi
 
 MOBILE_DEFAULT_VERIFIED=false
-MOBILE_PREFLIGHT_RAW="$RUNNER_TEMP/mobile-network-connectivity.raw"
-for attempt in $(seq 1 30); do
+for attempt in $(seq 1 60); do
   if adb_bounded 15 shell dumpsys connectivity > "$MOBILE_PREFLIGHT_RAW" 2> "$OUT_DIR/mobile-network-connectivity.stderr"; then
-    if python3 - "$MOBILE_PREFLIGHT_RAW" "$OUT_DIR/mobile-network-preflight.txt" <<'PY'
+    if python3 - "$MOBILE_PREFLIGHT_RAW" "$OUT_DIR/mobile-network-preflight.txt" <<'PY' >/dev/null
 import re
 import sys
 
@@ -1024,27 +1092,20 @@ for line in raw.splitlines():
         mobile_line = line
         break
 
-if mobile_line is None or "ni{MOBILE[" not in mobile_line or " CONNECTED" not in mobile_line:
+if mobile_line is None or not re.search(r"ni\{MOBILE\[[^]]+\] CONNECTED", mobile_line):
+    raise SystemExit(1)
+if any(re.search(r"ni\{WIFI CONNECTED", line) for line in raw.splitlines()):
     raise SystemExit(1)
 
-wifi_connected = any("ni{WIFI CONNECTED" in line for line in raw.splitlines())
-if wifi_connected:
-    raise SystemExit(1)
-
-print(f"active_default_network={network_id}")
-print("default_network_transport=MOBILE")
-print("default_network_state=CONNECTED")
-match = re.search(r"ni\{(MOBILE\[[^]]+\] CONNECTED[^}]*)\}", mobile_line)
-if match:
-    print("default_network_info=" + match.group(1))
+mobile_info = re.search(r"ni\{(MOBILE\[[^]]+\] CONNECTED[^}]*)\}", mobile_line)
 with open(sys.argv[2], "w", encoding="utf-8") as output:
     output.write("mobile_default_network_verified=true\n")
     output.write(f"active_default_network={network_id}\n")
     output.write("default_network_transport=MOBILE\n")
     output.write("default_network_state=CONNECTED\n")
-    output.write("wifi_connected=false" + chr(10))
-    if match:
-        output.write("default_network_info=" + match.group(1) + "\n")
+    output.write("wifi_connected=false\n")
+    if mobile_info:
+        output.write("default_network_info=" + mobile_info.group(1) + "\n")
 PY
     then
       MOBILE_DEFAULT_VERIFIED=true
@@ -1052,8 +1113,38 @@ PY
       break
     fi
   fi
-  sleep 2
+  if (( attempt % 12 == 0 )); then
+    echo "mobile_default_network_wait_attempt=$attempt"
+  fi
+  sleep 3
 done
+
+if [[ "$MOBILE_DEFAULT_VERIFIED" != "true" ]]; then
+  python3 - "$MOBILE_PREFLIGHT_RAW" "$OUT_DIR/mobile-network-preflight.txt" <<'PY'
+import re
+import sys
+
+try:
+    raw = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+except OSError:
+    raw = ""
+selected = [
+    line.strip() for line in raw.splitlines()
+    if "Active default network:" in line
+    or re.search(r"NetworkAgentInfo\{.*ni\{(MOBILE|WIFI)", line)
+]
+with open(sys.argv[2], "w", encoding="utf-8") as output:
+    output.write("mobile_default_network_verified=false\n")
+    output.write("reason=MOBILE_not_selected_as_default_after_wifi_disable\n")
+    for line in selected:
+        output.write(line + "\n")
+PY
+  echo "mobile_default_network_verified=false"
+  echo "default_network_preflight_failed=mobile_not_default_after_wifi_disable"
+  echo "::error::Android did not select MOBILE as the default network after Wi-Fi was disabled."
+  exit 20
+fi
+echo "mobile_default_network_verified=true"
 
 {
   echo "serial=$SERIAL"
