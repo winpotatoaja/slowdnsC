@@ -354,7 +354,7 @@ int main(int argc, char **argv) {
         if (calibration_started > 0)
             cache_save_created_at = (uint64_t)calibration_started;
         else
-            fprintf(stderr, "system clock unavailable; cache will not be saved\\n");
+            fprintf(stderr, "system clock unavailable; cache will not be saved\n");
     }
 
     printf("Engine A calibration: resolver=%s domain=%s qtypes=%zu edns=%zu qname=%zu attempts=%lu timeout_ms=%lu\n",
