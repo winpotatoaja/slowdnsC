@@ -153,6 +153,7 @@ int main(int argc, char **argv) {
     uint64_t cached_created = 0;
     uint32_t cached_ttl = 0;
     ea_cache_key cache_key;
+    int cache_was_used = 0;
     ea_score_policy policy;
     ea_ranked_candidate ranked[EA_CAL_MAX_RESULTS];
     size_t ranked_count = 0;
@@ -288,6 +289,7 @@ int main(int argc, char **argv) {
     cache_key.domain = domain;
     cache_key.server_pubkey = pubkey;
     cache_key.kcp_window = (uint32_t)kcp_window;
+    cache_key.handshake_timeout_ms = (uint64_t)timeout_ms;
     if (cache_path) {
         time_t cache_now = time(NULL);
         int cache_rc = cache_now < 0 ? -1 :
@@ -297,9 +299,39 @@ int main(int argc, char **argv) {
                                       &cached_count, &cached_created,
                                       &cached_ttl);
         if (cache_rc == 1) {
-            printf("cache=hit entries=%zu created_at=%llu ttl_sec=%u\n",
-                   cached_count, (unsigned long long)cached_created,
-                   cached_ttl);
+            size_t plan_index, hit_count = 0;
+            int complete_hit = 1;
+            for (plan_index = 0; plan_index < plan.count; ++plan_index) {
+                size_t cached_index;
+                int found = 0;
+                for (cached_index = 0; cached_index < cached_count;
+                     ++cached_index) {
+                    if (cached[cached_index].spec.qtype ==
+                            plan.probes[plan_index].qtype &&
+                        cached[cached_index].spec.edns_udp_size ==
+                            plan.probes[plan_index].edns_udp_size &&
+                        cached[cached_index].spec.qname_wire_budget ==
+                            plan.probes[plan_index].qname_wire_budget &&
+                        cached[cached_index].attempts >= (uint32_t)attempts) {
+                        found = 1;
+                        hit_count++;
+                        break;
+                    }
+                }
+                if (!found) {
+                    complete_hit = 0;
+                    break;
+                }
+            }
+            if (complete_hit) {
+                cache_was_used = 1;
+                printf("cache=hit profiles=%zu created_at=%llu ttl_sec=%u\n",
+                       hit_count, (unsigned long long)cached_created,
+                       cached_ttl);
+            } else {
+                cached_count = 0;
+                printf("cache=miss incomplete-profile-matrix\n");
+            }
         } else {
             if (cache_rc < 0)
                 fprintf(stderr, "Engine A cache read failed; recalibrating: %s\n",
@@ -411,7 +443,8 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    if (cache_path && candidate_count > 0u && !stop_requested) {
+    if (cache_path && candidate_count > 0u && !stop_requested &&
+        !cache_was_used) {
         time_t saved_at = time(NULL);
         if (saved_at < 0 ||
             ea_calibration_cache_save(cache_path, &cache_key,
