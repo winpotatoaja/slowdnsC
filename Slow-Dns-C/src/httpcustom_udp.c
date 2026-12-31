@@ -547,9 +547,10 @@ int sd_hc_dns_recv(sd_hc_dns *dns, uint8_t *packet, size_t packet_cap,
                                     socket_error ? strerror(socket_error) :
                                                    "POLLERR without SO_ERROR",
                                     (unsigned long long)count);
-                        /* Return control to KCP so it can issue another E8 poll. */
-                        rc = 0;
-                        break;
+                        /* SO_ERROR is consumed. Keep waiting until the original
+                         * receive deadline; returning immediately would make KCP
+                         * hammer a closed UDP port with E8 polls. */
+                        continue;
                     }
                     fprintf(stderr, "DNSTT UDP socket error: %s\n",
                             strerror(socket_error));
@@ -573,8 +574,9 @@ int sd_hc_dns_recv(sd_hc_dns *dns, uint8_t *packet, size_t packet_cap,
                                 "DNSTT UDP transient receive error: %s "
                                 "(count=%llu)\n",
                                 strerror(errno), (unsigned long long)count);
-                    rc = 0;
-                    break;
+                    /* Consume transient ICMP/socket errors and wait
+                     * for another response or the original receive deadline. */
+                    continue;
                 }
                 fprintf(stderr, "DNSTT UDP receive failed: %s\n",
                         strerror(errno));
