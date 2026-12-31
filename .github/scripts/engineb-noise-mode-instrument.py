@@ -428,10 +428,10 @@ def main() -> int:
                 pass
 
     def attach_parent_process(pid: int) -> None:
-        # libdnstt.so is an Android shared library loaded into the app process,
-        # not normally a process whose name is "libdnstt.so". Attach once and
-        # enable child gating on the same Frida session; another attach to the
-        # same PID can fail because it is already being debugged.
+        # The official app launches libdnstt.so as a separate native child.
+        # Attach once to the app parent and enable child gating on this same
+        # Frida session so the child/exec event can be handled before the
+        # native helper reaches its one-time Noise pattern-selection branch.
         append_status(status_path, "parent_process_pid", pid)
         attach_target(
             pid,
