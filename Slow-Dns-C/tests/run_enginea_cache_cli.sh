@@ -13,8 +13,11 @@ output="$(./build/slowdns-enginea-calibrate \
     -attempts 3 -cache "$cache_file" \
     ns.test.example.com)"
 
-printf '%s\n' "$output" | grep -q '^cache=hit entries=1 '
+printf '%s\n' "$output" | grep -q '^cache=hit profiles=1 '
 printf '%s\n' "$output" | grep -q '^NS,1232,128,0,cache-hit,'
 printf '%s\n' "$output" | grep -q '^NS edns=1232 qname=128 '
-printf '%s\n' "$output" | grep -q '^cache=saved entries=1 '
+if printf '%s\n' "$output" | grep -q '^cache=saved'; then
+    echo "cache hit must not refresh the saved timestamp or TTL" >&2
+    exit 1
+fi
 echo "Engine A calibration CLI exact-key cache reuse: PASS"
