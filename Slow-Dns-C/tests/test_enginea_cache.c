@@ -32,6 +32,7 @@ static int seed_cache_file(const char *path) {
     key.domain = "ns.test.example.com";
     key.server_pubkey = pubkey;
     key.kcp_window = 512u;
+    key.handshake_timeout_ms = 5000u;
     spec.qtype = HC_QTYPE_NS;
     spec.edns_udp_size = 1232u;
     spec.qname_wire_budget = 128u;
@@ -74,6 +75,7 @@ int main(int argc, char **argv) {
     key.domain = "ns.test.example.com";
     key.server_pubkey = pubkey;
     key.kcp_window = 512u;
+    key.handshake_timeout_ms = 5000u;
 
     spec.qtype = HC_QTYPE_NS;
     spec.edns_udp_size = 1232u;
@@ -120,6 +122,11 @@ int main(int argc, char **argv) {
                                      NULL, NULL) == 0);
     wrong_key = key;
     wrong_key.kcp_window = 256u;
+    assert(ea_calibration_cache_load(path, &wrong_key, 1100u, loaded,
+                                     EA_CAL_MAX_PROBES, &loaded_count,
+                                     NULL, NULL) == 0);
+    wrong_key = key;
+    wrong_key.handshake_timeout_ms = 9000u;
     assert(ea_calibration_cache_load(path, &wrong_key, 1100u, loaded,
                                      EA_CAL_MAX_PROBES, &loaded_count,
                                      NULL, NULL) == 0);
