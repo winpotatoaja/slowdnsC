@@ -37,8 +37,14 @@ int main(int argc, char **argv) {
     memcpy(packet + 24, "udp-echo!!", 11);
     assert(hc_has_matching_kcp_push(packet, sizeof(packet), conv));
 
-    dns = sd_hc_dns_open_qtype(argv[1], test_zone, HC_QTYPE_AUTO, conv);
+    dns = sd_hc_dns_open_qtype_ex(argv[1], test_zone, HC_QTYPE_AUTO, conv,
+                                  1232u);
     assert(dns != NULL);
+    assert(sd_hc_dns_set_edns_udp_size(dns, HC_EDNS_DISABLED_UDP_SIZE) == 0);
+    assert(sd_hc_dns_set_edns_udp_size(dns, 1232u) == 0);
+    assert(sd_hc_dns_set_edns_udp_size(dns, 1400u) == 0);
+    assert(sd_hc_dns_set_edns_udp_size(dns, 511u) != 0);
+    assert(sd_hc_dns_set_edns_udp_size(dns, 4097u) != 0);
     assert(sd_hc_dns_send(dns, packet, sizeof(packet)) == 0);
     rc = sd_hc_dns_recv(dns, echoed, sizeof(echoed), &echoed_len, 12000);
     if (rc != 1) {
