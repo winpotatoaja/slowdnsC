@@ -63,29 +63,36 @@ Acceptance: baseline results recorded; no changes to legacy wire bytes when defa
 
 ### EA-1 — EDNS and response-metadata foundation
 
-Status: implementation added on this work branch; CI validation is pending.
+Status: **PASS** — targeted CI run [#52973131618](https://github.com/winpotatoaja/slowdnsC/actions/runs/52973131618).
 
-Implemented in this slice: the existing 4096-byte EDNS default is preserved; new opt-in APIs accept disabled EDNS or 512–4096; the DNS response parser exposes OPT UDP-size metadata and rejects TC-marked carrier responses; unit and UDP-loopback coverage has been extended.
+Verified:
+- Production `build/slowdns` compiled with strict warnings enabled.
+- Legacy carrier and EDNS unit tests passed.
+- UDP loopback exchanged a KCP PUSH and received the same packet back; AUTO locked to NS only after matching the active KCP conversation.
+- The same targeted checks passed again with ASan and UBSan.
+- The pre-existing query API continues to advertise EDNS 4096; the extended API supports disabled EDNS and the bounded 512–4096 range.
+- Response metadata parsing reads a valid OPT size and rejects malformed/duplicate OPT records. TC-marked replies are not decoded as complete carrier payloads.
 
-- Keep EDNS enabled with the existing advertised size of 4096 by default.
-- Add an opt-in query-builder/runtime API to select EDNS UDP payload size, including an explicit EDNS-disabled setting.
-- Validate advertised sizes against the current receive-buffer envelope; the initial supported range is disabled (0) or 512–4096 bytes.
-- Add a response helper to read the OPT UDP payload size and validate OPT placement, root owner, duplicate OPT records, RDLENGTH and option TLVs.
-- Detect the DNS TC bit and never decode a truncated response as a complete carrier payload.
-- Keep existing APIs as compatibility wrappers so current CLI, UCI profiles and service startup retain the 4096 default.
-- Add unit tests for default wire compatibility, configured sizes, disabled EDNS, invalid sizes, OPT parsing and truncated responses.
+### EA-2 — Bounded calibration planner and measurement model
 
-Acceptance: strict C tests and sanitizers pass; the existing six-carrier tests remain unchanged; UDP loopback still completes using the new extended API.
+Status: planner/scorer implementation added on this work branch; targeted host validation is pending. Live network probe execution is deliberately not claimed by this phase yet.
 
-### EA-2 — Live calibration planner for the existing legacy profile
+Implemented core:
+- `include/enginea_calibration.h` and `src/enginea_calibration.c` define a bounded planner scoped to the six production legacy carriers only.
+- The default matrix contains 54 combinations: six QTYPEs, EDNS settings `0`, `1232`, `4096`, and QNAME wire budgets `128`, `192`, `255`.
+- The measurement model distinguishes matching KCP PUSH, ACK-only, empty response, timeout, truncation, malformed response, DNS error, and decoded-but-unmatched payload.
+- Only a caller-validated KCP PUSH with the expected active conversation contributes to bidirectional success and goodput.
+- Ranking is deterministic, applies minimum sample/reliability gates, compares reliability, measured goodput, p95 latency, query/retransmission efficiency and payload integrity, and retains only one best EDNS/QNAME configuration per QTYPE.
+- `make enginea-test` runs the dedicated host test without pulling the unrelated experimental protocol suites into the test command.
+- The planner is host-only for now and is not linked into the production `slowdns` executable or OpenWrt package.
 
-- Build a production-independent probe planner for the six known legacy carriers and a bounded set of EDNS and QNAME budgets.
-- Measure resolver-specific latency, response size, TC/RCODE, decoder result, decoded payload and matching KCP conversation evidence.
-- Use only the current session's ClientID and KCP conversation for active-session validation; do not treat a generic DNS NOERROR or an empty poll as proof that a carrier transports data.
-- Record a profile key containing resolver, tunnel domain, protocol profile and client configuration; use bounded, expiring, permission-restricted cache files.
-- Keep calibration opt-in until a live endpoint gives repeatable and independently corroborated measurements.
+Still pending for EA-2:
+- Run the planner/scorer under strict compiler warnings and ASan/UBSan.
+- Add the live probe executor that sends bounded probes through the existing UDP DNS transport.
+- Validate live samples against a compatible test server before persisting or applying any selected configuration.
+- Cache measurements only after the exact resolver + domain + protocol-profile key and expiry rules are implemented.
 
-Acceptance: repeatable samples distinguish timeout, truncation, malformed reply, empty response, KCP ACK and matching KCP PUSH; candidate selection is deterministic and bounded.
+Acceptance: the bounded planner and scorer pass strict and sanitizer tests; live execution separately demonstrates repeatable matching-KCP-PUSH evidence before any result can affect a session.
 
 ### EA-3 — Single-session adaptive selector
 
