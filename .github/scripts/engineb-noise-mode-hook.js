@@ -6,8 +6,7 @@
   let branchCalls = 0;
 
   const installState = {
-    keypair_branch: false,
-    kk_template_copy: false
+    keypair_branch: false
   };
 
   function safeAttach(name, address, callbacks, staticVa) {
@@ -50,17 +49,15 @@
       return;
     }
 
-    installedPath = module.path;
     const base = module.base;
     const applockAtomic = base.add(0x921050);
     const keypairBranch = base.add(0x6e88b8);
-    const kkTemplateCopy = base.add(0x6e88c0);
 
     // Hook the in-function boolean branch, not the Go NewClient entry.
     // On this exact build, w6 bit 0 is the result of scClientStaticKeypair():
     // false selects NK; true selects the alternate KK template. x0-x5 contain
     // DHKey fields and are never read or emitted.
-    safeAttach('keypair_branch', keypairBranch, {
+    const branchInstalled = safeAttach('keypair_branch', keypairBranch, {
       onEnter: function () {
         branchCalls += 1;
         const available = (this.context.x6.toUInt32() & 1) === 1;
@@ -90,18 +87,24 @@
       }
     }, '0x6e88b8');
 
-    // This additional observation confirms the KK copy basic block. Failure
-    // to hook it does not prevent the branch observation from being used.
-    safeAttach('kk_template_copy', kkTemplateCopy, {
-      onEnter: function () {
-        send({
-          event: 'kk_template_copy',
-          template_va: '0x860100',
-          call_index: branchCalls
-        });
-      }
-    }, '0x6e88c0');
+    // This single branch hook already tells us which Noise template is
+    // selected. Avoid a second interceptor only 8 bytes away: it adds no
+    // decision evidence and could interfere with instruction relocation.
+    if (!branchInstalled) {
+      send({
+        event: 'hooks_installed',
+        module_name: MODULE_NAME,
+        module_size: module.size,
+        module_under_mnt_expand: underAdoptedStorage,
+        new_client_entry_hook_skipped: true,
+        keypair_branch_va: '0x6e88b8',
+        keypair_branch_hook_installed: false,
+        applock_atomic_va: '0x921050'
+      });
+      return;
+    }
 
+    installedPath = module.path;
     send({
       event: 'hooks_installed',
       module_name: MODULE_NAME,
@@ -109,16 +112,15 @@
       module_under_mnt_expand: underAdoptedStorage,
       new_client_entry_hook_skipped: true,
       keypair_branch_va: '0x6e88b8',
-      keypair_branch_hook_installed: installState.keypair_branch,
-      kk_template_copy_va: '0x6e88c0',
-      kk_template_copy_hook_installed: installState.kk_template_copy,
+      keypair_branch_hook_installed: true,
       applock_atomic_va: '0x921050'
     });
   }
 
-  // The library can be loaded lazily after the Connect button is pressed.
-  // Frida's ModuleObserver reports both modules already present and later
-  // dlopen events, allowing us to instrument the exact module before use.
+  // The host controller attaches this script to the separate libdnstt
+  // native child (using app-parent child-gating where available). This
+  // observer handles the executable module if it is already mapped at attach
+  // time, and also covers a later module-load/exec transition.
   try {
     Process.attachModuleObserver({
       onAdded: function (module) {
