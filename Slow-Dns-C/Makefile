@@ -1,7 +1,7 @@
 CC ?= cc
 CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Wpedantic
 CPPFLAGS += -Ivendor/kcp
-.PHONY: test clean enginea-test engineb-xq-runtime test-engineb-xq-integration
+.PHONY: test clean enginea-test enginea-calibrate engineb-xq-runtime test-engineb-xq-integration
 all: build/test_blake2s build/slowdns build/test_httpcustom build/test_autosc_carriers build/test_autosc_dns build/test_autosc_udp_interop build/test_autosc_go_udp_client build/autosc_reference_server build/test_autosc_calibration build/test_xq_packet build/test_xq_receiver build/test_xq_sender build/test_xq_endpoint build/test_xq_paths build/test_xq_upload_window build/test_xq_record_type build/test_xq_carrier build/test_xq_qname build/test_xq_dns_query build/test_xq_dns_response build/test_xq_runtime_stress build/test_httpcustom_udp build/test_kcp build/test_kcp_interop build/test_kcp_tunnel build/test_noise_kcp build/test_noise build/test_noise_kk build/test_smux build/test_smux_session build/test_smux_keepalive
 
 test: all
@@ -54,6 +54,12 @@ enginea-test: build/test_enginea_calibration build/test_enginea_probe
 
 build/test_enginea_calibration: src/enginea_calibration.c src/httpcustom.c src/carrier_registry.c tests/test_enginea_calibration.c include/enginea_calibration.h include/httpcustom.h include/carrier_registry.h | build
 	$(CC) -Iinclude $(CFLAGS) -Werror src/enginea_calibration.c src/httpcustom.c src/carrier_registry.c tests/test_enginea_calibration.c -o $@
+
+# Standalone calibration CLI; separate from the normal production slowdns binary.
+enginea-calibrate: build/slowdns-enginea-calibrate
+
+build/slowdns-enginea-calibrate: src/enginea_calibrate_main.c src/enginea_probe.c src/enginea_calibration.c src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c src/kcp_tunnel.c src/noise_kcp.c src/noise.c src/blake2s.c vendor/kcp/ikcp.c include/enginea_probe.h include/enginea_calibration.h include/noise_kcp.h include/kcp_tunnel.h include/httpcustom_udp.h vendor/kcp/ikcp.h | build
+	$(CC) -Iinclude -Ivendor/kcp $(CFLAGS) -Wno-unused-parameter -Werror src/enginea_calibrate_main.c src/enginea_probe.c src/enginea_calibration.c src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c src/kcp_tunnel.c src/noise_kcp.c src/noise.c src/blake2s.c vendor/kcp/ikcp.c -lcrypto -lpthread -o $@
 
 # Real NK handshake probe over the production DNS/KCP path; run by the focused UDP fixture.
 build/test_enginea_probe: src/enginea_probe.c src/enginea_calibration.c src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c src/kcp_tunnel.c src/noise_kcp.c src/noise.c src/blake2s.c vendor/kcp/ikcp.c tests/test_enginea_probe.c include/enginea_probe.h include/enginea_calibration.h include/noise_kcp.h include/kcp_tunnel.h include/httpcustom_udp.h vendor/kcp/ikcp.h | build
