@@ -232,15 +232,20 @@ int hc_encode_frame(const uint8_t client_id[HC_CLIENT_ID_LEN],
     return 0;
 }
 
-int hc_transport_mtu(const char *domain, uint16_t qtype) {
+int hc_transport_mtu_ex(const char *domain, uint16_t qtype,
+                        uint16_t qname_wire_budget) {
     char labels[128][64];
     const hc_carrier_definition *carrier;
     size_t count = 0, i;
-    int capacity = 254;
+    int capacity;
     int encoded_capacity, frame_capacity, mtu;
 
-    if (domain_split(domain, labels, &count))
+    if (qname_wire_budget < HC_QNAME_MIN_WIRE_BUDGET ||
+        qname_wire_budget > HC_QNAME_MAX_WIRE_BUDGET ||
+        domain_split(domain, labels, &count))
         return 0;
+    /* QNAME budget includes every label-length octet and the root octet. */
+    capacity = (int)qname_wire_budget - 1;
 #ifdef SD_AUTOSC_PROBE
     carrier = hc_carrier_find(qtype);
 #else
@@ -254,6 +259,7 @@ int hc_transport_mtu(const char *domain, uint16_t qtype) {
     }
     if (capacity <= 0) return 0;
 
+    /* Every encoded label carries one length octet and at most 63 data octets. */
     encoded_capacity = capacity * 63 / 64;
     if (carrier->query_encoding == HC_CARRIER_QUERY_COMPACT_BASE64)
         frame_capacity = encoded_capacity * 3 / 4;
@@ -263,6 +269,11 @@ int hc_transport_mtu(const char *domain, uint16_t qtype) {
     mtu = frame_capacity - 13;
     if (mtu > (int)HC_MAX_KCP_PACKET) mtu = (int)HC_MAX_KCP_PACKET;
     return mtu > 0 ? mtu : 0;
+}
+
+int hc_transport_mtu(const char *domain, uint16_t qtype) {
+    return hc_transport_mtu_ex(domain, qtype,
+                               HC_QNAME_DEFAULT_WIRE_BUDGET);
 }
 
 int hc_edns_udp_size_is_valid(uint16_t udp_size) {
@@ -285,6 +296,18 @@ int hc_build_query_ex(const uint8_t client_id[HC_CLIENT_ID_LEN],
                       const char *domain, uint16_t qtype,
                       uint16_t edns_udp_size,
                       uint8_t *out, size_t out_cap, size_t *out_len) {
+    return hc_build_query_profile(client_id, packet, packet_len, domain,
+                                  qtype, edns_udp_size,
+                                  HC_QNAME_DEFAULT_WIRE_BUDGET,
+                                  out, out_cap, out_len);
+}
+
+int hc_build_query_profile(const uint8_t client_id[HC_CLIENT_ID_LEN],
+                           const uint8_t *packet, size_t packet_len,
+                           const char *domain, uint16_t qtype,
+                           uint16_t edns_udp_size,
+                           uint16_t qname_wire_budget,
+                           uint8_t *out, size_t out_cap, size_t *out_len) {
     char domain_labels[128][64];
     char query_labels[128][64];
     char encoded[512];
@@ -297,10 +320,13 @@ int hc_build_query_ex(const uint8_t client_id[HC_CLIENT_ID_LEN],
 
     if (!client_id || !domain || !out || !out_len ||
         !hc_edns_udp_size_is_valid(edns_udp_size) ||
+        qname_wire_budget < HC_QNAME_MIN_WIRE_BUDGET ||
+        qname_wire_budget > HC_QNAME_MAX_WIRE_BUDGET ||
         (!packet && packet_len) ||
         (qtype != HC_QTYPE_AUTO && !hc_is_supported_qtype(qtype)) ||
         domain_split(domain, domain_labels, &domain_count) ||
-        packet_len > (size_t)hc_transport_mtu(domain, qtype))
+        packet_len > (size_t)hc_transport_mtu_ex(domain, qtype,
+                                                  qname_wire_budget))
         return -1;
 #ifndef SD_AUTOSC_PROBE
     if (qtype == HC_QTYPE_AUTO) qtype = HC_QTYPE_TXT;
@@ -334,6 +360,18 @@ int hc_build_query_ex(const uint8_t client_id[HC_CLIENT_ID_LEN],
     }
     for (i = 0; i < domain_count; ++i)
         strcpy(query_labels[query_count + i], domain_labels[i]);
+
+    {
+        size_t qname_wire_len = 1u;
+        for (i = 0; i < query_count + domain_count; ++i) {
+            size_t label_len = strlen(query_labels[i]);
+            if (!label_len || label_len > 63u ||
+                qname_wire_len > (size_t)qname_wire_budget -
+                                 (label_len + 1u))
+                return -1;
+            qname_wire_len += label_len + 1u;
+        }
+    }
 
     memset(out, 0, DNS_HEADER_LEN);
     memcpy(out, dns_id, sizeof(dns_id));
