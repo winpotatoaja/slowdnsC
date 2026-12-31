@@ -22,8 +22,8 @@
 #define O_DIRECTORY 0
 #endif
 
-#define EA_CACHE_VERSION 1u
-#define EA_CACHE_MAGIC "EACACHE1"
+#define EA_CACHE_VERSION 2u
+#define EA_CACHE_MAGIC "EACACHE2"
 #define EA_CACHE_MAGIC_LEN 8u
 #define EA_CACHE_DIGEST_LEN 32u
 #define EA_CACHE_FIXED_HEADER_LEN 74u
@@ -496,7 +496,8 @@ int ea_calibration_cache_save(const char *path, const ea_cache_key *key,
     uint8_t digest[SHA256_DIGEST_LENGTH];
     size_t resolver_len, domain_len, offset = 0, i, total;
     char temporary[PATH_MAX] = {0};
-    int fd = -1, saved_errno, rc = -1;
+    int fd = -1, saved_errno, rc = -1, temporary_created = 0;
+    int temporary_length;
 
     if (!path || !key_valid(key, &resolver_len, &domain_len) ||
         !created_at || ttl_seconds == 0 ||
@@ -524,13 +525,15 @@ int ea_calibration_cache_save(const char *path, const ea_cache_key *key,
         goto done;
     total = offset;
 
-    if (snprintf(temporary, sizeof(temporary), "%s.tmp.%ld",
-                 path, (long)getpid()) <= 0 ||
-        strlen(temporary) >= sizeof(temporary) - 1u)
+    temporary_length = snprintf(temporary, sizeof(temporary), "%s.tmp.%ld",
+                                  path, (long)getpid());
+    if (temporary_length <= 0 ||
+        (size_t)temporary_length >= sizeof(temporary))
         goto done;
     fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL |
                          O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) goto done;
+    temporary_created = 1;
     if (write_all(fd, buffer, total) != 0 || fsync(fd) != 0)
         goto done;
     if (close(fd) != 0) {
@@ -539,13 +542,14 @@ int ea_calibration_cache_save(const char *path, const ea_cache_key *key,
     }
     fd = -1;
     if (rename(temporary, path) != 0) goto done;
+    temporary_created = 0;
     if (sync_parent_directory(path) != 0) goto done;
     rc = 0;
 
 done:
     saved_errno = errno;
     if (fd >= 0) close(fd);
-    if (rc != 0 && temporary[0] != '\0') unlink(temporary);
+    if (rc != 0 && temporary_created) unlink(temporary);
     free(buffer);
     errno = saved_errno;
     return rc;
