@@ -109,7 +109,7 @@ int main(void) {
     spec.edns_udp_size = 1232u;
     spec.qname_wire_budget = 255u;
     assert(ea_candidate_init(&mx_mixed, &spec) == 0);
-    add_matches(&mx_mixed, 2u, 180u, 350u, 220u);
+    add_matches(&mx_mixed, 3u, 180u, 350u, 220u);
     assert(ea_candidate_record(&mx_mixed, EA_PROBE_TRUNCATED,
                                500u, 1232u, 0u, 500u, 1u, 0u) == 0);
     assert(ea_candidate_record(&mx_mixed, EA_PROBE_MALFORMED,
