@@ -4,11 +4,18 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "httpcustom.h"
+
 typedef struct sd_hc_dns sd_hc_dns;
 
 /* Open UDP DNSTT transport. qtype=0 enables AUTO selection. */
 sd_hc_dns *sd_hc_dns_open_qtype(const char *resolver, const char *domain,
                                 uint16_t qtype, uint32_t kcp_conv);
+/* Extended opt-in API. EDNS 0 disables OPT; default compatibility is 4096. */
+sd_hc_dns *sd_hc_dns_open_qtype_ex(const char *resolver, const char *domain,
+                                   uint16_t qtype, uint32_t kcp_conv,
+                                   uint16_t edns_udp_size);
+int sd_hc_dns_set_edns_udp_size(sd_hc_dns *dns, uint16_t edns_udp_size);
 /* Compatibility wrapper: opens a fixed NS transport. */
 sd_hc_dns *sd_hc_dns_open(const char *resolver, const char *domain);
 int sd_hc_dns_send(sd_hc_dns *dns, const uint8_t *packet, size_t packet_len);
