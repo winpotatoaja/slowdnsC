@@ -71,12 +71,19 @@ int main(void) {
         assert(ea_probe_plan_init(&plan, qtypes, 1u, edns, 1u,
                                   invalid_qname, 1u, 1u) != 0);
     }
+    {
+        const uint16_t too_short_qname[] = {127u};
+        assert(ea_probe_plan_init(&plan, qtypes, 1u, edns, 1u,
+                                  too_short_qname, 1u, 1u) != 0);
+    }
     assert(ea_calibration_qtype_supported(HC_QTYPE_TXT));
     assert(!ea_calibration_qtype_supported(HC_QTYPE_AUTO));
     assert(!ea_calibration_qtype_supported(1u));
 
     spec.qtype = HC_QTYPE_TXT;
     spec.edns_udp_size = 1232u;
+    spec.qname_wire_budget = 127u;
+    assert(ea_candidate_init(&txt_fast, &spec) != 0);
     spec.qname_wire_budget = 192u;
     assert(ea_candidate_init(&txt_fast, &spec) == 0);
     add_matches(&txt_fast, 4u, 70u, 500u, 100u);
