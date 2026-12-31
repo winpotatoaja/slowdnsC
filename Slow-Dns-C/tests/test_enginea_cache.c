@@ -75,6 +75,7 @@ int main(int argc, char **argv) {
     key.resolver = "1.1.1.1:53";
     key.domain = "ns.test.example.com";
     key.server_pubkey = pubkey;
+    key.client_profile_version = EA_CACHE_PROFILE_VERSION;
     key.kcp_window = 512u;
     key.handshake_timeout_ms = 5000u;
 
