@@ -212,6 +212,10 @@ slowdns.attemptRecord(candidate TYPE, EDNS, QNAME budget, ...)
                                                 → BuildExtendedQuery
 ```
 
+The calibration caller is now mapped as well: the Go function table identifies `measureSTCalibration` in `slowdns/calibration_st.go` (line 40–50), and its disassembly calls `attemptRecord` with the 16-bit value `0xFF10`. It then invokes `shortTXTCalibrationProof`. This establishes `0xFF10` as the explicit candidate used by this short-TXT calibration routine; it does not change the outgoing-question finding below.
+ 
+`attemptCompatibleRecord` in `slowdns/shorttxt_extended.go` also checks for candidate `0xFF10`; when the supplied QNAME budget is greater than 60, and its additional state guards pass, it retries `attemptRecord` with a 60-octet budget. The same candidate therefore participates in the compatibility fallback around base versus extended short-TXT query limits.
+ 
 Direct disassembly evidence:
 
 - `attemptRecord` passes its 16-bit candidate into `newLimitedDNSPacketConn`. The constructor stores that input at offset `+0x20` in its DNS connection state.
@@ -221,7 +225,7 @@ Direct disassembly evidence:
 - `sendShortTXTLoop` calls `sendShortTXT`, which divides the upload according to the configured limit and repeatedly invokes `writeShortTXTQuery`.
 - `writeShortTXTQuery` reads the config byte `+0x11`: clear selects `buildBaseQuery`/ `buildQuery`; set selects `writeExtendedSTQuery`/ `BuildExtendedQuery`. Therefore, in this limited short-TXT attempt path the QNAME threshold changes the query builder, not the DNS QTYPE.
 - The base and extended query recognizers both require a single DNS question with **QTYPE TXT (16) and QCLASS IN (1)**. This is consistent with the two builders being short-TXT/extended-TXT query forms. The private candidate stored at `+0x20` is not copied directly into this TXT question by the `writeShortTXTQuery` branch.
-- Consequently, for the `attemptRecord` → `newLimitedDNSPacketConn` path, `0xFF10` is directly associated with special fragment-upload configuration, while the actual query path is the TXT short-record sender. The candidate TYPE is a profile/planning input for this path, not evidence that DNS packets carry QTYPE `0xFF10`.
+- Consequently, the `measureSTCalibration` → `attemptRecord` → `newLimitedDNSPacketConn` path uses candidate `0xFF10` for special fragment-upload configuration, but the actual query path is the TXT short-record sender. `attemptCompatibleRecord` uses the same candidate for a QNAME>60 compatibility retry. The candidate TYPE is a profile/planning input for these paths, not evidence that DNS packets carry QTYPE `0xFF10`.
 
 A separate, conventional `DNSPacketConn.encodeDNSQuery` path behaves differently:
 
