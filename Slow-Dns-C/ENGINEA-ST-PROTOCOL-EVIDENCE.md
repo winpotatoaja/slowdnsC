@@ -148,6 +148,14 @@ The Go line table and disassembly for `calibration_st.go` establish that short-r
 
 These observations show that Engine A searches a bounded group of short-record QNAME candidates and evaluates pairs using repeated measurements and quality comparisons. They do **not** reveal the semantic names of the pair components, the record payload layout, or an interoperable short-record response specification.
 
+### 3.7 Ordinary answer RDATA decoder does not accept the private TYPE candidates
+
+The native `dns.DecodePayload` dispatcher was also disassembled. In the ordinary answer-decoding path used after `receiveShortTXT` calls `dns.DecodeAnswers`, it has concrete decode branches for standard types including NS (2), CNAME (5), NULL (10), MX (15), TXT (16), SRV (33), SVCB (64), HTTPS (65), and several other defined standard records. Unknown values reach the unsupported-type error path.
+
+The private values `0xFF10`, `0xFF12` and `0xFF0A` are not among the decoder's recognized answer types. Therefore, these values are **not established as usable answer-RR types in the ordinary short-TXT receive/decode path**. This is consistent with the earlier call-graph finding that `calibrationResponseTier` is used by automatic-tuning functions rather than by `dns.DecodeAnswers`.
+
+This narrows the evidence: the private values are TYPE candidates consumed by tuning logic, but the current disassembly does not prove whether they are serialized verbatim as outgoing DNS question QTYPEs, act as internal profile IDs that select a separate writer, or are transformed before a packet is emitted. That last serialization boundary still needs to be traced.
+
 ### 3.6 Private TYPE values used by automatic tuning
 
 The call graph corrects an important ambiguity: `calibrationResponseTier` is called from `automaticTuningLimits` and `tuneAutomaticChoice`, not from `dns.DecodeAnswers` or `receiveShortTXT`. Both callers pass a 16-bit TYPE candidate into the classifier. Its result is a response-size/tuning tier for that candidate.
