@@ -41,6 +41,12 @@ sd_smux_session *sd_smux_session_open_cancellable_qtype(
     uint32_t kcp_conv, uint16_t qtype, int kcp_window,
     uint64_t handshake_timeout_ms,
     const volatile sig_atomic_t *stop_flag);
+sd_smux_session *sd_smux_session_open_cancellable_profile(
+    const char *resolver, const char *domain, const uint8_t server_pubkey[32],
+    uint32_t kcp_conv, uint16_t qtype, uint16_t edns_udp_size,
+    uint16_t qname_wire_budget, int kcp_window,
+    uint64_t handshake_timeout_ms,
+    const volatile sig_atomic_t *stop_flag);
 sd_smux_session *sd_smux_session_open_cancellable(
     const char *resolver, const char *domain, const uint8_t server_pubkey[32],
     uint32_t kcp_conv, const volatile sig_atomic_t *stop_flag);
