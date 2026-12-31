@@ -284,6 +284,19 @@ sd_hc_dns *sd_hc_dns_open_profile(const char *resolver, const char *domain,
     dns->current_qtype = dns->auto_mode ? HC_QTYPE_TXT : qtype;
     dns->kcp_conv = kcp_conv;
     atomic_init(&dns->stopping, 0);
+    atomic_init(&dns->queries_sent, 0);
+    atomic_init(&dns->query_bytes_sent, 0);
+    atomic_init(&dns->dns_responses, 0);
+    atomic_init(&dns->dns_response_bytes, 0);
+    atomic_init(&dns->decoded_payload_bytes, 0);
+    atomic_init(&dns->matching_kcp_pushes, 0);
+    atomic_init(&dns->matching_kcp_ack_only, 0);
+    atomic_init(&dns->unmatched_payloads, 0);
+    atomic_init(&dns->empty_responses, 0);
+    atomic_init(&dns->truncated_responses, 0);
+    atomic_init(&dns->malformed_responses, 0);
+    atomic_init(&dns->dns_errors, 0);
+    atomic_init(&dns->queue_drops, 0);
     if (!dns->domain ||
         random_bytes(dns->client_id, sizeof(dns->client_id)))
         goto fail_dns;
