@@ -17,6 +17,50 @@ static void record_match(ea_candidate_stats *stats, uint64_t latency,
                                2u, 0u) == 0);
 }
 
+static int seed_runtime_cache_file(const char *path) {
+    static const uint16_t edns_values[] = {0u, 1232u, 4096u};
+    static const uint16_t qname_values[] = {128u, 192u, 255u};
+    uint8_t pubkey[32];
+    ea_cache_key key;
+    ea_candidate_stats stats[9];
+    time_t now;
+    size_t i, j, count = 0;
+
+    if (!path || !*path) return -1;
+    for (i = 0; i < sizeof(pubkey); ++i)
+        pubkey[i] = (uint8_t)(i + 1u);
+    key.resolver = "1.1.1.1:53";
+    key.domain = "ns.test.example.com";
+    key.server_pubkey = pubkey;
+    key.client_profile_version = EA_CACHE_PROFILE_VERSION;
+    key.kcp_window = 512u;
+    key.handshake_timeout_ms = 5000u;
+
+    for (i = 0; i < sizeof(edns_values) / sizeof(edns_values[0]); ++i) {
+        for (j = 0; j < sizeof(qname_values) / sizeof(qname_values[0]); ++j) {
+            ea_probe_spec spec;
+            uint32_t sample;
+            spec.qtype = HC_QTYPE_NS;
+            spec.edns_udp_size = edns_values[i];
+            spec.qname_wire_budget = qname_values[j];
+            if (hc_transport_mtu_ex(key.domain, spec.qtype,
+                                    spec.qname_wire_budget) < 50)
+                continue;
+            if (ea_candidate_init(&stats[count], &spec) != 0) return -1;
+            for (sample = 0; sample < 3u; ++sample)
+                record_match(&stats[count], 100u + sample * 10u,
+                             48u + sample * 4u);
+            count++;
+        }
+    }
+    if (count == 0u) return -1;
+    now = time(NULL);
+    if (now < 1) return -1;
+    return ea_calibration_cache_save(path, &key, (uint64_t)now,
+                                     EA_CACHE_DEFAULT_TTL_SECONDS,
+                                     stats, count);
+}
+
 static int seed_cache_file(const char *path) {
     uint8_t pubkey[32];
     ea_cache_key key;
@@ -64,6 +108,8 @@ int main(int argc, char **argv) {
 
     if (argc == 3 && strcmp(argv[1], "--seed") == 0)
         return seed_cache_file(argv[2]) == 0 ? 0 : 1;
+    if (argc == 3 && strcmp(argv[1], "--seed-runtime") == 0)
+        return seed_runtime_cache_file(argv[2]) == 0 ? 0 : 1;
     assert(argc == 1);
     assert(mkdtemp(directory) != NULL);
     assert(snprintf(path, sizeof(path), "%s/profile.cache", directory) > 0);
