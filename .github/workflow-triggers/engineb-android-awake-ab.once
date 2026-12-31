@@ -1,1 +1,0 @@
-One-shot integrated Android run after guest awake guard; parent child-gating remains false, global spawn-gating and process-poll remain active.
