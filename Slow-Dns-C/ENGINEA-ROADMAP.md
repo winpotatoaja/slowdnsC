@@ -129,43 +129,44 @@ Acceptance: strict and ASan/UBSan builds pass; the selector only ranks authentic
 
 ### EA-4 — Short-TXT and extended-ST protocol research
 
-Status: **static evidence audit complete; wire format is still unknown; implementation remains blocked on primary wire evidence.**
+Status: **function-level static reverse engineering has established the base short-TXT and extended query envelopes. Full response/fragment semantics, private-code mapping and external interoperability remain pending; no encoder/decoder is implemented.**
 
 Audit record: [ENGINEA-ST-PROTOCOL-EVIDENCE.md](ENGINEA-ST-PROTOCOL-EVIDENCE.md).
 
-Directly observed in the preserved Engine A artifacts:
-- DEX metadata contains bridge entry points for automatic, calibrated, calibrated-limited, resolver-selected, limited and bonded session startup, plus a calibration-pending query.
-- Native symbol/string evidence contains calibrateLimits, calibrateShortRecordPair, calibrationEDNSCandidates, calibrationResponseTier, improveEDNS, improveQName, shortTXTCalibrationProof, startAuthenticatedShortTXTPolling, writeExtendedSTQuery, writeSTWire, observeSTQueryReply and unverifiedExtendedSTError.
-- Build metadata records Go 1.26.8 and a local development replacement for the dnstt module. The exact source revision and local modifications are not present in the archive.
-- The original APKM, DEX and native binary payloads are not committed in this repository; the archive stores derived text metadata only.
+Directly observed from the original arm64 native library's Go function table and AArch64 disassembly:
+- The short-TXT send function has two distinct builder paths: a base path through `buildBaseQuery` → `buildQuery`, and a flag-selected extended path through `writeExtendedSTQuery` → `BuildExtendedQuery` → `writeExtendedQuery`. Both feed a shared `writeSTWire` writer. The receive path is separate and calls `observeSTQueryReply`.
+- The extended query is an ordinary DNS TXT question (QTYPE 16, QCLASS IN), not a newly established private QTYPE. `IsExtendedQuery` requires a single question, first QNAME label length 56, and matching tunnel-domain suffix. The builder emits a special first label and lowercase unpadded Base32 QNAME labels; every DNS label remains subject to the 63-octet limit.
+- Extended DNS queries optionally include an OPT record when the EDNS parameter is nonzero: root owner, TYPE 41, CLASS equal to the selected UDP size, zero TTL/flags and zero RDLENGTH. EDNS is omitted when the parameter is zero.
+- The extended parser accepts Base32-decoded envelopes of 13–158 bytes. It preserves an 8-byte prefix, parses two big-endian 16-bit fields at offsets 8 and 10, splits byte 12 into two nibbles, and treats bytes from offset 13 onward as payload. The field meanings and fragment validator rules remain unverified.
+- The base short-TXT query parser also requires TXT QTYPE 16, a first QNAME label beginning with ASCII `1`, a matching tunnel suffix, and a complete QNAME wire budget capped at 60 octets. Its Base32 label decoder accepts 1–57 octets and normalizes ASCII uppercase letters before decoding.
+- The base short-TXT parser accepts decoded envelopes of 13–35 bytes. It uses the same observable 13-byte field grouping as the extended parser, leaving at most 22 payload bytes in that parser's current bound. The base path also calls a fragment validator with size argument 95; the semantics of that parameter and the size table still need tracing.
+- `writeSTWire` records send evidence when its tracking flag is enabled. `observeSTQueryReply` aggregates lengths from returned record objects and correlates them against three 16-bit fields plus a 64-bit value stored by the send-evidence ring. This is measurement/correlation evidence, not proof that the envelope header is an authentication tag.
+- `shortTXTCalibrationProof` reads two 64-bit measurement values under a lock and caps one returned value at 512. Its inspected body does not reveal a cryptographic challenge/response proof.
+- `calibrationResponseTier` recognizes standard NS/CNAME/MX/SRV types and private DNS TYPE values `0xFF10` (65296), `0xFF12` (65298) and `0xFF0A` (65290). The inspected branch yields a 512 tier for `0xFF10` and a 1232 tier for `0xFF12` and `0xFF0A`; no evidence yet maps these numeric values to the human-readable ST/short-TXT labels.
 
 Established separately for the conventional DNSTT baseline:
 - The public DNSTT protocol description documents QNAME-carried data with a Client ID, lowercase unpadded Base32, DNS label/name limits, TXT queries, EDNS(0), TXT response RDATA, KCP, Noise NK and smux.
-- This is the conventional public DNSTT protocol, not a specification for Engine A's short-TXT or extended-ST additions. Do not assume the locally replaced Engine A dnstt module is byte-for-byte identical to a public tagged version.
+- Engine A's native build metadata records a local development replacement for the dnstt module. The public tagged protocol description is not proof of the locally modified Engine A short-TXT/extended envelope.
 
 Still unknown:
-- What ST names or represents; whether it is a DNS RR type, application record mode, query encoding, response encoding or paired profile.
-- Any numeric RR/QTYPE mapping for ST.
-- The byte layout, length fields, padding, fragmentation, authentication coverage and error conditions of writeSTWire or writeExtendedSTQuery.
-- The response acceptance rules used by observeSTQueryReply.
-- The content and validation meaning of shortTXTCalibrationProof, and its relation to startAuthenticatedShortTXTPolling.
-- Whether calibrateShortRecordPair, short-TXT and extended-ST are distinct or sequential capabilities.
-- Any independent ST server vector or packet capture that proves interoperability.
-
-Next evidence required:
-- Recover the exact native library and DEX bodies from the inspected package, or obtain a controlled client/server capture with complete DNS messages and a known server build.
-- Trace call sites and function bodies before writing down a protocol definition.
-- Establish byte-level golden vectors, limits, response matching and malformed/truncated behavior.
-- Build an independent reference server/client fixture from the recovered specification before any production adapter is considered.
+- Exact semantic names and endianness-independent meanings of the 8-byte prefix, two 16-bit fields and byte-12 nibbles in both envelopes.
+- Full response-side RDATA layout, RR owner/type matching, fragmentation order, duplicate handling, integrity checks, and the exact conditions for `observeSTQueryReply` to acknowledge a sent sample.
+- Which, if any, of `0xFF10`, `0xFF12` and `0xFF0A` corresponds to an extended-ST, short-TXT or paired record profile.
+- The full authenticated polling payload and state machine in `startAuthenticatedShortTXTPolling`, plus the exact relationship between `calibrateShortRecordPair` and the two builder modes.
+- Compatibility with an actual Engine A server. No preserved packet capture or independent ST server vector currently proves a third-party client can complete a bidirectional Noise/application exchange using these formats.
 
 Implementation boundary:
 - Keep the six tested legacy carriers unchanged.
-- Do not add ST to the QTYPE registry, AUTO order, CLI, LuCI or OpenWrt configuration.
-- Do not map private labels such as ST, FT, RX, VX, TU, HC, BX or LC to standard DNS RR values by guesswork.
-- A symbol name or diagnostic string is not a wire-format proof.
+- Do not add private codes to the QTYPE registry, AUTO order, CLI, LuCI or OpenWrt configuration.
+- Do not implement ST response decoding or claim end-to-end compatibility until response semantics and independent vectors are known.
+- Do not map `ST`, `FT`, `RX`, `VX`, `TU`, `HC`, `BX` or `LC` to a numeric RR value by guesswork.
 
-Acceptance: a documented byte-level wire specification, independent golden vectors, malformed/duplicate/reordered/truncated tests, and a successful handshake/data exchange against an independently implemented compatible reference server.
+Next evidence required:
+- Finish tracing the base and extended fragment validators, response parser, and calibration-pair selection.
+- Recover/inspect complete request and response exchanges from a controlled Engine A client/server run, or independent server source/vectors.
+- Document each field, bound, endianness, fragmentation and authentication coverage, then build independent golden vectors and a clean-room server before any C codec implementation.
 
+Acceptance: a byte-level request **and response** specification, independent golden vectors, malformed/duplicate/reordered/truncated tests, and a successful authenticated bidirectional exchange against an independently implemented compatible reference server.
 ### EA-5 — Resolver selection
 
 - Start with UDP resolvers and explicit configured endpoints.
