@@ -122,6 +122,7 @@ static void usage(FILE *out, const char *program) {
         "Usage:\n"
         "  %s -udp IPv4[:PORT] (-pubkey HEX|-pubkey-file FILE) "
         "[-qtype auto|ns|cname|null|mx|txt|srv] "
+        "[-edns-size 0|512..4096] [-qname-budget 128..255] "
         "[-kcp-window 1..4096] [-noise-timeout DURATION] "
         "[-status-file FILE] DOMAIN LOCALADDR\n\n"
         "Example:\n"
@@ -130,6 +131,9 @@ static void usage(FILE *out, const char *program) {
         "t.example.com 127.0.0.1:7000\n\n"
         "DNSTT AUTO probes TXT, NS, CNAME, SRV, MX and NULL, then "
         "locks to the carrier that returns a matching KCP PUSH.\n"
+        "Fixed DNS profile defaults: -edns-size 4096, -qname-budget 255.\n"
+        "QNAME budget includes label-length octets and the root terminator.\n"
+        "These values stay fixed per connection; live calibration is not automatic yet.\n"
         "Service-compatible defaults: -kcp-window 512, -noise-timeout 60s.\n"
         "DOMAIN is the tunnel DNS zone. LOCALADDR is the local TCP listener.\n",
         program, program);
@@ -229,6 +233,34 @@ static int parse_kcp_window(const char *text, int *window) {
     return 0;
 }
 
+static int parse_edns_udp_size(const char *text, uint16_t *udp_size) {
+    char *end = NULL;
+    unsigned long value;
+    if (!text || !*text || !udp_size) return -1;
+    errno = 0;
+    value = strtoul(text, &end, 10);
+    if (errno || end == text || *end != '\0' || value > UINT16_MAX ||
+        (value != 0 && (value < HC_EDNS_MIN_UDP_SIZE ||
+                        value > HC_EDNS_MAX_UDP_SIZE)))
+        return -1;
+    *udp_size = (uint16_t)value;
+    return 0;
+}
+
+static int parse_qname_wire_budget(const char *text, uint16_t *budget) {
+    char *end = NULL;
+    unsigned long value;
+    if (!text || !*text || !budget) return -1;
+    errno = 0;
+    value = strtoul(text, &end, 10);
+    if (errno || end == text || *end != '\0' ||
+        value < HC_QNAME_MIN_WIRE_BUDGET ||
+        value > HC_QNAME_MAX_WIRE_BUDGET)
+        return -1;
+    *budget = (uint16_t)value;
+    return 0;
+}
+
 static int parse_noise_timeout_ms(const char *text, uint64_t *timeout_ms) {
     char *end = NULL;
     unsigned long long value;
@@ -255,7 +287,9 @@ static int parse_options(int argc, char **argv, const char **resolver,
                          const char **pubkey_hex, const char **pubkey_file,
                          const char **qtype, const char **domain,
                          const char **local_addr, const char **status_file,
-                         int *kcp_window, uint64_t *noise_timeout_ms) {
+                         int *kcp_window, uint64_t *noise_timeout_ms,
+                         uint16_t *edns_udp_size,
+                         uint16_t *qname_wire_budget) {
     int i;
     *resolver = NULL;
     *pubkey_hex = NULL;
@@ -264,9 +298,12 @@ static int parse_options(int argc, char **argv, const char **resolver,
     *domain = NULL;
     *local_addr = NULL;
     *status_file = NULL;
-    if (!kcp_window || !noise_timeout_ms) return -1;
+    if (!kcp_window || !noise_timeout_ms || !edns_udp_size ||
+        !qname_wire_budget) return -1;
     *kcp_window = 512;
     *noise_timeout_ms = 60000u;
+    *edns_udp_size = HC_EDNS_DEFAULT_UDP_SIZE;
+    *qname_wire_budget = HC_QNAME_DEFAULT_WIRE_BUDGET;
 
     for (i = 1; i < argc; ++i) {
         const char *arg = argv[i];
@@ -288,6 +325,20 @@ static int parse_options(int argc, char **argv, const char **resolver,
         } else if (!strcmp(arg, "-qtype") || !strcmp(arg, "--qtype")) {
             if (++i >= argc) return -1;
             *qtype = argv[i];
+        } else if (!strcmp(arg, "-edns-size") ||
+                   !strcmp(arg, "--edns-size")) {
+            if (++i >= argc ||
+                parse_edns_udp_size(argv[i], edns_udp_size)) {
+                fprintf(stderr, "invalid -edns-size: use 0 or 512..4096\n");
+                return -1;
+            }
+        } else if (!strcmp(arg, "-qname-budget") ||
+                   !strcmp(arg, "--qname-budget")) {
+            if (++i >= argc ||
+                parse_qname_wire_budget(argv[i], qname_wire_budget)) {
+                fprintf(stderr, "invalid -qname-budget: expected 128..255\n");
+                return -1;
+            }
         } else if (!strcmp(arg, "-kcp-window") ||
                    !strcmp(arg, "--kcp-window")) {
             if (++i >= argc || parse_kcp_window(argv[i], kcp_window)) {
@@ -702,12 +753,13 @@ int main(int argc, char **argv) {
     int parse_rc, mtu, listener, exit_status = 0;
     int kcp_window;
     uint64_t noise_timeout_ms;
-    uint16_t qtype_code;
+    uint16_t qtype_code, edns_udp_size, qname_wire_budget;
     struct sigaction action;
 
     parse_rc = parse_options(argc, argv, &resolver, &pubkey_hex, &pubkey_file,
                              &qtype, &domain, &local_addr, &status_file,
-                             &kcp_window, &noise_timeout_ms);
+                             &kcp_window, &noise_timeout_ms,
+                             &edns_udp_size, &qname_wire_budget);
     if (parse_rc == 1) {
         usage(stdout, argv[0]);
         return 0;
@@ -733,7 +785,7 @@ int main(int argc, char **argv) {
         return 2;
     }
 
-    mtu = hc_transport_mtu(domain, qtype_code);
+    mtu = hc_transport_mtu_ex(domain, qtype_code, qname_wire_budget);
     if (mtu < 80) {
         fprintf(stderr, "domain %s leaves only %d bytes for DNSTT %s payload\n",
                 domain, mtu, hc_qtype_name(qtype_code));
@@ -757,8 +809,9 @@ int main(int argc, char **argv) {
     fprintf(stderr, "local TCP listener ready at %s\n", local_addr);
     fprintf(stderr,
             "starting SlowDNS supervisor: resolver=%s qtype=%s mtu=%d "
-            "reconnect_backoff=1-30s\n",
-            resolver, hc_qtype_name(qtype_code), mtu);
+            "edns=%u qname_budget=%u reconnect_backoff=1-30s\n",
+            resolver, hc_qtype_name(qtype_code), mtu,
+            (unsigned)edns_udp_size, (unsigned)qname_wire_budget);
 
     while (!stop_requested) {
         sd_smux_session *session;
@@ -771,8 +824,9 @@ int main(int argc, char **argv) {
         } else {
             fprintf(stderr, "connecting: new KCP conv=%08x\n", conv);
             fprintf(stderr, "starting Noise NK handshake\n");
-            session = sd_smux_session_open_cancellable_qtype(
-                resolver, domain, pubkey, conv, qtype_code, kcp_window,
+            session = sd_smux_session_open_cancellable_profile(
+                resolver, domain, pubkey, conv, qtype_code,
+                edns_udp_size, qname_wire_budget, kcp_window,
                 noise_timeout_ms, &stop_requested);
         }
 
