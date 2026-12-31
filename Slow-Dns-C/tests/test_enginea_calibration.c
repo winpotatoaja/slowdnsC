@@ -94,6 +94,8 @@ int main(void) {
     add_matches(&ns, 3u, 150u, 300u, 250u);
     assert(ea_candidate_record(&ns, EA_PROBE_UNMATCHED_PAYLOAD,
                                210u, 500u, 80u, 210u, 1u, 0u) == 0);
+    assert(ea_candidate_record(&ns, EA_PROBE_DNS_ERROR,
+                               250u, 90u, 0u, 250u, 1u, 0u) == 0);
 
     spec.qtype = HC_QTYPE_SRV;
     spec.edns_udp_size = 1232u;
