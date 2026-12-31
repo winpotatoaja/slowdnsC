@@ -48,6 +48,37 @@ static int seed_cache_file(const char *path) {
                                      &stats, 1u);
 }
 
+static int seed_main_cache_file(const char *path) {
+    uint8_t pubkey[32];
+    ea_cache_key key;
+    ea_probe_spec spec;
+    ea_candidate_stats stats;
+    time_t now;
+    size_t i;
+
+    if (!path || !*path) return -1;
+    for (i = 0; i < sizeof(pubkey); ++i)
+        pubkey[i] = (uint8_t)(i + 1u);
+    key.resolver = "127.0.0.1:9";
+    key.domain = "ns.test.example.com";
+    key.server_pubkey = pubkey;
+    key.client_profile_version = EA_CACHE_PROFILE_VERSION;
+    key.kcp_window = 512u;
+    key.handshake_timeout_ms = 60000u;
+    spec.qtype = HC_QTYPE_TXT;
+    spec.edns_udp_size = 4096u;
+    spec.qname_wire_budget = 192u;
+    if (ea_candidate_init(&stats, &spec) != 0) return -1;
+    record_match(&stats, 100u, 700u);
+    record_match(&stats, 110u, 700u);
+    record_match(&stats, 105u, 700u);
+    now = time(NULL);
+    if (now < 1) return -1;
+    return ea_calibration_cache_save(path, &key, (uint64_t)now,
+                                     EA_CACHE_DEFAULT_TTL_SECONDS,
+                                     &stats, 1u);
+}
+
 int main(int argc, char **argv) {
     char directory[] = "/tmp/enginea-cache-XXXXXX";
     char path[256];
@@ -64,6 +95,8 @@ int main(int argc, char **argv) {
 
     if (argc == 3 && strcmp(argv[1], "--seed") == 0)
         return seed_cache_file(argv[2]) == 0 ? 0 : 1;
+    if (argc == 3 && strcmp(argv[1], "--seed-main") == 0)
+        return seed_main_cache_file(argv[2]) == 0 ? 0 : 1;
     assert(argc == 1);
     assert(mkdtemp(directory) != NULL);
     assert(snprintf(path, sizeof(path), "%s/profile.cache", directory) > 0);
