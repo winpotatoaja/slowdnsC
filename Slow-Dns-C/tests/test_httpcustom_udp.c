@@ -46,6 +46,7 @@ int main(int argc, char **argv) {
     assert(sd_hc_dns_set_edns_udp_size(dns, 1400u) == 0);
     assert(sd_hc_dns_set_edns_udp_size(dns, 511u) != 0);
     assert(sd_hc_dns_set_edns_udp_size(dns, 4097u) != 0);
+    assert(sd_hc_dns_set_edns_udp_size(dns, 1232u) == 0);
     assert(sd_hc_dns_send(dns, packet, sizeof(packet)) == 0);
     rc = sd_hc_dns_recv(dns, echoed, sizeof(echoed), &echoed_len, 12000);
     if (rc != 1) {
