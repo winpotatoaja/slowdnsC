@@ -189,7 +189,7 @@ int main(int argc, char **argv) {
                 goto bad_args;
         } else if (!strcmp(arg, "-attempts")) {
             if (++i >= argc ||
-                parse_unsigned(argv[i], 1u, EA_CAL_MAX_SAMPLES, &attempts))
+                parse_unsigned(argv[i], 3u, EA_CAL_MAX_SAMPLES, &attempts))
                 goto bad_args;
         } else if (!strcmp(arg, "-timeout-ms")) {
             if (++i >= argc ||
@@ -330,11 +330,6 @@ int main(int argc, char **argv) {
     if (rc < 0 && !stop_requested) {
         fprintf(stderr, "Engine A probe execution failed: %s\n",
                 strerror(errno));
-        memset(pubkey, 0, sizeof(pubkey));
-        return 1;
-    }
-    if (rc == 0 && !stop_requested) {
-        fprintf(stderr, "Engine A probe planner failed unexpectedly\n");
         memset(pubkey, 0, sizeof(pubkey));
         return 1;
     }
