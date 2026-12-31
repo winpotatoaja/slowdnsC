@@ -229,7 +229,7 @@ func handleServerStream(stream *smux.Stream, message string, expectedACK string,
     if _, err := io.ReadFull(stream, ack); err != nil { panic(fmt.Sprintf("server stream ACK: %v", err)) }
     if string(ack) != expectedACK { panic("server stream ACK mismatch") }
     if _, err := io.Copy(io.Discard, stream); err != nil { panic(err) }
-    fmt.Printf("server-created even stream %d verified\\n", stream.ID())
+    fmt.Printf("server-created even stream %d verified\n", stream.ID())
 }
 func main() {
     priv := make([]byte, dnoise.KeyLen)
