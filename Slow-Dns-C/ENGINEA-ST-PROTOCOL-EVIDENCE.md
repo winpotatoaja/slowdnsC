@@ -261,10 +261,10 @@ The current artifacts do not establish any of the following:
 
 | Unknown | What the current evidence does not tell us |
 |---|---|
-| Meaning of “ST” | Whether ST denotes a DNS RR type, an application record mode, a query encoding, a response encoding, or a paired request/response profile. |
-| Numeric RR/QTYPE | No verified DNS TYPE code or mapping for ST is present in the preserved evidence. |
-| `writeSTWire` | No argument/body bytes, field order, length prefix, endianness, padding, authentication tag or return conditions. |
-| `writeExtendedSTQuery` | No query envelope, QTYPE, owner-name rule, OPT behavior, EDNS size, or difference from the conventional TXT query. |
+| Meaning of “ST” | Whether “ST” is the product's name for the complete short-record family, the extended query variant, or a broader negotiated profile. The disassembly shows base and extended short-TXT query builders but does not establish the naming convention. |
+| Numeric RR/QTYPE | Base and extended short-TXT questions are TXT QTYPE 16 / QCLASS IN. The limited `attemptRecord` path uses this short-TXT sender. A separate ordinary encoder maps candidate `0xFF0A` to QTYPE 10 (NULL) in its reachable `compactQuery` branch. The helper has FF12→48 and FF10→16 translations but those branches are not proven reachable. No numeric value has been tied conclusively to the human-readable label “ST”. |
+| `writeSTWire` | Its two callers, send-evidence tracking and delegated writer path are known. The precise full argument/body layout, meaning of all header values, any authentication coverage and every return/error condition are not reconstructed. |
+| `writeExtendedSTQuery` | Query QTYPE 16 / QCLASS IN, a first QNAME label of 56 octets, lowercase unpadded Base32 label encoding and optional OPT TYPE 41 with the configured EDNS size are established. The semantic meaning of the 13-byte envelope fields, full response layout and fragment rules remain unknown. |
 | `observeSTQueryReply` | The call is reached after DNS response/question checks, transaction-ID matching, answer-owner checks and payload decoding; the exact per-RR acceptance and fragment acknowledgment rules are still unknown. |
 | `shortTXTCalibrationProof` | No proof format, challenge/response sequence, cryptographic input, or definition of “proof”. |
 | `startAuthenticatedShortTXTPolling` | No polling payload, authentication field, interval, retry policy, or rule for when this mode begins. |
