@@ -27,7 +27,106 @@ if ! ./build/test_smux_session "$endpoint" "$pubkey"; then
 fi
 # Require the reference server to validate the requested EDNS/QNAME profile
 # and complete the full multi-stream request/response exchange without a panic.
-grep -q '^PROFILE_VALIDATED QTYPE=NS EDNS=1232 QNAME<=192 build/smux_noise_server.log || {
+grep -q '^PROFILE_VALIDATED QTYPE=NS EDNS=1232 QNAME<=192
+    cat build/smux_noise_server.log
+    exit 1
+}
+grep -q '^Go Noise NK handshake complete
+    cat build/smux_noise_server.log
+    exit 1
+}
+grep -q '^client stream 4 verified:' build/smux_noise_server.log || {
+    cat build/smux_noise_server.log
+    exit 1
+}
+grep -q '^server-created even stream 4 verified
+    cat build/smux_noise_server.log
+    exit 1
+}
+wait "$server_pid"
+ build/smux_noise_server.log || {
+    cat build/smux_noise_server.log
+    exit 1
+}
+grep -q '^Go Noise NK handshake complete build/smux_noise_server.log || {
+    cat build/smux_noise_server.log
+    exit 1
+}
+grep -q '^client stream 4 verified:' build/smux_noise_server.log || {
+    cat build/smux_noise_server.log
+    exit 1
+}
+grep -q '^server-created even stream 4 verified build/smux_noise_server.log || {
+    cat build/smux_noise_server.log
+    exit 1
+}
+wait "$server_pid"
+ build/smux_noise_server.log || {
+    cat build/smux_noise_server.log
+    exit 1
+}
+grep -q '^client stream 4 verified:' build/smux_noise_server.log || {
+    cat build/smux_noise_server.log
+    exit 1
+}
+grep -q '^server-created even stream 4 verified build/smux_noise_server.log || {
+    cat build/smux_noise_server.log
+    exit 1
+}
+wait "$server_pid"
+ build/smux_noise_server.log || {
+    cat build/smux_noise_server.log
+    exit 1
+}
+grep -q '^Go Noise NK handshake complete build/smux_noise_server.log || {
+    cat build/smux_noise_server.log
+    exit 1
+}
+grep -q '^client stream 4 verified:' build/smux_noise_server.log || {
+    cat build/smux_noise_server.log
+    exit 1
+}
+grep -q '^server-created even stream 4 verified build/smux_noise_server.log || {
+    cat build/smux_noise_server.log
+    exit 1
+}
+wait "$server_pid"
+ build/smux_noise_server.log || {
+    cat build/smux_noise_server.log
+    exit 1
+}
+wait "$server_pid"
+ build/smux_noise_server.log || {
+    cat build/smux_noise_server.log
+    exit 1
+}
+grep -q '^Go Noise NK handshake complete build/smux_noise_server.log || {
+    cat build/smux_noise_server.log
+    exit 1
+}
+grep -q '^client stream 4 verified:' build/smux_noise_server.log || {
+    cat build/smux_noise_server.log
+    exit 1
+}
+grep -q '^server-created even stream 4 verified build/smux_noise_server.log || {
+    cat build/smux_noise_server.log
+    exit 1
+}
+wait "$server_pid"
+ build/smux_noise_server.log || {
+    cat build/smux_noise_server.log
+    exit 1
+}
+grep -q '^client stream 4 verified:' build/smux_noise_server.log || {
+    cat build/smux_noise_server.log
+    exit 1
+}
+grep -q '^server-created even stream 4 verified build/smux_noise_server.log || {
+    cat build/smux_noise_server.log
+    exit 1
+}
+wait "$server_pid"
+ build/smux_noise_server.log || {
     cat build/smux_noise_server.log
     exit 1
 }
