@@ -289,6 +289,7 @@ int main(int argc, char **argv) {
     cache_key.resolver = resolver;
     cache_key.domain = domain;
     cache_key.server_pubkey = pubkey;
+    cache_key.client_profile_version = EA_CACHE_PROFILE_VERSION;
     cache_key.kcp_window = (uint32_t)kcp_window;
     cache_key.handshake_timeout_ms = (uint64_t)timeout_ms;
     if (cache_path) {
