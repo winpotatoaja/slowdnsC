@@ -337,6 +337,6 @@ func main() {
 		panic(fmt.Errorf("Noise NK responder handshake: %w", err))
 	}
 	fmt.Println("PROBE_HANDSHAKE_OK")
-	/* Keep PacketConn and KCP scheduler alive long enough to flush M2. */
-	time.Sleep(1500 * time.Millisecond)
+	/* Keep the reference session open until the shell test terminates it. */
+	select {}
 }
