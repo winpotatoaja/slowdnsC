@@ -7,12 +7,12 @@ on:
         description: "Optional observer for NK/KK branch only; no key material is read"
         type: boolean
         required: false
-        default: false
+        default: true
       run_exact_key_c_nk_probe:
         description: "Run the C NK live-server probe with the supplied active-profile server public key"
         type: boolean
         required: false
-        default: true
+        default: false
 
 permissions:
   contents: read
