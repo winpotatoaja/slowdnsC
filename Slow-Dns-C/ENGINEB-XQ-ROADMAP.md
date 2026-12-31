@@ -2056,3 +2056,15 @@ The capture helper then exited with code 21 at its ABI preflight. A guard left o
 The configuration was compared against [Run #90](https://github.com/winpotatoaja/slowdnsC/actions/runs/52496250394): Run #90 used the same `default/arm64-v8a` API 35 image and also reported only `arm64-v8a`; it successfully ran the official app through SlowDNS, SSH connection, forwarding, and VPN readiness. Therefore the direct ARM64 configuration is the evidence-backed baseline. The ABI preflight must accept a native ARM64 guest without requiring a translation bridge, while retaining the x86_64 + ARM64-bridge check only for that alternate architecture.
 
 No production C, DNS carrier, XQ framing, Noise, smux, or SSH code was changed.
+
+### Run #109 — direct ARM64 guest and Frida server pass; UiAutomation lost after profile import (2026-12-30)
+
+[Run #109](https://github.com/winpotatoaja/slowdnsC/actions/runs/52800636804) confirmed that the corrected ABI preflight works. Android 15 / API 35 booted on the native `arm64-v8a` guest, and the helper recorded `direct_arm64_guest_verified=true`. The official APK SHA-256 was verified, the adopted private app storage was mounted, the APK installed, and the profile import reached `profile_persisted_and_selectable`. The matching Frida 17.32.3 ARM64 server started successfully.
+
+The run then stopped before Connect with exit code 15. The captured import screen was the app's Config tab and contained the imported profile plus the `Beranda` navigation item. The helper successfully tapped `nav_home`, but the subsequent `uiautomator dump` of the Home page timed out after 30 seconds. Logcat at the same time records `UiAutomation service owner died`; the earlier first-run System UI ANR was recovered with Wait. Because the Home hierarchy was unavailable, the helper could not find `configSpinner` and conservatively skipped Connect. The Frida server was running, but the parent-process observer had not yet been started; no Noise branch, DNS carrier request, M1, M2, or tunnel result exists in this run. The PCAP contains no DNS tunnel exchange.
+
+#### Run #109 recovery
+
+The existing successful [Run #90](https://github.com/winpotatoaja/slowdnsC/actions/runs/52496250394) provides a direct Home-layout baseline for the same 720x1600 ARM64 API 35 guest: the profile selector occupies y=270..366 and Connect occupies y=398..502. The helper now has a tightly gated coordinate fallback for the exact failure seen in Run #109. It activates only when profile import was already confirmed, the Home navigation tap succeeded, the display reports 720x1600, and Android's current focused window remains 1FTunnel MainActivity. It captures a pre-connect screenshot, then can tap the known Connect-button center without depending on a dead UiAutomation service. Normal accessibility-based control remains preferred when a valid hierarchy is available.
+
+This is an Android UI automation failure after successful profile import, not an ABI regression, Frida runtime failure, XQ/Noise rejection, or server/account result. No production C, DNS carrier, XQ framing, Noise, or smux code was changed.
