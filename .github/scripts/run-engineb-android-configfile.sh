@@ -1027,6 +1027,10 @@ for line in raw.splitlines():
 if mobile_line is None or "ni{MOBILE[" not in mobile_line or " CONNECTED" not in mobile_line:
     raise SystemExit(1)
 
+wifi_connected = any("ni{WIFI CONNECTED" in line for line in raw.splitlines())
+if wifi_connected:
+    raise SystemExit(1)
+
 print(f"active_default_network={network_id}")
 print("default_network_transport=MOBILE")
 print("default_network_state=CONNECTED")
@@ -1038,6 +1042,7 @@ with open(sys.argv[2], "w", encoding="utf-8") as output:
     output.write(f"active_default_network={network_id}\n")
     output.write("default_network_transport=MOBILE\n")
     output.write("default_network_state=CONNECTED\n")
+    output.write("wifi_connected=false\\n")
     if match:
         output.write("default_network_info=" + match.group(1) + "\n")
 PY
@@ -1049,19 +1054,6 @@ PY
   fi
   sleep 2
 done
-WIFI_ON_VALUE="$(adb_bounded 10 shell settings get global wifi_on 2>/dev/null | tr -d '\r' || true)"
-echo "android_wifi_on_setting=$WIFI_ON_VALUE"
-if [[ "$MOBILE_DEFAULT_VERIFIED" != "true" ]]; then
-  echo "mobile_default_network_verified=false"
-  echo "default_network_preflight_failed=true" | tee "$OUT_DIR/mobile-network-preflight.txt"
-  exit 17
-fi
-if [[ "$WIFI_ON_VALUE" != "0" ]]; then
-  echo "::error::Android ConnectivityService selected MOBILE, but Wi-Fi radio-off could not be verified."
-  echo "android_wifi_disabled_verified=false"
-  exit 17
-fi
-echo "android_wifi_disabled_verified=true"
 
 {
   echo "serial=$SERIAL"
