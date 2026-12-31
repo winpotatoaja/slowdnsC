@@ -97,7 +97,7 @@ Implemented:
 Still pending:
 - Validate repeated authenticated Noise NK handshakes against a compatible external Engine A server/profile. The local independent reference responder proves client/server framing and cryptographic handshake interoperability, but does not establish compatibility with every remote Engine A deployment.
 - Run the full selected candidate matrix against that compatible test server and confirm stable results over repeated samples.
-- Implement persistent measurement cache with an exact key covering resolver, tunnel domain, server public-key fingerprint, KCP/client profile and version, plus expiry and corruption-safe atomic update.
+- Persistent cache is implemented with exact resolver/domain matching, server public-key fingerprint, explicit client-profile version, KCP window and handshake-timeout matching; each cached entry is additionally keyed by QTYPE/EDNS/QNAME. TTL, SHA-256 integrity validation, mode-0600 files and atomic replacement are used; a hit must cover the full measurable matrix and does not refresh its original expiry.
 - Keep all measured results informational until the EA-3 single-session selector has its own acceptance gate. The normal `slowdns` runtime does not automatically select or apply a calibrated profile yet.
 
 Acceptance: strict and sanitizer builds pass; the live executor demonstrates repeatable authenticated NK + matching KCP PUSH against a compatible server; cache key/expiry behavior is verified before any result can influence a live session.
