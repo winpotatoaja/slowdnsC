@@ -4,7 +4,7 @@
 
 Build an Engine A-inspired adaptive DNS tunnel in the existing C implementation under `Slow-Dns-C/`. The target is a clean-room, independently testable implementation of observable capabilities: carrier measurement, EDNS/QNAME calibration, resolver selection, and controlled session orchestration.
 
-This roadmap does **not** assume that the inspected Android package's private record modes are standard DNS QTYPEs. It does not copy APK code, keys, certificates, or proprietary assets. It does not include the abandoned Engine B/AutoSC work.
+This roadmap does **not** assume that the inspected Android package's private record modes are standard DNS QTYPEs. It does not copy APK code, keys, certificates, or proprietary assets. It keeps unrelated experimental protocol tracks out of this implementation.
 
 The APK evidence is static evidence of code paths and exported entry points. It is not, by itself, proof of a complete wire format or successful interoperability with an arbitrary server.
 
@@ -31,7 +31,7 @@ The production query builder already appends an EDNS OPT record (type 41) and cu
 - Sanitizer gate: `make clean test CFLAGS="-O1 -g -std=c11 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer"`.
 - `.github/workflows/slowdns-core-openwrt.yml` also cross-compiles the production package for OpenWrt 25.12.5 x86_64.
 
-The experimental `autosc_*` files are an isolated AutoSC research track and are not the Engine A production implementation. They must not be linked into the Engine A runtime merely because they contain a calibration model.
+Existing experimental carrier/calibration modules are separate research tracks, not the Engine A production implementation. Do not link them into the Engine A runtime merely because they contain a calibration model.
 
 ## 3. Engine A evidence and limits
 
@@ -140,7 +140,7 @@ Acceptance: OpenWrt package cross-builds and installed runtime tests pass; exist
 4. Do not rotate an already locked live session on a periodic timer.
 5. Keep experimental research modules out of the production executable until their own acceptance gate passes.
 6. Do not claim an Engine A speed advantage without a same-server, same-resolver, same-route, same-payload benchmark.
-7. Keep Engine B and AutoSC experiments out of this roadmap and implementation.
+7. Keep unrelated experimental protocol tracks out of this roadmap and implementation.
 
 ## 6. Source-of-truth files
 
