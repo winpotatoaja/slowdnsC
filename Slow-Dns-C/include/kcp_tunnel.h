@@ -6,6 +6,13 @@
 
 typedef struct sd_kcp_tunnel sd_kcp_tunnel;
 
+#include "httpcustom_udp.h"
+
+typedef struct sd_kcp_tunnel_metrics {
+    sd_hc_dns_metrics dns;
+    uint64_t kcp_rto_retransmissions;
+} sd_kcp_tunnel_metrics;
+
 /*
  * Open an DNSTT DNS transport and configure native KCP:
  * MTU from domain, 512/512 windows, nodelay=1/20ms/fastresend=2/nocwnd,
@@ -32,6 +39,8 @@ ssize_t sd_kcp_tunnel_read(sd_kcp_tunnel *tunnel, void *data,
                            size_t capacity, int timeout_ms);
 uint32_t sd_kcp_tunnel_conv(const sd_kcp_tunnel *tunnel);
 int sd_kcp_tunnel_mtu(const sd_kcp_tunnel *tunnel);
+int sd_kcp_tunnel_get_metrics(sd_kcp_tunnel *tunnel,
+                               sd_kcp_tunnel_metrics *metrics);
 void sd_kcp_tunnel_shutdown(sd_kcp_tunnel *tunnel);
 void sd_kcp_tunnel_close(sd_kcp_tunnel *tunnel);
 #endif
