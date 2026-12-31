@@ -129,6 +129,7 @@ int ea_candidate_stats_valid(const ea_candidate_stats *stats) {
         stats->malformed > stats->attempts ||
         stats->dns_errors > stats->attempts ||
         stats->unmatched_payloads > stats->attempts ||
+        stats->noise_rejected > stats->attempts ||
         stats->latency_count > EA_CAL_MAX_SAMPLES ||
         stats->latency_count != stats->matched_kcp_pushes ||
         stats->max_response_bytes > stats->response_bytes_total ||
@@ -143,7 +144,8 @@ int ea_candidate_stats_valid(const ea_candidate_stats *stats) {
                (uint64_t)stats->truncated +
                (uint64_t)stats->malformed +
                (uint64_t)stats->dns_errors +
-               (uint64_t)stats->unmatched_payloads;
+               (uint64_t)stats->unmatched_payloads +
+               (uint64_t)stats->noise_rejected;
     if (outcomes != stats->attempts) return 0;
 
     if (stats->matched_kcp_pushes == 0) {
@@ -159,6 +161,12 @@ int ea_candidate_stats_valid(const ea_candidate_stats *stats) {
         return 0;
     if (stats->unmatched_payloads != 0 &&
         stats->unmatched_payload_bytes_total == 0)
+        return 0;
+    if (stats->noise_rejected == 0 &&
+        stats->noise_rejected_payload_bytes_total != 0)
+        return 0;
+    if (stats->noise_rejected != 0 &&
+        stats->noise_rejected_payload_bytes_total == 0)
         return 0;
     return 1;
 }
@@ -189,6 +197,7 @@ int ea_candidate_record(ea_candidate_stats *stats,
     switch (outcome) {
     case EA_PROBE_MATCHED_KCP_PUSH:
     case EA_PROBE_UNMATCHED_PAYLOAD:
+    case EA_PROBE_NOISE_REJECTED:
         if (response_bytes == 0 || decoded_payload_bytes == 0)
             return -1;
         break;
@@ -251,6 +260,12 @@ int ea_candidate_record(ea_candidate_stats *stats,
     case EA_PROBE_UNMATCHED_PAYLOAD:
         if (add_u32(&updated.unmatched_payloads, 1u) != 0 ||
             add_u64(&updated.unmatched_payload_bytes_total,
+                    decoded_payload_bytes) != 0)
+            return -1;
+        break;
+    case EA_PROBE_NOISE_REJECTED:
+        if (add_u32(&updated.noise_rejected, 1u) != 0 ||
+            add_u64(&updated.noise_rejected_payload_bytes_total,
                     decoded_payload_bytes) != 0)
             return -1;
         break;
@@ -346,6 +361,7 @@ static uint32_t score_candidate(const ea_candidate_stats *stats,
         stats->queries_sent_total - stats->retransmissions_total,
         stats->queries_sent_total);
     invalid_payloads = (uint64_t)stats->unmatched_payloads +
+                       stats->noise_rejected +
                        stats->malformed + stats->truncated;
     integrity = ratio_permille(stats->matched_kcp_pushes,
                                (uint64_t)stats->matched_kcp_pushes +
