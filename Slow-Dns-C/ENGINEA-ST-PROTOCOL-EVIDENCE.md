@@ -131,7 +131,7 @@ This establishes a short-TXT envelope with the same 13-byte field grouping as th
 - `writeSTWire` is called by both the base short-TXT and extended-ST builder paths. When its probe-evidence tracking flag is enabled, it records send metadata through `shortTXTProbeEvidence.sent`, then delegates the actual write through a connection writer callback.
 - The send-evidence routine stores a `shortTXTProbeQuery` record in a bounded array of 64 slots. Its generated equality logic compares three 16-bit fields at byte offsets 0, 2 and 4, plus a 64-bit field at offset 8 (16-byte record stride). The same 3×16-bit + 64-bit structure is used for probe correlation. These are structural field positions; their protocol-level names and semantics remain unknown.
 - `receiveShortTXT` invokes `observeSTQueryReply` only after response parsing and payload decoding. That routine aggregates lengths across returned record objects and passes the aggregate plus the same three 16-bit tuple fields to `shortTXTProbeEvidence.acknowledged`.
-- The acknowledgment routine matches all three 16-bit fields and the 64-bit value against a stored slot, updates a maximum acknowledgment metric, and clears the matched slot. This is a correlation/measurement mechanism, not proof that the 13-byte wire header itself is an authentication tag.
+- The acknowledgment routine matches all three 16-bit fields and the 64-bit value against a stored slot, updates a maximum acknowledgment metric, and clears the matched slot. This is a correlation/measurement mechanism, not proof that the 13-byte wire header itself is an authentication tag. The 64-bit field in this separate probe-evidence ring has not been traced to the EDNS value described in 3.13–3.14; identical tuple shape alone does not prove identical field semantics.
 - `shortTXTCalibrationProof` obtains a lock on the evidence structure, reads two 64-bit measurement fields beginning at offset 0x410, and caps one returned value at 512. Its inspected body does not reveal a cryptographic challenge/response construction. The word “Proof” in the symbol name must not be interpreted as a cryptographic proof without further call-site evidence.
 
 ### 3.5 Short-record candidate search and pair-quality logic — directly observed
@@ -313,7 +313,7 @@ Direct observations:
 - Both builder branches are part of the short-TXT poll writer; this does not establish a new DNS QTYPE. The base short-TXT parser and extended parser still require TXT QTYPE 16 / QCLASS IN.
 - The selected poll builder returns data to a connection writer callback stored at offset `+0x48`; this is the actual packet write handoff. The disassembly does not decode the opaque callback object's higher-level type.
 
-This confirms that short-TXT data writes and short-TXT polls share the base-versus-extended QNAME mode choice, and that EDNS is carried as an optional OPT record on the base poll path. It does not reveal a separate poll QTYPE or the semantic name of the incrementing 16-bit field.
+This confirms that short-TXT data writes and short-TXT polls share the base-versus-extended QNAME mode choice, and that EDNS is carried as an optional OPT record on the base poll path. The poll-window tuple's EDNS-size field is now identified; the first and third 16-bit correlation inputs still have no recovered protocol names. No separate poll QTYPE is established.
 
 ### 3.14 Short-TXT poll window, retry interval and receive bookkeeping
 
