@@ -46,4 +46,16 @@ if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; then
 fi
 grep -q 'Engine A adaptive cache missing, stale or mismatched; falling back to legacy AUTO defaults' "$log_file"
 grep -q 'starting SlowDNS supervisor: resolver=127.0.0.1:9 qtype=AUTO' "$log_file"
+
+# A cache-backed profile must not silently override an explicitly fixed QTYPE.
+set +e
+./build/slowdns \
+    -udp 127.0.0.1:9 \
+    -pubkey 0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20 \
+    -qtype NS -adaptive-cache "$cache_file" \
+    ns.test.example.com 127.0.0.1:0 >"$log_file" 2>&1
+rc=$?
+set -e
+[ "$rc" -eq 2 ]
+grep -q -- '-adaptive-cache requires -qtype auto' "$log_file"
 echo "Engine A adaptive single-session runtime selection and deterministic fallback: PASS"
