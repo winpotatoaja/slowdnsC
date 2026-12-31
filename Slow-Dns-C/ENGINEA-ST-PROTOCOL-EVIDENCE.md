@@ -243,6 +243,29 @@ This separates three things that must not be conflated:
 
 The automatic limited short-TXT path proves that a private candidate can control the first two without appearing verbatim as the DNS Question QTYPE. Other sender paths must be traced independently before assigning a wire mapping to a private candidate.
 
+### 3.10 Decoded short-TXT response bundle framing
+
+The receive call graph is:
+
+```
+DNSPacketConn.receiveShortTXT
+  ├─ dns.DecodeAnswers
+  ├─ observeSTQueryReply
+  └─ queueShortTXTPackets
+       └─ slowdns.nextPacket
+```
+
+The `queueShortTXTPackets` disassembly shows a second-stage bundle parser operating on the decoded short-TXT payload after DNS/RDATA decoding:
+
+- It requires at least **24 bytes** for each record header before attempting to parse an entry.
+- It requires byte **4** of each 24-byte record header to equal `0x51`.
+- It loads a 32-bit value from byte offset **20** as the following payload length. On this little-endian AArch64 build, the direct word load observes that field as a little-endian 32-bit integer.
+- It checks that the declared payload length fits in the bytes remaining after the 24-byte header. On success, the parser advances by the header plus declared payload length and continues with the next bundled entry.
+- The code does not establish the semantic meanings of header offsets 0–3, 5–19, or whether the 32-bit length is a fragment count, packet length, or another payload bound. The only directly supported description is “24-byte bundle-entry header with marker byte 0x51 and a 32-bit payload-length field at offset 20”.
+- The normal receive function calls `queueShortTXTPackets` only after `dns.DecodeAnswers` and `observeSTQueryReply`; this bundle format is therefore a post-DNS decoded-payload layer, not an RR TYPE/QTYPE mapping.
+
+This establishes a concrete outer response-bundle framing rule, but not the complete short-TXT response codec or KCP segment mapping.
+
 ### 3.10 Automatic authentication after a short-TXT candidate is selected
 
 The native function `slowdns.authenticateAutomatic` was traced through its Go function-table range:
@@ -293,7 +316,7 @@ The current artifacts do not establish any of the following:
 | Numeric RR/QTYPE | Base and extended short-TXT questions are TXT QTYPE 16 / QCLASS IN. The limited `attemptRecord` path uses this short-TXT sender. A separate ordinary encoder maps candidate `0xFF0A` to QTYPE 10 (NULL) in its reachable `compactQuery` branch. The helper has FF12→48 and FF10→16 translations but those branches are not proven reachable. No numeric value has been tied conclusively to the human-readable label “ST”. |
 | `writeSTWire` | Its two callers, send-evidence tracking and delegated writer path are known. The precise full argument/body layout, meaning of all header values, any authentication coverage and every return/error condition are not reconstructed. |
 | `writeExtendedSTQuery` | Query QTYPE 16 / QCLASS IN, a first QNAME label of 56 octets, lowercase unpadded Base32 label encoding and optional OPT TYPE 41 with the configured EDNS size are established. The semantic meaning of the 13-byte envelope fields, full response layout and fragment rules remain unknown. |
-| `observeSTQueryReply` | The call is reached after DNS response/question checks, transaction-ID matching, answer-owner checks and payload decoding; the exact per-RR acceptance and fragment acknowledgment rules are still unknown. |
+| `observeSTQueryReply` | The call is reached after DNS response/question checks, transaction-ID matching, answer-owner checks and payload decoding. It correlates the sent-probe tuple; the separate decoded-payload bundle parser has a 24-byte entry header, marker 0x51 and a 32-bit length at offset 20. Remaining response header fields, per-RR acceptance and KCP mapping are unknown. |
 | `shortTXTCalibrationProof` | No proof format, challenge/response sequence, cryptographic input, or definition of “proof”. |
 | `startAuthenticatedShortTXTPolling` | The qualified name exists in the native string metadata, and `authenticateAutomatic` has a short-TXT-specific post-Noise branch. No matching function range was recovered from `.gopclntab`, so the polling payload, authentication field, interval, retry policy and exact callback target remain unknown. |
 | `calibrateShortRecordPair` | No definition of the “pair”, candidate space, or how its result is applied to a session. |
