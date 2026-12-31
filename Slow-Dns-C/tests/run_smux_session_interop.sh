@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p build
-(cd ../Slow-Dns && go build -o ../Slow-Dns-C/build/smux_noise_server ../Slow-Dns-C/tests/httpcustom_smux_server.go)
+(cd tests && go build -trimpath -o ../build/smux_noise_server ./httpcustom_smux_server.go)
 ./build/smux_noise_server > build/smux_noise_server.log 2>&1 &
 server_pid=$!
 cleanup() {
@@ -25,5 +25,22 @@ if ! ./build/test_smux_session "$endpoint" "$pubkey"; then
     cat build/smux_noise_server.log
     exit 1
 fi
-kill "$server_pid" 2>/dev/null || true
-wait "$server_pid" 2>/dev/null || true
+# Require the reference server to validate the requested EDNS/QNAME profile
+# and complete the full multi-stream request/response exchange without a panic.
+grep -q '^PROFILE_VALIDATED QTYPE=NS EDNS=1232 QNAME<=192 build/smux_noise_server.log || {
+    cat build/smux_noise_server.log
+    exit 1
+}
+grep -q '^Go Noise NK handshake complete build/smux_noise_server.log || {
+    cat build/smux_noise_server.log
+    exit 1
+}
+grep -q '^client stream 4 verified:' build/smux_noise_server.log || {
+    cat build/smux_noise_server.log
+    exit 1
+}
+grep -q '^server-created even stream 4 verified build/smux_noise_server.log || {
+    cat build/smux_noise_server.log
+    exit 1
+}
+wait "$server_pid"
