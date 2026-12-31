@@ -158,6 +158,10 @@ func (c *dnsKCPPacketConn) WriteTo(packet []byte, addr net.Addr) (int, error) {
 	case <-c.closed:
 		return 0, net.ErrClosed
 	}
+	if len(packet) >= 5 {
+		fmt.Printf("KCP TX conv=%08x cmd=%d bytes=%d\\n",
+			binary.LittleEndian.Uint32(packet[:4]), packet[4], len(packet))
+	}
 	if addr != nil && token.peer.String() != addr.String() {
 		return 0, fmt.Errorf("DNS token peer %s does not match KCP destination %s",
 			token.peer, addr)
@@ -251,6 +255,10 @@ func (c *dnsKCPPacketConn) readDNS() {
 			continue
 		}
 		kcpBytes := append([]byte(nil), frame[13:13+packetLen]...)
+		if len(kcpBytes) >= 5 {
+			fmt.Printf("KCP RX conv=%08x cmd=%d bytes=%d\\n",
+				binary.LittleEndian.Uint32(kcpBytes[:4]), kcpBytes[4], len(kcpBytes))
+		}
 		item := kcpDatagram{data: kcpBytes, peer: peer}
 		if first {
 			if len(kcpBytes) < 24 {
@@ -329,4 +337,6 @@ func main() {
 		panic(fmt.Errorf("Noise NK responder handshake: %w", err))
 	}
 	fmt.Println("PROBE_HANDSHAKE_OK")
+	/* Keep PacketConn and KCP scheduler alive long enough to flush M2. */
+	time.Sleep(1500 * time.Millisecond)
 }
