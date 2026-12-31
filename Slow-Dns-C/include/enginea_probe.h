@@ -23,6 +23,13 @@ typedef struct ea_probe_attempt {
     uint64_t elapsed_ms;
     uint32_t queries_sent;
     uint32_t retransmissions;
+    uint64_t matching_kcp_pushes;
+    uint64_t matching_kcp_ack_only;
+    uint64_t unmatched_payloads;
+    uint64_t empty_responses;
+    uint64_t truncated_responses;
+    uint64_t malformed_responses;
+    uint64_t dns_errors;
     int noise_handshake_succeeded;
 } ea_probe_attempt;
 
