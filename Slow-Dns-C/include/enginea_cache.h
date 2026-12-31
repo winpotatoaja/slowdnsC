@@ -6,6 +6,7 @@
 
 #include "enginea_calibration.h"
 
+#define EA_CACHE_PROFILE_VERSION 1u
 #define EA_CACHE_DEFAULT_TTL_SECONDS 900u
 #define EA_CACHE_MAX_TTL_SECONDS 604800u
 #define EA_CACHE_MAX_FILE_BYTES 65536u
@@ -14,6 +15,7 @@ typedef struct ea_cache_key {
     const char *resolver;
     const char *domain;
     const uint8_t *server_pubkey;
+    uint32_t client_profile_version;
     uint32_t kcp_window;
     uint64_t handshake_timeout_ms;
 } ea_cache_key;
