@@ -1,1 +1,0 @@
-One-shot trigger for the Engine B Android parent child-gating A/B experiment. Parent process attach is disabled; device spawn-gating and process polling remain enabled.
