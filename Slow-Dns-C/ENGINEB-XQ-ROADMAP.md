@@ -218,26 +218,47 @@ Only after M5:
 
 ## 6. Immediate next action
 
-**Keep M2 active. Do not move to M3/M4 or OpenWrt integration while the real-server Noise gate is blocked.** The official Android evidence in [Run #90](https://github.com/winpotatoaja/slowdnsC/actions/runs/52496250394) proves that the native client can complete the XQ exchange, receive the server Noise response, and proceed through SSH connection/forwarding. That run did not capture the NK/KK branch because the observer was attached too late.
+**Keep M2 active. Do not move to M3/M4 or OpenWrt integration while the real-server Noise gate is blocked.** The official Android evidence in [Run #90](https://github.com/winpotatoaja/slowdnsC/actions/runs/52496250394) proves the native client can complete the XQ exchange, receive the server Noise response, and proceed through SSH connection/forwarding. The exact runtime NK/KK branch was not observed.
 
-The C-side evidence after the scheduler correction is materially different from the earlier prefix/body timing hypothesis: the local integrated C NK/KK → Noise → smux responder passes, while the active profile-only C NK live probe receives XQ ACK for the startup/prefix stage and then XQ REJECT for DATA seq=1 carrying the 48-byte Noise M1. No authenticated M2 is received. This does not prove strict AppLock, an expired SSH account, a wrong server public key, or a network-interface problem.
+### Independent review and evidence corrections (2026-12-31)
 
-**Next discriminating task:** run one official Android ARM64/API 35 session with the existing Frida observer enabled *before* Connect, using Android's normal default network. Set `instrument_noise_mode=true` and disable the repeated C NK step (`run_exact_key_c_nk_probe=false`). The observer is limited to the NK/KK branch decision and AppLock state; it must not read, dump, or reconstruct private-key material.
+The independent Gemini review identifies strict AppLock/KK as the leading explanation for a profile-only C NK M1 being rejected, while correctly retaining a responder-public-key mismatch as a separate live hypothesis. Neither is proven until the official client's branch and same-profile key context are observed.
 
-Interpret the result narrowly:
+The following evidence corrections were checked against the repository and Run #90 artifact:
 
-- **KK branch observed:** the official session selected KK. That supports a client-identity difference as the explanation for why profile-only C NK is rejected, but does not by itself prove the server's exact admission policy. A valid, separately authorized client identity would still be required for a C KK test.
-- **NK branch observed:** a pattern-selection mismatch is less likely. Compare the same-session profile/server-key context and captured XQ request/response sequence before proposing any C change.
-- **No branch event or no app connection:** classify it as an instrumentation/UI capture failure, not as a Noise or server result. Preserve the artifact and fix only the demonstrated capture failure; do not add network switching or repeat unrelated UI experiments.
+- Run #90's observer status records `parent_process_attached=not_requested`, `target_discovery_source=process-poll`, and target PID 3744 named `libdnstt.so`. The two hooks were installed after that native process had already been discovered, but no branch event fired. [Run #90 diagnostics artifact](https://github.com/winpotatoaja/slowdnsC/actions/runs/52496250394/artifacts/18134583046).
+- Current `main` already contains Frida device spawn-gating, parent-process child-gating, `child-added` handling, and a 50 ms process-enumeration fallback. The current Android helper passes the app PID to the observer before Connect. Therefore the proposal to add spawn-gating from scratch is stale; the important remaining check is whether the parent-child path catches the native child before its one-time Noise selection. Run #90 did not exercise that parent-PID path.
+- The static ARM64 disassembly confirms the keypair decision instruction at ELF VA `0x6e88b8` (`tbz w6, #0`). The inspected PIE's first `PT_LOAD` has `p_vaddr=0`, and Run #90's installed runtime address is consistent with `module.base + 0x6e88b8`. The separate `+0x100` text-address note for `main.xqDial` does not justify shifting this Noise branch hook.
+- The adjacent hook at `0x6e88c0` was redundant and only 8 bytes from the branch hook. It has been removed; the single branch hook provides the NK/KK decision.
+- Reading the low byte of the AppLock atomic remains supplemental telemetry only. A valid branch observation is no longer discarded merely because that optional atomic read failed.
+- Run #9's live C single-flight trace did send DATA seq=1 after the cumulative ACK=1 had arrived in the CONTROL response. This confirms the diagnostic single-flight setting was active for that live probe. It still differs from Android's pipelined startup order, but earlier non-single-flight probes also received REJECT, so timing alone is not an established explanation.
 
-Android's network transport is not a protocol variable for this task. The capture helper now leaves the emulator's default route untouched (commit [670a0dd](https://github.com/winpotatoaja/slowdnsC/commit/670a0dd96b64a3afe3e54aa9ae62714db682e589)); there is no cellular wait, Wi-Fi disable, or mobile-data command. No production C, DNS, XQ, Noise, or smux source was changed.
+### Run #115 — single official-client branch observation
 
-**M2 exit gate remains unchanged:** C must receive and authenticate a real Noise response through the production XQ stream adapter. Do not repeat the same live NK probe, generate an unregistered KK identity, inspect the APK's private identity, or alter framing without new packet/source evidence.
+[Run #115](https://github.com/winpotatoaja/slowdnsC/actions/runs/52923884723) is the one-shot Android ARM64/API 35 observer run. It uses the emulator's existing default network, enables the Frida observer before Connect, and skips the repeated C NK live probe. No private-key memory is read.
+
+The observer cleanup is limited to instrumentation and diagnostics:
+
+- [Hook update](https://github.com/winpotatoaja/slowdnsC/commit/26d10acb897cf3de65b5152742dfa7fdd47b98e4): remove the adjacent copy-block hook and only mark the module handled after the branch hook installs.
+- [Helper update](https://github.com/winpotatoaja/slowdnsC/commit/d5d78c664718c659201afc914a69cebad2f37beb): branch evidence no longer depends on the optional AppLock atomic read.
+- [Observer comment update](https://github.com/winpotatoaja/slowdnsC/commit/1bd85ee23d08e510b34f22fb79c46463447e404e): clarify that `libdnstt.so` is a separate child process.
+- [Workflow defaults](https://github.com/winpotatoaja/slowdnsC/commit/3491e665a3c7621fc4eccffddc52b854b1c7ad6b): observer enabled by default, repeated C NK probe disabled by default.
+
+Run #115 was registered by a one-shot marker. The workflow has since been restored to `workflow_dispatch` only and the marker deleted. No production C, DNS, XQ, Noise, smux, network selection, or profile configuration was changed.
+
+**Interpretation of the one run:**
+
+- **KK observed:** the official client selected its AppLock identity path. This makes a client-identity difference the leading explanation for C NK rejection, but does not by itself prove the deployed server's strict-mode setting.
+- **NK observed:** strict AppLock becomes an unlikely explanation for that official session. Reconcile the exact server-public-key context and the C/server admission path before changing C.
+- **No branch event:** inspect whether parent child-gating caught the native child before the branch ran. Classify a late process-poll attach or UI/Frida failure as an instrumentation failure, not a protocol result.
+
+**M2 exit gate remains unchanged:** C must receive and authenticate a real Noise response through the production XQ stream adapter. Do not repeat the same live NK probe, generate an unregistered KK identity, inspect or reconstruct the APK's private identity, or alter framing without new packet/source evidence.
 
 ## 7. Progress log
 
 | Date | Milestone | Result |
 |---|---|---|
+| 2026-12-31 | M2 Gemini review and observer correction | Independent review ranks strict AppLock/KK as the leading but unproven explanation and retains server-public-key mismatch. Repository verification found current source already has spawn-gating/child-gating; Run #90 artifact shows that older run had no parent PID attached and discovered the native child only by process polling. ELF PT_LOAD confirms the 0x6e88b8 branch VA; no +0x100 shift is indicated. The redundant 0x6e88c0 hook was removed and AppLock atomic read made optional for evidence validity. Run #115 is the single observer-only attempt; workflow is restored manual-only and marker removed. No production C protocol changes. |
 | 2026-12-31 | M2 Android capture scope correction | [Run #114](https://github.com/winpotatoaja/slowdnsC/actions/runs/52921373393) was cancelled before any job steps ran, so it produced no Android, DNS, or protocol evidence. The experimental cellular-first preflight is abandoned. Helper commit [670a0dd](https://github.com/winpotatoaja/slowdnsC/commit/670a0dd96b64a3afe3e54aa9ae62714db682e589) restores use of Android's existing default network without switching or gating on the network type. Next M2 action is the pre-Connect NK/KK branch observation only; no production C source changed. |
 | 2026-12-27 | M2 Android session capture | Run #70 confirmed the official app's `1F` / QTYPE64 SVCB carrier, XQ ACK for the 2-byte Noise prefix, a 48-byte server Noise response after the 48-byte client body, and progression to SSH authentication. Android evidence gate satisfied; C live gate remains open. |
 | 2026-12-27 | M2 C live workflow alignment | Commit `c69a173610f74f123904f208651935c42332439e` changes the manual C live workflow default from AUTO to Android-confirmed `1F` / QTYPE64, while retaining AUTO as an alternate. No live C result yet. |
