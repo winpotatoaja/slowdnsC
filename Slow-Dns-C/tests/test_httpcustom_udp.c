@@ -24,6 +24,7 @@ int main(int argc, char **argv) {
 
     assert(argc == 2);
     assert(hc_transport_mtu(test_zone, HC_QTYPE_AUTO) == 130);
+    assert(hc_transport_mtu_ex(test_zone, HC_QTYPE_AUTO, 128u) > 0);
 
     put_le32(packet, conv);
     packet[4] = 81; /* KCP PUSH */
@@ -37,8 +38,8 @@ int main(int argc, char **argv) {
     memcpy(packet + 24, "udp-echo!!", 11);
     assert(hc_has_matching_kcp_push(packet, sizeof(packet), conv));
 
-    dns = sd_hc_dns_open_qtype_ex(argv[1], test_zone, HC_QTYPE_AUTO, conv,
-                                  1232u);
+    dns = sd_hc_dns_open_profile(argv[1], test_zone, HC_QTYPE_AUTO, conv,
+                                  1232u, 128u);
     assert(dns != NULL);
     assert(sd_hc_dns_set_edns_udp_size(dns, HC_EDNS_DISABLED_UDP_SIZE) == 0);
     assert(sd_hc_dns_set_edns_udp_size(dns, 1232u) == 0);
