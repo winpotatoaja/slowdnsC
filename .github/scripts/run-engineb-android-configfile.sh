@@ -2207,54 +2207,111 @@ if [[ -z "$PROFILE_READY_TAG" ]]; then
 fi
 echo "config_import_state=profile_persisted_and_selectable" | tee "$OUT_DIR/profile-import-result.txt"
 
-ui_tap id nav_home "$PROFILE_READY_TAG" || true
+NAV_HOME_TAP_OK=false
+if ui_tap id nav_home "$PROFILE_READY_TAG"; then
+  NAV_HOME_TAP_OK=true
+fi
 sleep 2
 ui_snapshot home-before-connect || true
 SELECTED_TAG="home-before-connect"
-if [[ "$PROFILE_READY_TAG" == "home-profile-selected" ]]; then
-  SELECTED_TAG="home-profile-selected"
-elif ! grep -Fq "$CONFIG_LABEL" "$OUT_DIR/home-before-connect.xml" 2>/dev/null; then
-  if ui_tap id configSpinner home-before-connect; then
-    sleep 2
-    ui_snapshot config-spinner || true
-    ui_tap contains "$CONFIG_LABEL" config-spinner || { echo "connect_skipped=profile_not_selectable" | tee -a "$OUT_DIR/profile-import-result.txt"; exit 14; }
-    sleep 2
-    ui_snapshot home-profile-selected || true
-    SELECTED_TAG="home-profile-selected"
-  else
-    echo "connect_skipped=profile_not_on_home" | tee -a "$OUT_DIR/profile-import-result.txt"
-    exit 15
-  fi
-fi
-if ! grep -Fq 'connectButton' "$OUT_DIR/$SELECTED_TAG.xml" 2>/dev/null; then echo "::error::Connect control not visible."; exit 15; fi
+HOME_COORDINATE_FALLBACK=false
 
-# Turn on every entry in the app's own Log panel and remove startup-only lines.
-enable_verbose_app_logs "$SELECTED_TAG"
-capture_internal_log pre-connect-log || true
-ui_snapshot before-clear-logs || true
-ui_tap id clearLogsButton before-clear-logs || true
-sleep 1
-capture_internal_log app-log-cleared || true
-ui_snapshot ready-to-connect || true
-if ! grep -Fq 'connectButton' "$OUT_DIR/ready-to-connect.xml" 2>/dev/null; then
-  # Never attempt Connect against a stale popup-only accessibility tree.
-  adb_bounded 8 shell input keyevent 4 >/dev/null 2>&1 || true
-  sleep 1
-  ui_snapshot ready-to-connect-after-back || true
-  if grep -Fq 'connectButton' "$OUT_DIR/ready-to-connect-after-back.xml" 2>/dev/null; then
-    cp "$OUT_DIR/ready-to-connect-after-back.xml" "$OUT_DIR/ready-to-connect.xml"
-  else
-    adb_bounded 8 shell input tap 650 800 >/dev/null 2>&1 || true
-    sleep 1
-    ui_snapshot ready-to-connect-after-outside-tap || true
-    if grep -Fq 'connectButton' "$OUT_DIR/ready-to-connect-after-outside-tap.xml" 2>/dev/null; then
-      cp "$OUT_DIR/ready-to-connect-after-outside-tap.xml" "$OUT_DIR/ready-to-connect.xml"
+# uiautomator can lose its UiAutomation owner after the Android 15 System UI
+# ANR seen on the ARM64 TCG guest. Run #109 confirms the profile page and the
+# nav_home tap succeeded, but the following hierarchy dump timed out. The
+# successful Run #90 captured the same 720x1600 Home layout: configSpinner at
+# y=270..366 and connectButton at y=398..502. Only use this fallback when the
+# import was confirmed, the Home-tab tap returned success, the app still owns
+# the focused window, and the display geometry exactly matches that baseline.
+if [[ ! -s "$OUT_DIR/home-before-connect.xml" &&
+      "$NAV_HOME_TAP_OK" == "true" &&
+      ( "$PROFILE_READY_TAG" == "native-backup-import-result" ||
+        "$PROFILE_READY_TAG" == "home-after-import" ||
+        "$PROFILE_READY_TAG" == "home-profile-selected" ) ]]; then
+  DISPLAY_SIZE="$(adb_bounded 8 shell wm size 2>/dev/null | tr -d '\r' || true)"
+  FOCUSED_WINDOW="$(adb_bounded 12 shell dumpsys window 2>/dev/null |
+    grep -m1 'mCurrentFocus=' || true)"
+  {
+    echo "home_accessibility_snapshot_unavailable=true"
+    echo "home_fallback_display_size=$DISPLAY_SIZE"
+    echo "home_fallback_focused_window=$FOCUSED_WINDOW"
+  } | tee "$OUT_DIR/home-coordinate-fallback-check.txt"
+  if [[ "$DISPLAY_SIZE" == *"720x1600"* &&
+        "$FOCUSED_WINDOW" == *"com.oneftunnel.app/com.oneftunnel.app.MainActivity"* ]]; then
+    if adb_bounded 8 shell screencap -p /sdcard/engineb-home-before-connect.png >/dev/null 2>&1 &&
+       adb_bounded 15 pull /sdcard/engineb-home-before-connect.png "$OUT_DIR/home-before-connect-fallback.png" > "$OUT_DIR/home-before-connect-fallback-pull.txt" 2>&1 &&
+       python3 - "$OUT_DIR/home-before-connect-fallback.png" <<'PY'
+import struct, sys
+try:
+    data = open(sys.argv[1], "rb").read(24)
+except OSError:
+    raise SystemExit(1)
+if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n":
+    raise SystemExit(1)
+width, height = struct.unpack(">II", data[16:24])
+raise SystemExit(0 if (width, height) == (720, 1600) else 1)
+PY
+    then
+      HOME_COORDINATE_FALLBACK=true
+      SELECTED_TAG="home-coordinate-fallback"
+      echo "home_coordinate_fallback_verified=true"
+      echo "home_coordinate_fallback_connect_bounds=56,398,664,502"
     fi
   fi
 fi
-if ! grep -Fq 'connectButton' "$OUT_DIR/ready-to-connect.xml" 2>/dev/null; then
-  echo "::error::Home screen was not restored after closing the log options popup."
-  exit 15
+
+if [[ "$HOME_COORDINATE_FALLBACK" == "true" ]]; then
+  echo "profile_selection_source=confirmed_native_backup_import_and_home_tab"
+else
+  if [[ "$PROFILE_READY_TAG" == "home-profile-selected" ]]; then
+    SELECTED_TAG="home-profile-selected"
+  elif ! grep -Fq "$CONFIG_LABEL" "$OUT_DIR/home-before-connect.xml" 2>/dev/null; then
+    if ui_tap id configSpinner home-before-connect; then
+      sleep 2
+      ui_snapshot config-spinner || true
+      ui_tap contains "$CONFIG_LABEL" config-spinner || { echo "connect_skipped=profile_not_selectable" | tee -a "$OUT_DIR/profile-import-result.txt"; exit 14; }
+      sleep 2
+      ui_snapshot home-profile-selected || true
+      SELECTED_TAG="home-profile-selected"
+    else
+      echo "connect_skipped=profile_not_on_home" | tee -a "$OUT_DIR/profile-import-result.txt"
+      exit 15
+    fi
+  fi
+  if ! grep -Fq 'connectButton' "$OUT_DIR/$SELECTED_TAG.xml" 2>/dev/null; then echo "::error::Connect control not visible."; exit 15; fi
+fi
+
+if [[ "$HOME_COORDINATE_FALLBACK" == "true" ]]; then
+  echo "app_log_options=skipped_accessibility_snapshot_unavailable"
+else
+  # Turn on every entry in the app's own Log panel and remove startup-only lines.
+  enable_verbose_app_logs "$SELECTED_TAG"
+  capture_internal_log pre-connect-log || true
+  ui_snapshot before-clear-logs || true
+  ui_tap id clearLogsButton before-clear-logs || true
+  sleep 1
+  capture_internal_log app-log-cleared || true
+  ui_snapshot ready-to-connect || true
+  if ! grep -Fq 'connectButton' "$OUT_DIR/ready-to-connect.xml" 2>/dev/null; then
+    # Never attempt Connect against a stale popup-only accessibility tree.
+    adb_bounded 8 shell input keyevent 4 >/dev/null 2>&1 || true
+    sleep 1
+    ui_snapshot ready-to-connect-after-back || true
+    if grep -Fq 'connectButton' "$OUT_DIR/ready-to-connect-after-back.xml" 2>/dev/null; then
+      cp "$OUT_DIR/ready-to-connect-after-back.xml" "$OUT_DIR/ready-to-connect.xml"
+    else
+      adb_bounded 8 shell input tap 650 800 >/dev/null 2>&1 || true
+      sleep 1
+      ui_snapshot ready-to-connect-after-outside-tap || true
+      if grep -Fq 'connectButton' "$OUT_DIR/ready-to-connect-after-outside-tap.xml" 2>/dev/null; then
+        cp "$OUT_DIR/ready-to-connect-after-outside-tap.xml" "$OUT_DIR/ready-to-connect.xml"
+      fi
+    fi
+  fi
+  if ! grep -Fq 'connectButton' "$OUT_DIR/ready-to-connect.xml" 2>/dev/null; then
+    echo "::error::Home screen was not restored after closing the log options popup."
+    exit 15
+  fi
 fi
 
 # The Frida observer attaches to the main app process and watches for
@@ -2273,8 +2330,13 @@ if [[ "$NOISE_MODE_INSTRUMENT" == "true" ]]; then
     echo "noise_mode_instrumentation_skipped=true reason=$NOISE_MODE_SKIP_REASON"
   fi
 fi
-ui_tap id connectButton ready-to-connect
-echo "connect_button_pressed=true" | tee -a "$OUT_DIR/profile-import-result.txt"
+if [[ "$HOME_COORDINATE_FALLBACK" == "true" ]]; then
+  adb_bounded 8 shell input tap 360 450
+  echo "connect_button_pressed=true method=validated_home_coordinate_fallback" | tee -a "$OUT_DIR/profile-import-result.txt"
+else
+  ui_tap id connectButton ready-to-connect
+  echo "connect_button_pressed=true method=accessibility" | tee -a "$OUT_DIR/profile-import-result.txt"
+fi
 sleep 5
 ui_snapshot vpn-consent-or-connecting || true
 if grep -Eiq 'wants to set up a VPN connection|connection request|permintaan koneksi' "$OUT_DIR/vpn-consent-or-connecting.xml" 2>/dev/null; then
