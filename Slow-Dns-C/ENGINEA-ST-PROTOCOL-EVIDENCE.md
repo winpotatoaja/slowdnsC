@@ -243,6 +243,30 @@ This separates three things that must not be conflated:
 
 The automatic limited short-TXT path proves that a private candidate can control the first two without appearing verbatim as the DNS Question QTYPE. Other sender paths must be traced independently before assigning a wire mapping to a private candidate.
 
+### 3.10 Automatic authentication after a short-TXT candidate is selected
+
+The native function `slowdns.authenticateAutomatic` was traced through its Go function-table range:
+
+- It reads the configured 16-bit carrier/profile value from the active DNS connection. A zero value is normalized to TXT QTYPE 16 before proceeding.
+- For candidate `0xFF10`, it invokes `github.com/xtaci/kcp-go/v5.(*UDPSession).SetACKNoDelay(false)`. This is a candidate-specific KCP setting applied before Noise session setup.
+- It then invokes `automaticSession.openNoise`. The code path therefore connects the selected DNS transport profile to a Noise NK authentication stage rather than treating a DNS response alone as an authenticated tunnel.
+- After `openNoise` returns, the function branches on a flag stored in the DNS connection at offset `+0x50`. The branch with the flag clear constructs the ordinary client multiplexer through `newClientMultiplexer`. The flag-set branch performs a separate state/callback path. This establishes that the short-TXT connection mode changes post-authentication handling, but the complete callback target and polling state transitions are not resolved yet.
+- The extracted native string table contains the qualified name `DNSPacketConn.startAuthenticatedShortTXTPolling`, but no matching Go function range is present in the recovered `.gopclntab` function table. The string alone is not sufficient to map its implementation or prove the exact polling payload/interval.
+
+This establishes the order **candidate transport setup → KCP configuration → Noise NK open → short-TXT-specific post-authentication branch**. It does not yet give the full authenticated-polling wire format.
+
+### 3.11 EDNS probe scheduler and bounded sample accounting
+
+The separate `shortTXTEDNS` calibration object contains methods `pollTier`, `sent`, `probeWait`, `observe` and `observeAccepted`. The disassembly shows distinct state for scheduled probes, sent attempts and accepted samples:
+
+- `pollTier` advances a small bounded per-tier counter and returns tier-dependent scheduling information. Its full tier-table semantics are not named in the stripped artifact.
+- `sent` increments the sent-attempt counter, marks a probe as outstanding, and passes one of two duration constants to its timer helper: **20,000,000 ns** or **125,000,000 ns**, selected by connection state. The exact policy reason for the two branches is not established.
+- `observe` compares a returned measurement against the current tier's threshold table and forwards accepted/rejected status into the accounting object. The complete semantic labels of its arguments and the tier table are not recovered.
+- `observeAccepted` increments the total attempt counter and, when the caller marks the sample accepted, increments the accepted counter. It enters its completion/evaluation path when **at least 3 accepted samples** have accumulated or **32 total attempts** have been reached. These are direct counter thresholds in the function body, not a general promise that three DNS answers authenticate a tunnel.
+- The helper operates on the EDNS calibration state. It must not be conflated with `shortTXTProbeEvidence` (send/reply correlation) or with the `shortTXTWindow` packet/polling state.
+
+These facts establish that EDNS tuning is sample-bounded and separates probe scheduling from accepted-measurement accounting. They do not reveal the exact tier names, response semantics, or the authenticated short-TXT poll contents.
+
 ## 3. Conventional DNSTT baseline — known separately from Engine A extensions
 
 The public DNSTT protocol description documents a conventional carrier with these properties:
@@ -271,7 +295,7 @@ The current artifacts do not establish any of the following:
 | `writeExtendedSTQuery` | Query QTYPE 16 / QCLASS IN, a first QNAME label of 56 octets, lowercase unpadded Base32 label encoding and optional OPT TYPE 41 with the configured EDNS size are established. The semantic meaning of the 13-byte envelope fields, full response layout and fragment rules remain unknown. |
 | `observeSTQueryReply` | The call is reached after DNS response/question checks, transaction-ID matching, answer-owner checks and payload decoding; the exact per-RR acceptance and fragment acknowledgment rules are still unknown. |
 | `shortTXTCalibrationProof` | No proof format, challenge/response sequence, cryptographic input, or definition of “proof”. |
-| `startAuthenticatedShortTXTPolling` | No polling payload, authentication field, interval, retry policy, or rule for when this mode begins. |
+| `startAuthenticatedShortTXTPolling` | The qualified name exists in the native string metadata, and `authenticateAutomatic` has a short-TXT-specific post-Noise branch. No matching function range was recovered from `.gopclntab`, so the polling payload, authentication field, interval, retry policy and exact callback target remain unknown. |
 | `calibrateShortRecordPair` | No definition of the “pair”, candidate space, or how its result is applied to a session. |
 | `unverifiedExtendedSTError` | The error symbol exists; the cause, state transition and recovery behavior are unknown. |
 | Interoperability | No preserved independent ST server vector or packet capture proves that a third-party client can exchange ST traffic with the Engine A server. |
