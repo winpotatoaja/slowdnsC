@@ -2094,3 +2094,18 @@ The added Home fallback correctly detected those conditions but then imposed a n
 The comparison baseline is the successful [Run #90](https://github.com/winpotatoaja/slowdnsC/actions/runs/52496250394): its `home-before-connect.xml` records the same 720x1600 layout, with the enabled Connect button at `[56,398][664,502]` (center `360,450`). Run #111 had already confirmed the same screen dimensions, successful Home-tab tap, and MainActivity focus. Therefore screenshot availability was an unnecessary new condition. The fallback now uses the Run #90 Connect bounds once those preconditions hold; screenshot capture is retained only as a non-blocking diagnostic, with its output preserved.
 
 This failure was caused by the test helper's added screenshot gate, not a difference in DNS/XQ/Noise, server response, profile contents, or credentials. No production C or tunnel protocol code was changed.
+
+
+### Run #113 — mobile-baseline attempt stopped by an unavailable Android phone service (2026-12-31)
+
+[Run #113 / workflow run 52919143468](https://github.com/winpotatoaja/slowdnsC/actions/runs/52919143468) booted the Android API 35 ARM64 guest and passed SDK installation, host checks, and instrumentation syntax validation. Frida preparation was skipped as intended. The capture helper reached the network preflight before APK installation or profile import.
+
+The preflight successfully issued `svc wifi disable`, but then attempted `svc data enable`. Android returned `cmd: Can't find service: phone`, and the helper stopped with exit code 16. The postmortem `connectivity-redacted.txt` recorded `Active default network: none` and had no `TelephonyNetworkFactory[0]` provider. Logcat recorded two startup ANRs for `com.android.phone`, each with reason `failed to complete startup`, followed by process restarts. No APK was installed, no profile was imported, Connect was not pressed, and no DNS/Noise/XQ exchange was captured.
+
+The failure was caused by the newly added `svc data enable` call running before Android's phone service was available. It does not indicate a SlowDNS, Engine B, XQ, Noise, or server failure. The previous [Run #112](https://github.com/winpotatoaja/slowdnsC/actions/runs/52913802077) proves that this Android image can expose both `WIFI CONNECTED` and `MOBILE[HSPA] CONNECTED`; WIFI was selected as the default while cellular was already connected.
+
+#### Run #113 recovery
+
+The helper no longer calls `svc data enable`. It now waits with Wi-Fi still enabled until ConnectivityService reports a connected `MOBILE` network. Only after cellular is available does it disable Wi-Fi, then verify that MOBILE becomes the active default and no WIFI network remains connected. The wait is bounded and records the phone-service state, process ID, and relevant connectivity providers before failing safely. This avoids disabling the only working network or mistaking a missing phone binder service for a protocol failure.
+
+The change is confined to the Android test helper and roadmap. No production C, DNS carrier, XQ framing, Noise, smux, or SSH implementation was changed.
