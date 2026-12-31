@@ -193,6 +193,52 @@ A separate `attemptCompatibleRecord` helper compares its TYPE argument with `0xF
 
 The call graph therefore establishes that these three private values are TYPE candidates consumed by Engine A's automatic tuning and that `0xFF10` has a special QNAME-compatibility path. It does **not** by itself prove that these values are emitted verbatim as DNS question QTYPEs, appear as answer RR types, or correspond to the human-readable labels ST/short-TXT/extended-ST. No private mapping is being added to the C carrier registry.
 
+### 3.9 Private candidate TYPE versus outgoing DNS QTYPE in the limited probe path
+
+The serialization boundary was traced from the automatic-record attempt path:
+
+```
+slowdns.attemptRecord(candidate TYPE, EDNS, QNAME budget, ...)
+  └─ DNSPacketConn.newLimitedDNSPacketConn(...)
+       ├─ stores candidate TYPE in connection field +0x20
+       ├─ creates limited-QNAME state at +0x40
+       │    └─ state byte +0x11 = (QNAME wire budget > 60)
+       └─ starts a sender worker
+            └─ +0x40 present → sendShortTXTLoop
+                 └─ sendShortTXT
+                      └─ writeShortTXTQuery
+                           ├─ byte +0x11 clear → shorttxt.buildBaseQuery/buildQuery
+                           └─ byte +0x11 set   → writeExtendedSTQuery
+                                                → BuildExtendedQuery
+```
+
+Direct disassembly evidence:
+
+- `attemptRecord` passes its 16-bit candidate into `newLimitedDNSPacketConn`. The constructor stores that input at offset `+0x20` in its DNS connection state.
+- The constructor has a special `0xFF10` branch that invokes `fragmentUploadLimits` and prepares additional fragment-upload state. In the other branch it calls `dns.CompactRecord(candidate)` and may attach compact-record metadata at offset `+0x58`.
+- The constructor creates a separate limits/config object at `+0x40`. Its byte `+0x11` is set from the comparison `QNAME wire budget > 60`. The config object also carries the computed per-record/QNAME limit metadata.
+- The sender-worker dispatcher checks `conn+0x40` first: if non-null it selects `sendShortTXTLoop`; only when that field is null does it check `conn+0x58` for the CNAME sender, otherwise it selects the normal `sendLoop`.
+- `sendShortTXTLoop` calls `sendShortTXT`, which divides the upload according to the configured limit and repeatedly invokes `writeShortTXTQuery`.
+- `writeShortTXTQuery` reads the config byte `+0x11`: clear selects `buildBaseQuery`/ `buildQuery`; set selects `writeExtendedSTQuery`/ `BuildExtendedQuery`. Therefore, in this limited short-TXT attempt path the QNAME threshold changes the query builder, not the DNS QTYPE.
+- The base and extended query recognizers both require a single DNS question with **QTYPE TXT (16) and QCLASS IN (1)**. This is consistent with the two builders being short-TXT/extended-TXT query forms. The private candidate stored at `+0x20` is not copied directly into this TXT question by the `writeShortTXTQuery` branch.
+- Consequently, for the `attemptRecord` → `newLimitedDNSPacketConn` path, `0xFF10` is directly associated with special fragment-upload configuration, while the actual query path is the TXT short-record sender. The candidate TYPE is a profile/planning input for this path, not evidence that DNS packets carry QTYPE `0xFF10`.
+
+A separate, conventional `DNSPacketConn.encodeDNSQuery` path behaves differently:
+
+- It reads the stored 16-bit type at connection offset `+0x20`.
+- If that value is `0xFF0A`, it calls `compactQuery`; otherwise it goes to the ordinary DNS question writer.
+- `compactQuery` contains translations `0xFF12 → 48`, `0xFF10 → 16`, and `0xFF0A → 10`, then passes the resulting 16-bit value to `dns.writeDNSQuestion`.
+- `dns.writeDNSQuestion` byte-swaps the 16-bit input before writing the two DNS Question QTYPE octets.
+- The only direct static call to `compactQuery` found in the inspected function table/disassembly is the `0xFF0A` branch inside `encodeDNSQuery`. Thus, the reachable mapping demonstrated by that particular call site is `0xFF0A → QTYPE 10 (NULL)`. The `0xFF12 → 48` and `0xFF10 → 16` branches exist in the helper but are **not proven reachable** from this call site or from the limited short-TXT attempt flow.
+
+This separates three things that must not be conflated:
+
+1. An internal/private TYPE candidate used by automatic tuning and transport-limit planning.
+2. The selected packet-writing path (short-TXT, compact-record or ordinary DNS sender).
+3. The actual 16-bit QTYPE encoded into a DNS Question.
+
+The automatic limited short-TXT path proves that a private candidate can control the first two without appearing verbatim as the DNS Question QTYPE. Other sender paths must be traced independently before assigning a wire mapping to a private candidate.
+
 ## 3. Conventional DNSTT baseline — known separately from Engine A extensions
 
 The public DNSTT protocol description documents a conventional carrier with these properties:
