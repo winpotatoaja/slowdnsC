@@ -15,6 +15,11 @@ sd_hc_dns *sd_hc_dns_open_qtype(const char *resolver, const char *domain,
 sd_hc_dns *sd_hc_dns_open_qtype_ex(const char *resolver, const char *domain,
                                    uint16_t qtype, uint32_t kcp_conv,
                                    uint16_t edns_udp_size);
+/* Engine A profile: fixed QTYPE, EDNS payload, and complete QNAME wire cap. */
+sd_hc_dns *sd_hc_dns_open_profile(const char *resolver, const char *domain,
+                                  uint16_t qtype, uint32_t kcp_conv,
+                                  uint16_t edns_udp_size,
+                                  uint16_t qname_wire_budget);
 int sd_hc_dns_set_edns_udp_size(sd_hc_dns *dns, uint16_t edns_udp_size);
 /* Compatibility wrapper: opens a fixed NS transport. */
 sd_hc_dns *sd_hc_dns_open(const char *resolver, const char *domain);
