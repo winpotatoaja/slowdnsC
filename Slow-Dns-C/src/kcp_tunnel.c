@@ -181,15 +181,18 @@ static void *timer_worker(void *arg) {
     return NULL;
 }
 
-sd_kcp_tunnel *sd_kcp_tunnel_open_qtype(const char *resolver,
-                                        const char *domain, uint32_t conv,
-                                        uint16_t qtype, int kcp_window) {
+sd_kcp_tunnel *sd_kcp_tunnel_open_profile(const char *resolver,
+                                          const char *domain, uint32_t conv,
+                                          uint16_t qtype,
+                                          uint16_t edns_udp_size,
+                                          uint16_t qname_wire_budget,
+                                          int kcp_window) {
     sd_kcp_tunnel *t = NULL;
     int mtu;
     int rc;
 
     if (!conv || kcp_window < 1 || kcp_window > 4096) return NULL;
-    mtu = hc_transport_mtu(domain, qtype);
+    mtu = hc_transport_mtu_ex(domain, qtype, qname_wire_budget);
     if (mtu < 50 || mtu > (int)HC_MAX_KCP_PACKET) return NULL;
 
     t = calloc(1, sizeof(*t));
@@ -199,7 +202,8 @@ sd_kcp_tunnel *sd_kcp_tunnel_open_qtype(const char *resolver,
     t->conv = conv;
     atomic_init(&t->stop, 0);
 
-    t->dns = sd_hc_dns_open_qtype(resolver, domain, qtype, conv);
+    t->dns = sd_hc_dns_open_profile(resolver, domain, qtype, conv,
+                                    edns_udp_size, qname_wire_budget);
     if (!t->dns) goto fail;
 
     if (pthread_mutex_init(&t->lock, NULL) != 0) goto fail;
@@ -240,6 +244,14 @@ fail:
         free(t);
     }
     return NULL;
+}
+
+sd_kcp_tunnel *sd_kcp_tunnel_open_qtype(const char *resolver,
+                                        const char *domain, uint32_t conv,
+                                        uint16_t qtype, int kcp_window) {
+    return sd_kcp_tunnel_open_profile(
+        resolver, domain, conv, qtype, HC_EDNS_DEFAULT_UDP_SIZE,
+        HC_QNAME_DEFAULT_WIRE_BUDGET, kcp_window);
 }
 
 sd_kcp_tunnel *sd_kcp_tunnel_open(const char *resolver, const char *domain,
