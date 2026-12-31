@@ -7,6 +7,12 @@
 #define HC_CLIENT_ID_LEN 8u
 #define HC_MAX_KCP_PACKET 223u
 
+/* EDNS: 0 disables OPT; default remains 4096 for legacy compatibility. */
+#define HC_EDNS_DISABLED_UDP_SIZE 0u
+#define HC_EDNS_MIN_UDP_SIZE 512u
+#define HC_EDNS_DEFAULT_UDP_SIZE 4096u
+#define HC_EDNS_MAX_UDP_SIZE 4096u
+
 #define HC_QTYPE_AUTO 0u
 #define HC_QTYPE_NS 2u
 #define HC_QTYPE_CNAME 5u
@@ -37,6 +43,11 @@ uint16_t hc_next_auto_qtype(uint16_t current);
 int hc_is_supported_qtype(uint16_t qtype);
 uint16_t hc_response_qtype(const uint8_t *wire, size_t wire_len,
                            uint16_t fallback);
+int hc_edns_udp_size_is_valid(uint16_t udp_size);
+int hc_response_is_truncated(const uint8_t *wire, size_t wire_len);
+/* Returns 1 if an OPT record exists, 0 if absent, and -1 if malformed. */
+int hc_response_edns_udp_size(const uint8_t *wire, size_t wire_len,
+                              uint16_t *udp_size);
 
 int hc_encode_frame(const uint8_t client_id[HC_CLIENT_ID_LEN],
                     const uint8_t *packet, size_t packet_len,
@@ -47,6 +58,11 @@ int hc_build_query(const uint8_t client_id[HC_CLIENT_ID_LEN],
                    const uint8_t *packet, size_t packet_len,
                    const char *domain, uint16_t qtype,
                    uint8_t *out, size_t out_cap, size_t *out_len);
+int hc_build_query_ex(const uint8_t client_id[HC_CLIENT_ID_LEN],
+                      const uint8_t *packet, size_t packet_len,
+                      const char *domain, uint16_t qtype,
+                      uint16_t edns_udp_size,
+                      uint8_t *out, size_t out_cap, size_t *out_len);
 int hc_decode_response(const uint8_t *wire, size_t wire_len,
                        const char *domain, uint16_t qtype,
                        uint8_t **payload, size_t *payload_len);
