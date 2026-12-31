@@ -6,6 +6,8 @@ help="$(./build/slowdns -help 2>&1)"
 printf '%s\n' "$help" | grep -q -- '-udp'
 printf '%s\n' "$help" | grep -q -- '-pubkey-file'
 printf '%s\n' "$help" | grep -q -- '-status-file'
+printf '%s\n' "$help" | grep -q -- '-edns-size'
+printf '%s\n' "$help" | grep -q -- '-qname-budget'
 printf '%s\n' "$help" | grep -q 'auto|ns|cname|null|mx|txt|srv'
 printf '%s\n' "$help" | grep -q 'DNSTT AUTO probes'
 
@@ -13,6 +15,7 @@ key="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 for type in auto ns cname null mx txt srv; do
     set +e
     ./build/slowdns -noise-timeout 60s -qtype "$type" -kcp-window 512 \
+        -edns-size 1232 -qname-budget 192 \
         -udp 127.0.0.1:53 -pubkey not-a-key ns.test.example.com 127.0.0.1:7000 >"build/slowdns-qtype-$type.log" 2>&1
     rc=$?
     set -e
@@ -55,5 +58,23 @@ rc=$?
 set -e
 [ "$rc" -eq 2 ]
 grep -q 'invalid -noise-timeout' build/slowdns-invalid-timeout.log
+
+set +e
+./build/slowdns -udp 127.0.0.1:53 -pubkey "$key" -qtype auto \
+    -edns-size 511 ns.test.example.com 127.0.0.1:7000 \
+    >build/slowdns-invalid-edns.log 2>&1
+rc=$?
+set -e
+[ "$rc" -eq 2 ]
+grep -q 'invalid -edns-size' build/slowdns-invalid-edns.log
+
+set +e
+./build/slowdns -udp 127.0.0.1:53 -pubkey "$key" -qtype auto \
+    -qname-budget 127 ns.test.example.com 127.0.0.1:7000 \
+    >build/slowdns-invalid-qname.log 2>&1
+rc=$?
+set -e
+[ "$rc" -eq 2 ]
+grep -q 'invalid -qname-budget' build/slowdns-invalid-qname.log
 
 echo "SlowDNS DNSTT carrier CLI parsing and validation: PASS"
