@@ -1042,7 +1042,7 @@ with open(sys.argv[2], "w", encoding="utf-8") as output:
     output.write(f"active_default_network={network_id}\n")
     output.write("default_network_transport=MOBILE\n")
     output.write("default_network_state=CONNECTED\n")
-    output.write("wifi_connected=false\\n")
+    output.write("wifi_connected=false" + chr(10))
     if match:
         output.write("default_network_info=" + match.group(1) + "\n")
 PY
