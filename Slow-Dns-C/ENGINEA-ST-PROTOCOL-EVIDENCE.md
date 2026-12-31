@@ -266,7 +266,7 @@ The `queueShortTXTPackets` disassembly shows a second-stage bundle parser operat
 
 This establishes a concrete outer response-bundle framing rule, but not the complete short-TXT response codec or KCP segment mapping.
 
-### 3.10 Automatic authentication after a short-TXT candidate is selected
+### 3.11 Automatic authentication after a short-TXT candidate is selected
 
 The native function `slowdns.authenticateAutomatic` was traced through its Go function-table range:
 
@@ -278,7 +278,7 @@ The native function `slowdns.authenticateAutomatic` was traced through its Go fu
 
 This establishes the order **candidate transport setup → KCP configuration → Noise NK open → short-TXT-specific post-authentication branch**. It does not yet give the full authenticated-polling wire format.
 
-### 3.11 EDNS probe scheduler and bounded sample accounting
+### 3.12 EDNS probe scheduler and bounded sample accounting
 
 The separate `shortTXTEDNS` calibration object contains methods `pollTier`, `sent`, `probeWait`, `observe` and `observeAccepted`. The disassembly shows distinct state for scheduled probes, sent attempts and accepted samples:
 
@@ -289,6 +289,25 @@ The separate `shortTXTEDNS` calibration object contains methods `pollTier`, `sen
 - The helper operates on the EDNS calibration state. It must not be conflated with `shortTXTProbeEvidence` (send/reply correlation) or with the `shortTXTWindow` packet/polling state.
 
 These facts establish that EDNS tuning is sample-bounded and separates probe scheduling from accepted-measurement accounting. They do not reveal the exact tier names, response semantics, or the authenticated short-TXT poll contents.
+
+### 3.13 Short-TXT poll window, retry interval and receive bookkeeping
+
+The separate `shortTXTWindow` object is used around the short-TXT send/reply path. Its methods are `wait`, `expire`, `sentPoll`, `sentPacket` and `receive`; `handleShortTXTReply` invokes `expire` before decoding/queueing the received packet bundle.
+
+Directly observed from the ARM64 disassembly:
+
+- `wait` first calls `expire`, then consults `shortTXTEDNS.probeWait`. The EDNS probe wait state and the short-TXT packet/poll window are separate state objects.
+- `sentPacket` initializes the window interval field at offset `+0x18` to **100,000,000 ns (100 ms)** and records send timing/state. The exact relationship between this timer and every packet class remains to be resolved.
+- `sentPoll` calls `shortTXTEDNS.sent` and updates the same interval field. Its two retry branches multiply the current interval by **2** or **4** and clamp the result to **2,000,000,000 ns (2 s)**. The disassembly establishes those arithmetic branches and cap; it does not identify every state flag that selects one branch.
+- `expire` checks stored time values through `time.Time.Before`. When the expiry condition is met, it clears the associated active time/state pair and updates the window's queued bookkeeping. The complete meanings of the stored time slots and the exact expiry policy for each packet class are not recoverable from the stripped binary.
+- `receive` also calls `expire` first. It then checks reply/session metadata, calls `shortTXTEDNS.observe` on the applicable observation branch, and updates a bounded receive-history structure. One append path clamps the stored count to **64** entries. The exact semantic identity of every key field and the ring's eviction policy still need further tracing.
+- `handleShortTXTReply` invokes `shortTXTWindow.expire` before its packet handling, validates its current reply context, passes decoded data to `queueShortTXTPackets`, and then forwards reply metadata into `shortTXTWindow.receive`. Thus, bundle parsing and poll-window correlation are consecutive but distinct stages.
+
+### 3.14 Extended-ST unanswered-attempt timer lifecycle
+
+The function `stopUnansweredExtendedST` is called from `attemptRecord` immediately before `authenticateAutomatic`. It returns a callable stop handle; `attemptRecord` invokes that handle as soon as `authenticateAutomatic` returns.
+
+The helper constructs a `time.AfterFunc` timer. The computed delay is derived from a supplied duration divided by three and is capped at **2 seconds**; when the supplied duration is nonpositive, the helper substitutes a large default before applying the cap. The timer's nested closure and cancellation behavior are not fully understood from the available stripped call graph, so this is recorded only as a bounded timer lifecycle around the automatic authentication attempt. The function name is not taken as proof of the exact wire-level unanswered condition or recovery action.
 
 ## 3. Conventional DNSTT baseline — known separately from Engine A extensions
 
@@ -319,8 +338,10 @@ The current artifacts do not establish any of the following:
 | `observeSTQueryReply` | The call is reached after DNS response/question checks, transaction-ID matching, answer-owner checks and payload decoding. It correlates the sent-probe tuple; the separate decoded-payload bundle parser has a 24-byte entry header, marker 0x51 and a 32-bit length at offset 20. Remaining response header fields, per-RR acceptance and KCP mapping are unknown. |
 | `shortTXTCalibrationProof` | No proof format, challenge/response sequence, cryptographic input, or definition of “proof”. |
 | `startAuthenticatedShortTXTPolling` | The qualified name exists in the native string metadata, and `authenticateAutomatic` has a short-TXT-specific post-Noise branch. No matching function range was recovered from `.gopclntab`, so the polling payload, authentication field, interval, retry policy and exact callback target remain unknown. |
+| `shortTXTWindow` | A distinct wait/expiry/sent-poll/sent-packet/receive state machine is mapped. It uses a 100 ms initial interval, 2x/4x retry growth capped at 2 s, time-based expiry checks, and a receive-history cap of 64. Internal keys, all flag meanings and complete expiry/eviction semantics remain unknown. |
 | `calibrateShortRecordPair` | No definition of the “pair”, candidate space, or how its result is applied to a session. |
 | `unverifiedExtendedSTError` | The error symbol exists; the cause, state transition and recovery behavior are unknown. |
+| `stopUnansweredExtendedST` | Called by `attemptRecord` immediately before `authenticateAutomatic`; its returned stop handle is invoked after authentication returns. It uses a `time.AfterFunc` delay derived from one-third of a supplied duration and capped at 2 s. The timer callback's exact state transition/recovery behavior remains unresolved. |
 | Interoperability | No preserved independent ST server vector or packet capture proves that a third-party client can exchange ST traffic with the Engine A server. |
 
 The strings `ST`, `FT`, `RX`, `VX`, `TU`, `HC`, `BX`, and `LC` must not be converted into standard DNS QTYPE values by guesswork.
@@ -353,8 +374,8 @@ For each discovered wire field, the record should include byte offset, width, en
 
 ## 9. Next research tasks
 
-- Recover the original Engine A native library and relevant DEX bodies from the exact inspected package; the current repository contains only derived metadata.
-- Trace call sites around `writeExtendedSTQuery`, `writeSTWire`, `observeSTQueryReply`, `shortTXTCalibrationProof` and `startAuthenticatedShortTXTPolling`.
+- Continue tracing the recovered native library's short-TXT window keys, expiry/eviction rules and authenticated-poll callback. The exact APKM and extracted native library remain local research inputs; only derived evidence is committed.
+- Trace the indirect target of the short-TXT post-Noise callback, the semantic keys in `shortTXTWindow.receive`, and the exact timeout/error state transition used by `stopUnansweredExtendedST`.
 - Identify whether short-TXT calibration and extended-ST are independent or sequential capabilities; do not assume they are the same mode.
 - Compare the observed conventional DNS baseline with Engine A's actual query and response bytes before defining any extension.
 - Write a versioned protocol note and golden vectors before adding production C code.
