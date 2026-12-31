@@ -27,6 +27,7 @@ struct sd_hc_dns {
 
     uint16_t requested_qtype;
     uint16_t current_qtype;
+    uint16_t edns_udp_size;
     uint32_t kcp_conv;
     int auto_mode;
     int auto_locked;
@@ -115,8 +116,9 @@ static int send_query_locked(sd_hc_dns *dns, const uint8_t *packet,
     size_t wire_len = 0;
     ssize_t sent;
 
-    if (hc_build_query(dns->client_id, packet, packet_len, dns->domain,
-                       qtype, wire, sizeof(wire), &wire_len))
+    if (hc_build_query_ex(dns->client_id, packet, packet_len, dns->domain,
+                          qtype, dns->edns_udp_size,
+                          wire, sizeof(wire), &wire_len))
         return -1;
     do {
         sent = send(dns->fd, wire, wire_len, 0);
@@ -196,15 +198,16 @@ static void *auto_probe_worker(void *opaque) {
     return NULL;
 }
 
-sd_hc_dns *sd_hc_dns_open_qtype(const char *resolver, const char *domain,
-                                uint16_t qtype, uint32_t kcp_conv) {
+sd_hc_dns *sd_hc_dns_open_qtype_ex(const char *resolver, const char *domain,
+                                   uint16_t qtype, uint32_t kcp_conv,
+                                   uint16_t edns_udp_size) {
     struct addrinfo hints, *result = NULL;
     char host[256], port[16];
     sd_hc_dns *dns = NULL;
     int fd = -1;
     int rc;
 
-    if (!domain || !*domain ||
+    if (!domain || !*domain || !hc_edns_udp_size_is_valid(edns_udp_size) ||
         (qtype != HC_QTYPE_AUTO && !hc_is_supported_qtype(qtype)) ||
         split_resolver(resolver, host, sizeof(host), port, sizeof(port)))
         return NULL;
@@ -224,6 +227,7 @@ sd_hc_dns *sd_hc_dns_open_qtype(const char *resolver, const char *domain,
     dns->fd = fd;
     dns->domain = strdup(domain);
     dns->requested_qtype = qtype;
+    dns->edns_udp_size = edns_udp_size;
 #ifdef SD_AUTOSC_PROBE
     dns->auto_mode = 0; /* QTYPE 0 is tested literally, not as AUTO. */
 #else
@@ -282,6 +286,22 @@ fail:
     if (result) freeaddrinfo(result);
     if (fd >= 0) close(fd);
     return NULL;
+}
+
+sd_hc_dns *sd_hc_dns_open_qtype(const char *resolver, const char *domain,
+                                uint16_t qtype, uint32_t kcp_conv) {
+    return sd_hc_dns_open_qtype_ex(resolver, domain, qtype, kcp_conv,
+                                   HC_EDNS_DEFAULT_UDP_SIZE);
+}
+
+int sd_hc_dns_set_edns_udp_size(sd_hc_dns *dns, uint16_t edns_udp_size) {
+    if (!dns || !hc_edns_udp_size_is_valid(edns_udp_size) ||
+        atomic_load(&dns->stopping))
+        return -1;
+    pthread_mutex_lock(&dns->send_lock);
+    dns->edns_udp_size = edns_udp_size;
+    pthread_mutex_unlock(&dns->send_lock);
+    return 0;
 }
 
 sd_hc_dns *sd_hc_dns_open(const char *resolver, const char *domain) {
