@@ -148,15 +148,19 @@ The Go line table and disassembly for `calibration_st.go` establish that short-r
 
 These observations show that Engine A searches a bounded group of short-record QNAME candidates and evaluates pairs using repeated measurements and quality comparisons. They do **not** reveal the semantic names of the pair components, the record payload layout, or an interoperable short-record response specification.
 
-### 3.5 Private DNS type values in response-tier classification
+### 3.6 Private DNS TYPE values in response-tier classification and compatibility helper
 
-`calibrationResponseTier` compares the DNS type field with standard carrier values NS (2), CNAME (5), MX (15) and SRV (33), and with three private numeric values:
+`calibrationResponseTier` receives a DNS TYPE value from the calibration/response path and maps it to a response-size tier. It is not a query builder and does not assign a QTYPE to an outgoing question.
 
-- `0xFF10` (65296): the direct branch returns a tier value of 512.
-- `0xFF12` (65298): the branch maps to a tier value of 1232.
-- `0xFF0A` (65290): the branch maps to a tier value of 1232.
+- Standard NS (2), CNAME (5), MX (15) and SRV (33) take the direct 512-tier branch.
+- Private TYPE `0xFF10` (65296) also takes the direct 512-tier branch.
+- Private TYPE `0xFF12` (65298) is internally normalized to the numeric type value 48 before classification, and reaches the 1232-tier result.
+- Private TYPE `0xFF0A` (65290) is internally normalized to the numeric type value 10 before classification, and reaches the 1232-tier result.
+- Other values follow the classifier's standard-type checks and default tier behavior.
 
-This is direct evidence that the calibration response-tier classifier recognizes these numeric DNS type values. It does **not** establish which one corresponds to “ST”, short-TXT, extended-ST, or another capability. No private mapping is being added to the C carrier registry.
+A separate `attemptCompatibleRecord` helper compares its TYPE argument with `0xFF10`. Only on that branch, and when the configured QNAME budget exceeds 60, it enters a compatibility attempt and clamps the subsequent QNAME budget to 60. This is a direct compatibility fallback associated with the numeric TYPE value `0xFF10`; it does not show that `0xFF10` is the type of the outgoing DNS question. The extended-query envelope itself still uses a TXT question (16).
+
+These observations establish numeric classifier and fallback behavior, not the human-readable Engine A label or full protocol meaning of any private value. No private mapping is being added to the C carrier registry.
 
 ## 3. Conventional DNSTT baseline — known separately from Engine A extensions
 
