@@ -28,7 +28,7 @@ static void usage(FILE *out, const char *program) {
         "  -qtype QTYPE          TXT, NS, CNAME, SRV, MX, or NULL (default: all)\n"
         "  -edns-size SIZE       0 or 512..4096 (default: 0,1232,4096)\n"
         "  -qname-budget SIZE    128..255 (default: 128,192,255)\n"
-        "  -attempts N           1..32 real NK handshakes per candidate (default: 3)\n"
+        "  -attempts N           3..32 real NK handshakes per candidate (default: 3)\n"
         "  -timeout-ms N         NK handshake deadline in milliseconds (default: 5000)\n"
         "  -kcp-window N         1..4096 (default: 512)\n"
         "  -h, --help            Show this help\n\n"
