@@ -254,6 +254,18 @@ Run #115 was registered by a one-shot marker. The workflow has since been restor
 
 **M2 exit gate remains unchanged:** C must receive and authenticate a real Noise response through the production XQ stream adapter. Do not repeat the same live NK probe, generate an unregistered KK identity, inspect or reconstruct the APK's private identity, or alter framing without new packet/source evidence.
 
+### Run #108 — Android guest entered sleep before profile import; parent-attach A/B not reached
+
+[Run #108](https://github.com/winpotatoaja/slowdnsC/actions/runs/52928461322) failed at the Android capture step with exit code 9, before the backup import, Connect, or Frida observer startup. The artifact [#18314808519](https://github.com/winpotatoaja/slowdnsC/actions/runs/52928461322/artifacts/18314808519) records:
+
+- PowerManagerService entered sleep after the default `screenOffTimeout=60000`; WindowManager later reported `isSleeping=true` when the helper launched MainActivity.
+- MainActivity was immediately paused with reason `sleep`, followed by resumed-state/pause timeout and stop. SystemUI displayed an ANR dialog; bounded Wait retries did not recover the guest.
+- The helper stopped before `ACTION_VIEW`, so no profile import, Connect, `libdnstt.so`, DNS carrier, XQ, Noise branch, or SSH result was observed. Run #108 is not evidence for or against parent attach, NK, or KK.
+
+CI-only correction: helper commit [1d21d9e](https://github.com/winpotatoaja/slowdnsC/commit/1d21d9e894e8a8f0177b0eca62a7488ffbf27be6) adds an Android awake guard. It enables `svc power stayon true`, verifies `stay_on_while_plugged_in=7`, sets and reads back `screen_off_timeout=3600000`, sends `KEYCODE_WAKEUP`, dismisses keyguard, and records `dumpsys power`, window-policy and battery diagnostics. The guard is applied before long storage/APK work, before the first MainActivity launch, and immediately before the ACTION_VIEW profile import. A non-Awake state or failed setting readback stops early with a distinct exit code. No C, DNS, XQ, Noise, smux, profile, or network behavior changed.
+
+The parent-attach control remains in `main`: `instrument_parent_children` defaults to false; when false, the observer omits `--parent-pid` while retaining device spawn-gating and 50 ms process polling. The workflow remains `workflow_dispatch` only. The next integrated run must first show `mWakefulness=Awake`, `stay_on_while_plugged_in=7`, and `screen_off_timeout>=3600000` at all three checkpoints. Only if the app reaches Connect can its result distinguish the parent-attach hypothesis. CPU/TCG pressure remains a separate possible cause of SystemUI responsiveness problems and must be evaluated from the next artifact, not conflated with the sleep fix.
+
 ## 7. Progress log
 
 | Date | Milestone | Result |
