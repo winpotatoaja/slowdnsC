@@ -414,8 +414,16 @@ int ea_calibration_rank(const ea_candidate_stats *candidates,
         const ea_candidate_stats *stats = &candidates[i];
         uint32_t success_permille;
         uint64_t goodput;
-        if (!ea_candidate_stats_valid(stats) ||
-            !qtype_allowed(stats->spec.qtype, allowed_qtypes, allowed_count) ||
+        if (!ea_candidate_stats_valid(stats)) return -1;
+        for (j = 0; j < i; ++j) {
+            const ea_probe_spec *a = &candidates[j].spec;
+            const ea_probe_spec *b = &stats->spec;
+            if (a->qtype == b->qtype &&
+                a->edns_udp_size == b->edns_udp_size &&
+                a->qname_wire_budget == b->qname_wire_budget)
+                return -1;
+        }
+        if (!qtype_allowed(stats->spec.qtype, allowed_qtypes, allowed_count) ||
             stats->attempts < policy->min_samples ||
             stats->matched_kcp_pushes == 0)
             continue;
