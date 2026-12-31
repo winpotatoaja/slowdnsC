@@ -44,5 +44,9 @@ grep -q '^PROBE_HANDSHAKE_OK$' build/enginea_noise_probe_server.log || {
     cat build/enginea_noise_probe_server.log
     exit 1
 }
-wait "$server_pid"
+# Both peers have confirmed the NK handshake. Stop the long-lived fixture;
+# its signal-based exit status is not part of the protocol result.
+cat build/enginea_noise_probe_server.log
+kill "$server_pid" 2>/dev/null || true
+wait "$server_pid" 2>/dev/null || true
 echo "Engine A positive Noise NK reference-server interoperability: PASS"
