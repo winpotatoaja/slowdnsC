@@ -1,0 +1,47 @@
+name: Engine A Phase 2 calibration validation
+
+on:
+  push:
+    branches:
+      - enginea/phase1-edns-foundation
+    paths:
+      - .github/workflow-triggers/enginea-phase2-check.once
+
+permissions:
+  contents: read
+
+jobs:
+  enginea-phase2:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install OpenSSL development headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libssl-dev
+
+      - name: Set up Go for the standalone legacy DNS fixture
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.4"
+          cache: false
+
+      - name: Build production, Engine A planner and compatibility tests
+        run: |
+          set -euo pipefail
+          make -C Slow-Dns-C clean build/slowdns build/test_httpcustom build/test_httpcustom_udp enginea-test
+          ./Slow-Dns-C/build/test_httpcustom
+          ./Slow-Dns-C/build/test_enginea_calibration
+          sh ./Slow-Dns-C/tests/run_httpcustom_udp.sh
+
+      - name: Repeat Engine A and compatibility tests with ASan and UBSan
+        run: |
+          set -euo pipefail
+          CFLAGS="-O1 -g -std=c11 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer"
+          make -C Slow-Dns-C clean build/slowdns build/test_httpcustom build/test_httpcustom_udp enginea-test CFLAGS="$CFLAGS"
+          ASAN_OPTIONS=detect_leaks=1 ./Slow-Dns-C/build/test_httpcustom
+          ASAN_OPTIONS=detect_leaks=1 ./Slow-Dns-C/build/test_enginea_calibration
+          ASAN_OPTIONS=detect_leaks=1 sh ./Slow-Dns-C/tests/run_httpcustom_udp.sh
