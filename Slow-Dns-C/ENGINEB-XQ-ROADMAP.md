@@ -2083,3 +2083,14 @@ The failure was caused by the optional log-filter UI path, not by profile import
 The pre-connect menu interaction is now removed. When the Home hierarchy is available, the helper validates the existing `home-before-connect.xml`, reuses it as `ready-to-connect.xml`, and captures the current `logText` view from that same snapshot. It no longer opens the log-filter popup, sends BACK, taps outside the popup, or clears logs before Connect. The existing connection polling continues to capture the app's internal log view after Connect. The tightly gated coordinate fallback remains available only for the earlier UiAutomation-loss case.
 
 This was an Android app-navigation automation failure. It is not evidence of an Engine B server, DNS carrier, XQ, Noise, smux, SSH, or credential failure. No production C or tunnel protocol implementation was changed.
+
+
+### Run #111 — known Home geometry was valid; an unnecessary screenshot gate blocked Connect (2026-12-31)
+
+[Run #111](https://github.com/winpotatoaja/slowdnsC/actions/runs/52886233972) repeated the proven Run #90 ARM64/TCG guest, APK installation, adopted-storage setup, and native backup import. The profile reached `profile_persisted_and_selectable`. The Android guest remained at 720x1600, the successful `nav_home` action returned, and WindowManager reported the focused window as `com.oneftunnel.app/com.oneftunnel.app.MainActivity`.
+
+The added Home fallback correctly detected those conditions but then imposed a new mandatory screenshot check before enabling the coordinate tap. The artifact contains no fallback PNG and no pull transcript; the screenshot command chain failed before the pull stage. Its stderr had been redirected to `/dev/null`, so the exact screencap error was not preserved. This was not evidence that the Home tab or Connect position was wrong. The helper stopped with `connect_skipped=profile_not_on_home` before Connect, and the Frida observer never attached to the app process.
+
+The comparison baseline is the successful [Run #90](https://github.com/winpotatoaja/slowdnsC/actions/runs/52496250394): its `home-before-connect.xml` records the same 720x1600 layout, with the enabled Connect button at `[56,398][664,502]` (center `360,450`). Run #111 had already confirmed the same screen dimensions, successful Home-tab tap, and MainActivity focus. Therefore screenshot availability was an unnecessary new condition. The fallback now uses the Run #90 Connect bounds once those preconditions hold; screenshot capture is retained only as a non-blocking diagnostic, with its output preserved.
+
+This failure was caused by the test helper's added screenshot gate, not a difference in DNS/XQ/Noise, server response, profile contents, or credentials. No production C or tunnel protocol code was changed.
