@@ -2281,37 +2281,33 @@ else
   if ! grep -Fq 'connectButton' "$OUT_DIR/$SELECTED_TAG.xml" 2>/dev/null; then echo "::error::Connect control not visible."; exit 15; fi
 fi
 
+# Do not open the app's log-filter popup before Connect. Run #110 showed
+# that choosing "Semua log", then sending BACK/outside taps can remove the
+# MainActivity task and land on the launcher. The Home snapshot already contains
+# the Connect control and logText view; use it as the stable pre-connect state.
 if [[ "$HOME_COORDINATE_FALLBACK" == "true" ]]; then
-  echo "app_log_options=skipped_accessibility_snapshot_unavailable"
+  echo "app_log_options=skipped_ui_automation_unavailable"
+  echo "pre_connect_log_capture=skipped_no_accessibility_snapshot"
 else
-  # Turn on every entry in the app's own Log panel and remove startup-only lines.
-  enable_verbose_app_logs "$SELECTED_TAG"
-  capture_internal_log pre-connect-log || true
-  ui_snapshot before-clear-logs || true
-  ui_tap id clearLogsButton before-clear-logs || true
-  sleep 1
-  capture_internal_log app-log-cleared || true
-  ui_snapshot ready-to-connect || true
-  if ! grep -Fq 'connectButton' "$OUT_DIR/ready-to-connect.xml" 2>/dev/null; then
-    # Never attempt Connect against a stale popup-only accessibility tree.
-    adb_bounded 8 shell input keyevent 4 >/dev/null 2>&1 || true
-    sleep 1
-    ui_snapshot ready-to-connect-after-back || true
-    if grep -Fq 'connectButton' "$OUT_DIR/ready-to-connect-after-back.xml" 2>/dev/null; then
-      cp "$OUT_DIR/ready-to-connect-after-back.xml" "$OUT_DIR/ready-to-connect.xml"
-    else
-      adb_bounded 8 shell input tap 650 800 >/dev/null 2>&1 || true
-      sleep 1
-      ui_snapshot ready-to-connect-after-outside-tap || true
-      if grep -Fq 'connectButton' "$OUT_DIR/ready-to-connect-after-outside-tap.xml" 2>/dev/null; then
-        cp "$OUT_DIR/ready-to-connect-after-outside-tap.xml" "$OUT_DIR/ready-to-connect.xml"
-      fi
-    fi
-  fi
-  if ! grep -Fq 'connectButton' "$OUT_DIR/ready-to-connect.xml" 2>/dev/null; then
-    echo "::error::Home screen was not restored after closing the log options popup."
+  if ! grep -Fq 'connectButton' "$OUT_DIR/home-before-connect.xml" 2>/dev/null; then
+    echo "::error::The confirmed Home snapshot does not contain the Connect control."
     exit 15
   fi
+  cp "$OUT_DIR/home-before-connect.xml" "$OUT_DIR/ready-to-connect.xml"
+  python3 - "$OUT_DIR/home-before-connect.xml" "$APP_LOG_RAW" <<'PY'
+import sys, xml.etree.ElementTree as ET
+src, dst = sys.argv[1:]
+root = ET.parse(src).getroot()
+for node in root.iter("node"):
+    if node.attrib.get("resource-id", "").endswith("/logText"):
+        value = node.attrib.get("text", "")
+        if value.strip():
+            with open(dst, "a", encoding="utf-8") as out:
+                out.write(f"===== pre-connect-log =====\n{value}\n")
+        break
+PY
+  echo "app_log_options=skipped_to_preserve_home_activity"
+  echo "pre_connect_log_capture=from_home_snapshot"
 fi
 
 # The Frida observer attaches to the main app process and watches for
