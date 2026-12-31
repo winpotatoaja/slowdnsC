@@ -26,7 +26,7 @@
 #define EA_CACHE_MAGIC "EACACHE1"
 #define EA_CACHE_MAGIC_LEN 8u
 #define EA_CACHE_DIGEST_LEN 32u
-#define EA_CACHE_FIXED_HEADER_LEN 66u
+#define EA_CACHE_FIXED_HEADER_LEN 74u
 #define EA_CACHE_U32_FIELDS 10u
 #define EA_CACHE_U64_FIELDS 8u
 
@@ -65,7 +65,9 @@ static int key_valid(const ea_cache_key *key,
     size_t rlen, dlen;
     if (!key || !key->resolver || !key->domain ||
         !key->server_pubkey || !resolver_len || !domain_len ||
-        key->kcp_window == 0 || key->kcp_window > 4096u)
+        key->kcp_window == 0 || key->kcp_window > 4096u ||
+        key->handshake_timeout_ms < 100u ||
+        key->handshake_timeout_ms > 120000u)
         return 0;
     rlen = strlen(key->resolver);
     dlen = strlen(key->domain);
@@ -359,6 +361,7 @@ static int build_header(uint8_t *buffer, size_t capacity, size_t *offset,
         append_u64(buffer, capacity, offset, created_at) ||
         append_u32(buffer, capacity, offset, ttl_seconds) ||
         append_u32(buffer, capacity, offset, key->kcp_window) ||
+        append_u64(buffer, capacity, offset, key->handshake_timeout_ms) ||
         append_u16(buffer, capacity, offset, (uint16_t)resolver_len) ||
         append_u16(buffer, capacity, offset, (uint16_t)domain_len) ||
         append_u16(buffer, capacity, offset, (uint16_t)stats_count) ||
@@ -387,7 +390,7 @@ int ea_calibration_cache_load(const char *path, const ea_cache_key *key,
     uint16_t version, stored_resolver_len, stored_domain_len;
     uint16_t entry_count, reserved;
     uint32_t stored_ttl, stored_window;
-    uint64_t stored_created;
+    uint64_t stored_timeout, stored_created;
     size_t i;
     int read_rc, result = 0;
 
@@ -419,6 +422,7 @@ int ea_calibration_cache_load(const char *path, const ea_cache_key *key,
         take_u64(buffer, payload_end, &offset, &stored_created) ||
         take_u32(buffer, payload_end, &offset, &stored_ttl) ||
         take_u32(buffer, payload_end, &offset, &stored_window) ||
+        take_u64(buffer, payload_end, &offset, &stored_timeout) ||
         take_u16(buffer, payload_end, &offset, &stored_resolver_len) ||
         take_u16(buffer, payload_end, &offset, &stored_domain_len) ||
         take_u16(buffer, payload_end, &offset, &entry_count) ||
@@ -436,6 +440,7 @@ int ea_calibration_cache_load(const char *path, const ea_cache_key *key,
         stored_resolver_len != resolver_len ||
         stored_domain_len != domain_len ||
         stored_window != key->kcp_window ||
+        stored_timeout != key->handshake_timeout_ms ||
         stored_created > now_unix_seconds ||
         now_unix_seconds - stored_created > stored_ttl)
         goto done;
