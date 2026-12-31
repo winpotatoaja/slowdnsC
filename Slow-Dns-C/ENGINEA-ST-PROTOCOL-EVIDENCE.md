@@ -148,13 +148,36 @@ The Go line table and disassembly for `calibration_st.go` establish that short-r
 
 These observations show that Engine A searches a bounded group of short-record QNAME candidates and evaluates pairs using repeated measurements and quality comparisons. They do **not** reveal the semantic names of the pair components, the record payload layout, or an interoperable short-record response specification.
 
+### 3.8 Automatic tuning consumes private TYPE candidates as transport-profile inputs
+
+The call chain was traced one level farther:
+
+```
+automaticTuningLimits
+  └─ automaticUsable
+       ├─ dns.Limits.Validate
+       ├─ slowdns.recordTransport
+       │    ├─ dns.Limits.Domain
+       │    └─ slowdns.limitedTransportMTU
+       └─ dns.ResponseCapacity
+```
+
+- `automaticTuningLimits` builds candidate QNAME-limit lists. Its list differs when the TYPE-like input equals `0xFF10`.
+- `automaticUsable` passes the 16-bit value into `recordTransport`. The inspected `recordTransport` body computes transport limits/MTU through `dns.Limits.Domain` and `limitedTransportMTU`; it does not call a DNS query builder or packet writer.
+- `automaticUsable` then uses `dns.ResponseCapacity` to determine whether the candidate has sufficient capacity. The `0xFF12`, `0xFF10` and `0xFF0A` branches normalize the value used for this capacity calculation to standard values 48, 16 and 10 respectively.
+- This call chain is a **planning/eligibility calculation**. It does not itself show those three private values being serialized as an outgoing DNS QTYPE. A separate probe callback in `verifyAutomaticChoice` runs after the limits stage, but its indirect callback target has not yet been resolved to a packet builder in this audit.
+
+The safest current description is therefore “private TYPE/profile candidates used by automatic transport-limit planning”. Whether a later probe serializes any of them, maps them to another standard QTYPE, or selects a separate record path remains unproven.
+
 ### 3.7 Ordinary answer RDATA decoder does not accept the private TYPE candidates
 
 The native `dns.DecodePayload` dispatcher was also disassembled. In the ordinary answer-decoding path used after `receiveShortTXT` calls `dns.DecodeAnswers`, it has concrete decode branches for standard types including NS (2), CNAME (5), NULL (10), MX (15), TXT (16), SRV (33), SVCB (64), HTTPS (65), and several other defined standard records. Unknown values reach the unsupported-type error path.
 
-The private values `0xFF10`, `0xFF12` and `0xFF0A` are not among the decoder's recognized answer types. Therefore, these values are **not established as usable answer-RR types in the ordinary short-TXT receive/decode path**. This is consistent with the earlier call-graph finding that `calibrationResponseTier` is used by automatic-tuning functions rather than by `dns.DecodeAnswers`.
+The private values `0xFF10`, `0xFF12` and `0xFF0A` are not among the decoder's recognized answer types. Therefore, these values are **not established as usable answer-RR types in the ordinary short-TXT receive/decode path**.
 
-This narrows the evidence: the private values are TYPE candidates consumed by tuning logic, but the current disassembly does not prove whether they are serialized verbatim as outgoing DNS question QTYPEs, act as internal profile IDs that select a separate writer, or are transformed before a packet is emitted. That last serialization boundary still needs to be traced.
+Tracing `automaticTuningLimits` and `automaticUsable` also shows that the TYPE-like values first flow through `recordTransport`, which calculates transport limits/MTU, and then through `dns.ResponseCapacity`. That calculation normalizes the private values to standard types for capacity estimation; it does not serialize a DNS question. The later indirect probe callback has not yet been mapped to its concrete packet builder.
+
+The evidence therefore establishes private TYPE/profile candidates in automatic tuning and proves they are not accepted as ordinary short-TXT answer-RR types. It does **not** prove which outgoing DNS QTYPE, if any, is ultimately transmitted for each private candidate.
 
 ### 3.6 Private TYPE values used by automatic tuning
 
