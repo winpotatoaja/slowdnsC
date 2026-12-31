@@ -159,7 +159,7 @@ func (c *dnsKCPPacketConn) WriteTo(packet []byte, addr net.Addr) (int, error) {
 		return 0, net.ErrClosed
 	}
 	if len(packet) >= 5 {
-		fmt.Printf("KCP TX conv=%08x cmd=%d bytes=%d\\n",
+		fmt.Printf("KCP TX conv=%08x cmd=%d bytes=%d\n",
 			binary.LittleEndian.Uint32(packet[:4]), packet[4], len(packet))
 	}
 	if addr != nil && token.peer.String() != addr.String() {
@@ -256,7 +256,7 @@ func (c *dnsKCPPacketConn) readDNS() {
 		}
 		kcpBytes := append([]byte(nil), frame[13:13+packetLen]...)
 		if len(kcpBytes) >= 5 {
-			fmt.Printf("KCP RX conv=%08x cmd=%d bytes=%d\\n",
+			fmt.Printf("KCP RX conv=%08x cmd=%d bytes=%d\n",
 				binary.LittleEndian.Uint32(kcpBytes[:4]), kcpBytes[4], len(kcpBytes))
 		}
 		item := kcpDatagram{data: kcpBytes, peer: peer}
