@@ -1,0 +1,42 @@
+name: Engine A cache v3 corrected validation
+on:
+  push:
+    paths:
+      - '.github/workflow-triggers/enginea-cache-profile-v3-retry.once'
+permissions:
+  contents: read
+jobs:
+  enginea-cache-v3:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up pinned Go 1.26 toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+      - name: Install OpenSSL headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev
+      - name: Build production and run complete Engine A cache/probe integration
+        run: |
+          make -C Slow-Dns-C clean build/slowdns build/test_httpcustom build/test_httpcustom_udp enginea-test enginea-calibrate
+          ./Slow-Dns-C/build/slowdns-enginea-calibrate --help
+          sh ./Slow-Dns-C/tests/run_enginea_cache_cli.sh
+          ./Slow-Dns-C/build/test_httpcustom
+          sh ./Slow-Dns-C/tests/test_cli.sh
+          sh ./Slow-Dns-C/tests/run_httpcustom_udp.sh
+          sh ./Slow-Dns-C/tests/run_enginea_noise_positive.sh
+      - name: Repeat the same Engine A cache/probe coverage with ASan and UBSan
+        env:
+          CFLAGS: -O1 -g -std=c11 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer
+          ASAN_OPTIONS: detect_leaks=1
+        run: |
+          make -C Slow-Dns-C clean build/slowdns build/test_httpcustom build/test_httpcustom_udp enginea-test enginea-calibrate
+          ./Slow-Dns-C/build/slowdns-enginea-calibrate --help
+          sh ./Slow-Dns-C/tests/run_enginea_cache_cli.sh
+          ./Slow-Dns-C/build/test_httpcustom
+          sh ./Slow-Dns-C/tests/test_cli.sh
+          sh ./Slow-Dns-C/tests/run_httpcustom_udp.sh
+          sh ./Slow-Dns-C/tests/run_enginea_noise_positive.sh
