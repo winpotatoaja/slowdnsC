@@ -403,6 +403,17 @@ int sd_kcp_tunnel_mtu(const sd_kcp_tunnel *t) {
     return t ? t->mtu : 0;
 }
 
+int sd_kcp_tunnel_get_metrics(sd_kcp_tunnel *t,
+                              sd_kcp_tunnel_metrics *metrics) {
+    if (!t || !metrics || !t->lock_ready || !t->dns) return -1;
+    memset(metrics, 0, sizeof(*metrics));
+    pthread_mutex_lock(&t->lock);
+    if (t->kcp)
+        metrics->kcp_rto_retransmissions = (uint64_t)t->kcp->xmit;
+    pthread_mutex_unlock(&t->lock);
+    return sd_hc_dns_get_metrics(t->dns, &metrics->dns);
+}
+
 void sd_kcp_tunnel_shutdown(sd_kcp_tunnel *t) {
     if (!t) return;
     atomic_store(&t->stop, 1);
