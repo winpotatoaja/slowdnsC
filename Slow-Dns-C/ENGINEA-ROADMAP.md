@@ -178,10 +178,14 @@ Acceptance: OpenWrt package cross-builds and installed runtime tests pass; exist
 - UDP runtime and telemetry: `src/httpcustom_udp.c`, `include/httpcustom_udp.h`
 - Engine A planner/scorer: `src/enginea_calibration.c`, `include/enginea_calibration.h`
 - Engine A live probe executor: `src/enginea_probe.c`, `include/enginea_probe.h`
+- Engine A persistent cache: `src/enginea_cache.c`, `include/enginea_cache.h`
+- Engine A single-session selector: `src/enginea_selector.c`, `include/enginea_selector.h`
 - KCP/Noise profile and probe path: `src/kcp_tunnel.c`, `src/noise_kcp.c`, `include/kcp_tunnel.h`, `include/noise_kcp.h`
 - Standalone calibration CLI: `src/enginea_calibrate_main.c`; build with `make enginea-calibrate`
+- Production opt-in selector: `src/main.c`; enable with `-qtype auto -adaptive-cache FILE`
 - Existing carrier metadata: `src/carrier_registry.c`, `include/carrier_registry.h`
-- Compatibility tests: `tests/test_httpcustom.c`, `tests/test_httpcustom_udp.c`, `tests/test_enginea_probe.c`
+- Compatibility tests: `tests/test_httpcustom.c`, `tests/test_httpcustom_udp.c`, `tests/test_enginea_probe.c`, `tests/test_enginea_cache.c`, `tests/test_enginea_selector.c`
+- Runtime integration tests: `tests/run_enginea_cache_cli.sh`, `tests/run_enginea_selector_cli.sh`
 - Live UDP reference fixture: `tests/httpcustom_dns_echo_server.go`
 - APK evidence: `research-artifacts/apk-inspection/engine-a/`
 - Existing architecture/QTYPE context: `RESEARCH-CARRIER-ARCHITECTURE.md`, `QTYPE-IMPLEMENTATION-ROADMAP.md`
