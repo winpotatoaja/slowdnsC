@@ -15,6 +15,22 @@ static uint16_t g16(const uint8_t *p) {
     return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
 }
 
+static size_t query_qname_wire_length(const uint8_t *wire, size_t wire_len) {
+    size_t offset = 12u;
+    size_t total = 0;
+    if (!wire || wire_len < 13u) return 0;
+    for (;;) {
+        size_t label_len;
+        if (offset >= wire_len) return 0;
+        label_len = wire[offset++];
+        total++;
+        if (label_len == 0) return total;
+        if (label_len > 63u || label_len > wire_len - offset) return 0;
+        total += label_len;
+        offset += label_len;
+    }
+}
+
 static void p32(uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)(v >> 24);
     p[1] = (uint8_t)(v >> 16);
@@ -273,6 +289,11 @@ int main(void) {
     assert(hc_transport_mtu("ns.test.example.com", HC_QTYPE_TXT) == 130);
     assert(hc_transport_mtu("ns.test.example.com", HC_QTYPE_NULL) > 130);
     assert(hc_transport_mtu("example.com", HC_QTYPE_NS) > 130);
+    assert(hc_transport_mtu_ex("ns.test.example.com", HC_QTYPE_NS, 128u) > 0);
+    assert(hc_transport_mtu_ex("ns.test.example.com", HC_QTYPE_NS, 128u) <
+           hc_transport_mtu("ns.test.example.com", HC_QTYPE_NS));
+    assert(hc_transport_mtu_ex("ns.test.example.com", HC_QTYPE_NS, 127u) == 0);
+    assert(hc_transport_mtu_ex("ns.test.example.com", HC_QTYPE_NS, 256u) == 0);
 
     assert(hc_build_query(id, packet, sizeof(packet), "ns.test.example.com",
                           HC_QTYPE_NS, query, sizeof(query), &query_len) == 0);
@@ -282,6 +303,17 @@ int main(void) {
                              HC_QTYPE_NS, 1232u, query, sizeof(query),
                              &query_len) == 0);
     assert(query[11] == 1 && g16(query + query_len - 8u) == 1232u);
+    assert(hc_build_query_profile(
+        id, packet, sizeof(packet), "ns.test.example.com", HC_QTYPE_NS,
+        1232u, 128u, query, sizeof(query), &query_len) == 0);
+    assert(query_qname_wire_length(query, query_len) <= 128u);
+    assert(query[11] == 1 && g16(query + query_len - 8u) == 1232u);
+    assert(hc_build_query_profile(
+        id, packet, sizeof(packet), "ns.test.example.com", HC_QTYPE_NS,
+        1232u, 127u, query, sizeof(query), &query_len) != 0);
+    assert(hc_build_query_profile(
+        id, packet, sizeof(packet), "ns.test.example.com", HC_QTYPE_NS,
+        1232u, 256u, query, sizeof(query), &query_len) != 0);
     assert(hc_build_query_ex(id, packet, sizeof(packet), "ns.test.example.com",
                              HC_QTYPE_NS, HC_EDNS_DISABLED_UDP_SIZE,
                              query, sizeof(query), &query_len) == 0);
