@@ -40,6 +40,22 @@ int main(int argc, char **argv) {
     spec.qname_wire_budget = 128u;
 
     assert(ea_probe_execute_one(&runtime, &spec, &attempt) == 0);
+    fprintf(stderr,
+            "Probe result: noise=%d outcome=%d elapsed=%llu queries=%u "
+            "retrans=%u dns_bytes=%llu decoded=%llu push=%llu ack=%llu "
+            "unmatched=%llu empty=%llu tc=%llu malformed=%llu dns_error=%llu\\n",
+            attempt.noise_handshake_succeeded, (int)attempt.outcome,
+            (unsigned long long)attempt.elapsed_ms, attempt.queries_sent,
+            attempt.retransmissions,
+            (unsigned long long)attempt.response_bytes,
+            (unsigned long long)attempt.decoded_payload_bytes,
+            (unsigned long long)attempt.matching_kcp_pushes,
+            (unsigned long long)attempt.matching_kcp_ack_only,
+            (unsigned long long)attempt.unmatched_payloads,
+            (unsigned long long)attempt.empty_responses,
+            (unsigned long long)attempt.truncated_responses,
+            (unsigned long long)attempt.malformed_responses,
+            (unsigned long long)attempt.dns_errors);
     assert(attempt.noise_handshake_succeeded == 1);
     assert(attempt.outcome == EA_PROBE_MATCHED_KCP_PUSH);
     assert(attempt.queries_sent > 0u);
