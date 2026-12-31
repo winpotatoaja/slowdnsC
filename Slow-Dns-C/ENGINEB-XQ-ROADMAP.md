@@ -2068,3 +2068,18 @@ The run then stopped before Connect with exit code 15. The captured import scree
 The existing successful [Run #90](https://github.com/winpotatoaja/slowdnsC/actions/runs/52496250394) provides a direct Home-layout baseline for the same 720x1600 ARM64 API 35 guest: the profile selector occupies y=270..366 and Connect occupies y=398..502. The helper now has a tightly gated coordinate fallback for the exact failure seen in Run #109. It activates only when profile import was already confirmed, the Home navigation tap succeeded, the display reports 720x1600, and Android's current focused window remains 1FTunnel MainActivity. It captures a pre-connect screenshot, then can tap the known Connect-button center without depending on a dead UiAutomation service. Normal accessibility-based control remains preferred when a valid hierarchy is available.
 
 This is an Android UI automation failure after successful profile import, not an ABI regression, Frida runtime failure, XQ/Noise rejection, or server/account result. No production C, DNS carrier, XQ framing, Noise, or smux code was changed.
+
+
+### Run #110 — Home was restored; log-options popup closed the app task before Connect (2026-12-31)
+
+[Run #110](https://github.com/winpotatoaja/slowdnsC/actions/runs/52882021339) passed the direct ARM64 guest preflight, booted Android 15 / API 35, verified the official APK, installed it on the adopted private volume, and imported the profile. Frida 17.32.3 was provisioned and its Android server started. The profile was confirmed persisted and selectable.
+
+Unlike Run #109, the Home accessibility hierarchy was available and valid. `home-before-connect.xml` contains `configSpinner` with the imported profile and an enabled `connectButton` at bounds `[56,398][664,502]`. The helper did not need the coordinate fallback.
+
+The failure was caused by the optional log-filter UI path, not by profile import or the home navigation. The helper opened `logsMenuButton`, selected `Semua log`, then unconditionally sent BACK and an outside tap while attempting to dismiss the popup. The subsequent hierarchy snapshots show Android Launcher rather than 1FTunnel. Logcat records the MainActivity task being destroyed and removed; ActivityManager exit-info shows a user-requested force-stop, with no native crash tombstone or app fatal exception. The run stopped with exit code 15 at `Home screen was not restored after closing the log options popup`. Connect and the parent-process Noise observer were never started; no DNS tunnel packets or Noise branch events were produced.
+
+#### Run #110 recovery
+
+The pre-connect menu interaction is now removed. When the Home hierarchy is available, the helper validates the existing `home-before-connect.xml`, reuses it as `ready-to-connect.xml`, and captures the current `logText` view from that same snapshot. It no longer opens the log-filter popup, sends BACK, taps outside the popup, or clears logs before Connect. The existing connection polling continues to capture the app's internal log view after Connect. The tightly gated coordinate fallback remains available only for the earlier UiAutomation-loss case.
+
+This was an Android app-navigation automation failure. It is not evidence of an Engine B server, DNS carrier, XQ, Noise, smux, SSH, or credential failure. No production C or tunnel protocol implementation was changed.
