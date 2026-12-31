@@ -148,7 +148,7 @@ The Go line table and disassembly for `calibration_st.go` establish that short-r
 
 These observations show that Engine A searches a bounded group of short-record QNAME candidates and evaluates pairs using repeated measurements and quality comparisons. They do **not** reveal the semantic names of the pair components, the record payload layout, or an interoperable short-record response specification.
 
-### 3.8 Automatic tuning consumes private TYPE candidates as transport-profile inputs
+### 3.6 Automatic tuning consumes private TYPE candidates as transport-profile inputs
 
 The call chain was traced one level farther:
 
@@ -179,7 +179,7 @@ Tracing `automaticTuningLimits` and `automaticUsable` also shows that the TYPE-l
 
 The evidence therefore establishes private TYPE/profile candidates in automatic tuning and proves they are not accepted as ordinary short-TXT answer-RR types. It does **not** prove which outgoing DNS QTYPE, if any, is ultimately transmitted for each private candidate.
 
-### 3.6 Private TYPE values used by automatic tuning
+### 3.8 Private TYPE values used by automatic tuning
 
 The call graph corrects an important ambiguity: `calibrationResponseTier` is called from `automaticTuningLimits` and `tuneAutomaticChoice`, not from `dns.DecodeAnswers` or `receiveShortTXT`. Both callers pass a 16-bit TYPE candidate into the classifier. Its result is a response-size/tuning tier for that candidate.
 
