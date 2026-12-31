@@ -1,6 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
 #include "httpcustom.h"
 #include "smux_session.h"
+#include "enginea_cache.h"
+#include "enginea_selector.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -124,7 +126,7 @@ static void usage(FILE *out, const char *program) {
         "[-qtype auto|ns|cname|null|mx|txt|srv] "
         "[-edns-size 0|512..4096] [-qname-budget 128..255] "
         "[-kcp-window 1..4096] [-noise-timeout DURATION] "
-        "[-status-file FILE] DOMAIN LOCALADDR\n\n"
+        "[-adaptive-cache FILE] [-status-file FILE] DOMAIN LOCALADDR\n\n"
         "Example:\n"
         "  %s -udp 1.1.1.1:53 -qtype auto -pubkey-file server.pub "
         "-status-file /var/run/slowdns.connected "
@@ -133,7 +135,10 @@ static void usage(FILE *out, const char *program) {
         "locks to the carrier that returns a matching KCP PUSH.\n"
         "Fixed DNS profile defaults: -edns-size 4096, -qname-budget 255.\n"
         "QNAME budget includes label-length octets and the root terminator.\n"
-        "These values stay fixed per connection; live calibration is not automatic yet.\n"
+        "Use -adaptive-cache FILE with -qtype auto to lock a measured Noise-compatible profile.\n"
+        "A missing, stale or ineligible cache falls back to legacy AUTO and configured defaults.\n"
+        "Cache matching also requires the same -noise-timeout used during calibration.\n"
+        "A selected profile stays fixed across reconnects; there is no timer-based rotation.\n"
         "Service-compatible defaults: -kcp-window 512, -noise-timeout 60s.\n"
         "DOMAIN is the tunnel DNS zone. LOCALADDR is the local TCP listener.\n",
         program, program);
@@ -287,6 +292,7 @@ static int parse_options(int argc, char **argv, const char **resolver,
                          const char **pubkey_hex, const char **pubkey_file,
                          const char **qtype, const char **domain,
                          const char **local_addr, const char **status_file,
+                         const char **adaptive_cache_file,
                          int *kcp_window, uint64_t *noise_timeout_ms,
                          uint16_t *edns_udp_size,
                          uint16_t *qname_wire_budget) {
@@ -298,7 +304,8 @@ static int parse_options(int argc, char **argv, const char **resolver,
     *domain = NULL;
     *local_addr = NULL;
     *status_file = NULL;
-    if (!kcp_window || !noise_timeout_ms || !edns_udp_size ||
+    if (adaptive_cache_file) *adaptive_cache_file = NULL;
+    if (!adaptive_cache_file || !kcp_window || !noise_timeout_ms || !edns_udp_size ||
         !qname_wire_budget) return -1;
     *kcp_window = 512;
     *noise_timeout_ms = 60000u;
@@ -352,6 +359,11 @@ static int parse_options(int argc, char **argv, const char **resolver,
                 fprintf(stderr, "invalid -noise-timeout: use 0 or a duration such as 60s\n");
                 return -1;
             }
+        } else if (!strcmp(arg, "-adaptive-cache") ||
+                   !strcmp(arg, "--adaptive-cache")) {
+            if (++i >= argc || !argv[i][0] || *adaptive_cache_file)
+                return -1;
+            *adaptive_cache_file = argv[i];
         } else if (!strcmp(arg, "-status-file") ||
                    !strcmp(arg, "--status-file")) {
             if (++i >= argc || !argv[i][0]) return -1;
@@ -376,6 +388,10 @@ static int parse_options(int argc, char **argv, const char **resolver,
         if (hc_parse_qtype(*qtype, &parsed_qtype) != 0) {
             fprintf(stderr, "unsupported -qtype %s (choose auto, ns, cname, null, mx, txt, or srv)\n",
                     *qtype);
+            return -1;
+        }
+        if (*adaptive_cache_file && parsed_qtype != HC_QTYPE_AUTO) {
+            fprintf(stderr, "-adaptive-cache requires -qtype auto\n");
             return -1;
         }
     }
@@ -746,7 +762,7 @@ static int run_session(sd_smux_session *session, int listener) {
 
 int main(int argc, char **argv) {
     const char *resolver, *pubkey_hex, *pubkey_file, *qtype, *domain, *local_addr;
-    const char *status_file;
+    const char *status_file, *adaptive_cache_file;
     uint8_t pubkey[32];
     uint32_t conv;
     unsigned reconnect_delay = RECONNECT_INITIAL_DELAY_SEC;
@@ -758,6 +774,7 @@ int main(int argc, char **argv) {
 
     parse_rc = parse_options(argc, argv, &resolver, &pubkey_hex, &pubkey_file,
                              &qtype, &domain, &local_addr, &status_file,
+                             &adaptive_cache_file,
                              &kcp_window, &noise_timeout_ms,
                              &edns_udp_size, &qname_wire_budget);
     if (parse_rc == 1) {
@@ -783,6 +800,72 @@ int main(int argc, char **argv) {
         fprintf(stderr, "cannot read -pubkey-file %s as a 64-digit hexadecimal key: %s\n",
                 pubkey_file, strerror(errno));
         return 2;
+    }
+
+    if (adaptive_cache_file) {
+        ea_cache_key cache_key;
+        ea_candidate_stats cached[EA_CAL_MAX_PROBES];
+        ea_score_policy policy;
+        ea_ranked_candidate selected;
+        size_t cached_count = 0;
+        uint64_t cache_created = 0;
+        uint32_t cache_ttl = 0;
+        time_t now = time(NULL);
+        int cache_rc;
+
+        memset(&cache_key, 0, sizeof(cache_key));
+        cache_key.resolver = resolver;
+        cache_key.domain = domain;
+        cache_key.server_pubkey = pubkey;
+        cache_key.client_profile_version = EA_CACHE_PROFILE_VERSION;
+        cache_key.kcp_window = (uint32_t)kcp_window;
+        cache_key.handshake_timeout_ms = noise_timeout_ms;
+        cache_rc = now < 1 ? -1 :
+            ea_calibration_cache_load(adaptive_cache_file, &cache_key,
+                                      (uint64_t)now, cached,
+                                      EA_CAL_MAX_PROBES, &cached_count,
+                                      &cache_created, &cache_ttl);
+        if (cache_rc == 1) {
+            ea_score_policy_default(&policy);
+            cache_rc = ea_select_single_session(cached, cached_count,
+                                                 &policy, &selected);
+            if (cache_rc == 1) {
+                qtype_code = selected.spec.qtype;
+                edns_udp_size = selected.spec.edns_udp_size;
+                qname_wire_budget = selected.spec.qname_wire_budget;
+                fprintf(stderr,
+                        "Engine A adaptive cache selected QTYPE=%s EDNS=%u "
+                        "QNAME=%u score=%u/10000 samples=%u matched=%u "
+                        "p95=%llums (cache age=%llus ttl=%us); profile locked "
+                        "for this supervisor\n",
+                        hc_qtype_name(qtype_code),
+                        (unsigned)edns_udp_size,
+                        (unsigned)qname_wire_budget,
+                        selected.score_basis_points,
+                        selected.attempts, selected.matched_kcp_pushes,
+                        (unsigned long long)selected.p95_latency_ms,
+                        (unsigned long long)((uint64_t)now - cache_created),
+                        cache_ttl);
+            } else if (cache_rc == 0) {
+                fprintf(stderr,
+                        "Engine A adaptive cache has no candidate meeting "
+                        "Noise/KCP reliability gates; falling back to legacy "
+                        "AUTO defaults\n");
+            } else {
+                fprintf(stderr,
+                        "Engine A adaptive cache entries failed ranking; "
+                        "falling back to legacy AUTO defaults\n");
+            }
+        } else if (cache_rc == 0) {
+            fprintf(stderr,
+                    "Engine A adaptive cache missing, stale or mismatched; "
+                    "falling back to legacy AUTO defaults\n");
+        } else {
+            fprintf(stderr,
+                    "Engine A adaptive cache unavailable (%s); falling back "
+                    "to legacy AUTO defaults\n",
+                    now < 1 ? "system clock unavailable" : strerror(errno));
+        }
     }
 
     mtu = hc_transport_mtu_ex(domain, qtype_code, qname_wire_budget);
