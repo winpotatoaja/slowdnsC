@@ -21,7 +21,8 @@ typedef enum ea_probe_outcome {
     EA_PROBE_TRUNCATED = 5,
     EA_PROBE_MALFORMED = 6,
     EA_PROBE_DNS_ERROR = 7,
-    EA_PROBE_UNMATCHED_PAYLOAD = 8
+    EA_PROBE_UNMATCHED_PAYLOAD = 8,
+    EA_PROBE_NOISE_REJECTED = 9
 } ea_probe_outcome;
 
 typedef struct ea_probe_spec {
@@ -47,11 +48,13 @@ typedef struct ea_candidate_stats {
     uint32_t malformed;
     uint32_t dns_errors;
     uint32_t unmatched_payloads;
+    uint32_t noise_rejected;
     uint64_t latency_ms[EA_CAL_MAX_SAMPLES];
     size_t latency_count;
     uint64_t matched_payload_bytes_total;
     uint64_t matched_elapsed_ms_total;
     uint64_t unmatched_payload_bytes_total;
+    uint64_t noise_rejected_payload_bytes_total;
     uint64_t response_bytes_total;
     uint64_t max_response_bytes;
     uint64_t queries_sent_total;
