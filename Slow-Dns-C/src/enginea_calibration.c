@@ -45,8 +45,8 @@ int ea_probe_plan_init(ea_probe_plan *plan,
             return -1;
     }
     for (i = 0; i < qname_count; ++i) {
-        if (qname_budgets[i] == 0 ||
-            qname_budgets[i] > 255u ||
+        if (qname_budgets[i] < HC_QNAME_MIN_WIRE_BUDGET ||
+            qname_budgets[i] > HC_QNAME_MAX_WIRE_BUDGET ||
             !value_is_unique_u16(qname_budgets, i))
             return -1;
     }
@@ -101,8 +101,8 @@ static int spec_valid(const ea_probe_spec *spec) {
     return spec &&
            ea_calibration_qtype_supported(spec->qtype) &&
            hc_edns_udp_size_is_valid(spec->edns_udp_size) &&
-           spec->qname_wire_budget > 0 &&
-           spec->qname_wire_budget <= 255u;
+           spec->qname_wire_budget >= HC_QNAME_MIN_WIRE_BUDGET &&
+           spec->qname_wire_budget <= HC_QNAME_MAX_WIRE_BUDGET;
 }
 
 static int add_u64(uint64_t *value, uint64_t add) {
