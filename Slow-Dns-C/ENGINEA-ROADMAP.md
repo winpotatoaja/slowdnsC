@@ -63,7 +63,9 @@ Acceptance: baseline results recorded; no changes to legacy wire bytes when defa
 
 ### EA-1 — EDNS and response-metadata foundation
 
-Status: first implementation slice.
+Status: implementation added on this work branch; CI validation is pending.
+
+Implemented in this slice: the existing 4096-byte EDNS default is preserved; new opt-in APIs accept disabled EDNS or 512–4096; the DNS response parser exposes OPT UDP-size metadata and rejects TC-marked carrier responses; unit and UDP-loopback coverage has been extended.
 
 - Keep EDNS enabled with the existing advertised size of 4096 by default.
 - Add an opt-in query-builder/runtime API to select EDNS UDP payload size, including an explicit EDNS-disabled setting.
