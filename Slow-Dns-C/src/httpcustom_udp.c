@@ -50,8 +50,44 @@ struct sd_hc_dns {
     atomic_int stopping;
     uint64_t transient_send_errors;
     uint64_t transient_recv_errors;
-    uint64_t queue_drops;
+    atomic_uint_fast64_t queries_sent;
+    atomic_uint_fast64_t query_bytes_sent;
+    atomic_uint_fast64_t dns_responses;
+    atomic_uint_fast64_t dns_response_bytes;
+    atomic_uint_fast64_t decoded_payload_bytes;
+    atomic_uint_fast64_t matching_kcp_pushes;
+    atomic_uint_fast64_t matching_kcp_ack_only;
+    atomic_uint_fast64_t unmatched_payloads;
+    atomic_uint_fast64_t empty_responses;
+    atomic_uint_fast64_t truncated_responses;
+    atomic_uint_fast64_t malformed_responses;
+    atomic_uint_fast64_t dns_errors;
+    atomic_uint_fast64_t queue_drops;
 };
+
+static uint32_t read_le32_local(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static int is_matching_kcp_ack_only(const uint8_t *packet, size_t packet_len,
+                                    uint32_t expected_conv) {
+    size_t offset = 0;
+    int found = 0;
+    if (!packet || !packet_len || !expected_conv) return 0;
+    while (offset < packet_len) {
+        uint32_t conv, data_len;
+        if (packet_len - offset < 24u) return 0;
+        conv = read_le32_local(packet + offset);
+        data_len = read_le32_local(packet + offset + 20u);
+        if (conv != expected_conv || packet[offset + 4u] != 82u ||
+            data_len != 0u)
+            return 0;
+        offset += 24u;
+        found = 1;
+    }
+    return found;
+}
 
 static uint64_t monotonic_ms(void) {
     struct timespec ts;
@@ -134,7 +170,12 @@ static int send_query_locked(sd_hc_dns *dns, const uint8_t *packet,
         /* KCP will retransmit unacknowledged data; polling will be retried. */
         return 0;
     }
-    return sent == (ssize_t)wire_len ? 0 : -1;
+    if (sent == (ssize_t)wire_len) {
+        atomic_fetch_add(&dns->queries_sent, 1u);
+        atomic_fetch_add(&dns->query_bytes_sent, wire_len);
+        return 0;
+    }
+    return -1;
 }
 
 static void remember_handshake_packet_locked(sd_hc_dns *dns,
@@ -346,6 +387,16 @@ static int queue_packet_cb(const uint8_t *packet, size_t packet_len,
     sd_hc_dns *dns = ctx->dns;
     int rc;
 
+    if (dns->kcp_conv &&
+        hc_has_matching_kcp_push(packet, packet_len, dns->kcp_conv)) {
+        atomic_fetch_add(&dns->matching_kcp_pushes, 1u);
+    } else if (dns->kcp_conv &&
+               is_matching_kcp_ack_only(packet, packet_len, dns->kcp_conv)) {
+        atomic_fetch_add(&dns->matching_kcp_ack_only, 1u);
+    } else {
+        atomic_fetch_add(&dns->unmatched_payloads, 1u);
+    }
+
     if (dns->auto_mode && dns->kcp_conv &&
         hc_has_matching_kcp_push(packet, packet_len, dns->kcp_conv)) {
         pthread_mutex_lock(&dns->send_lock);
@@ -368,7 +419,7 @@ static int queue_packet_cb(const uint8_t *packet, size_t packet_len,
 
     pthread_mutex_lock(&dns->queue_lock);
     if (dns->incoming.count >= dns->incoming.limit) {
-        uint64_t count = ++dns->queue_drops;
+        uint64_t count = atomic_fetch_add(&dns->queue_drops, 1u) + 1u;
         pthread_mutex_unlock(&dns->queue_lock);
         if (count <= 3 || count % 100u == 0)
             fprintf(stderr,
@@ -518,14 +569,35 @@ int sd_hc_dns_recv(sd_hc_dns *dns, uint8_t *packet, size_t packet_cap,
                 break;
             }
 
+            atomic_fetch_add(&dns->dns_responses, 1u);
+            atomic_fetch_add(&dns->dns_response_bytes, (uint64_t)wire_len);
+            if (wire_len < 12) {
+                atomic_fetch_add(&dns->malformed_responses, 1u);
+                continue;
+            }
+            if (!(wire[2] & 0x80u)) {
+                atomic_fetch_add(&dns->malformed_responses, 1u);
+                continue;
+            }
+            if (wire[2] & 0x02u) {
+                atomic_fetch_add(&dns->truncated_responses, 1u);
+                continue;
+            }
+            if (wire[3] & 0x0fu) {
+                atomic_fetch_add(&dns->dns_errors, 1u);
+                continue;
+            }
+
             pthread_mutex_lock(&dns->send_lock);
             fallback_qtype = dns->current_qtype;
             pthread_mutex_unlock(&dns->send_lock);
             response_qtype = hc_response_qtype(
                 wire, (size_t)wire_len, fallback_qtype);
             if (!hc_is_supported_qtype(response_qtype) ||
-                (!dns->auto_mode && response_qtype != dns->requested_qtype))
+                (!dns->auto_mode && response_qtype != dns->requested_qtype)) {
+                atomic_fetch_add(&dns->malformed_responses, 1u);
                 continue;
+            }
 
             if (hc_decode_response(wire, (size_t)wire_len, dns->domain,
                                    response_qtype, &payload, &payload_len)) {
@@ -533,9 +605,11 @@ int sd_hc_dns_recv(sd_hc_dns *dns, uint8_t *packet, size_t packet_cap,
                         "DNSTT DNS response decoder rejected %zd-byte response (QTYPE=%s)\n",
                         wire_len, hc_qtype_name(response_qtype));
                 free(payload);
+                atomic_fetch_add(&dns->malformed_responses, 1u);
                 continue;
             }
             if (payload_len > 0) {
+                atomic_fetch_add(&dns->decoded_payload_bytes, payload_len);
                 dispatch_ctx.dns = dns;
                 dispatch_ctx.response_qtype = response_qtype;
                 if (hc_dispatch_packets(payload, payload_len,
@@ -556,6 +630,7 @@ int sd_hc_dns_recv(sd_hc_dns *dns, uint8_t *packet, size_t packet_cap,
                     break;
                 }
             } else {
+                atomic_fetch_add(&dns->empty_responses, 1u);
                 free(payload);
             }
         }
@@ -563,6 +638,25 @@ int sd_hc_dns_recv(sd_hc_dns *dns, uint8_t *packet, size_t packet_cap,
 
     pthread_mutex_unlock(&dns->recv_lock);
     return rc;
+}
+
+int sd_hc_dns_get_metrics(const sd_hc_dns *dns,
+                          sd_hc_dns_metrics *metrics) {
+    if (!dns || !metrics) return -1;
+    metrics->queries_sent = atomic_load(&dns->queries_sent);
+    metrics->query_bytes_sent = atomic_load(&dns->query_bytes_sent);
+    metrics->dns_responses = atomic_load(&dns->dns_responses);
+    metrics->dns_response_bytes = atomic_load(&dns->dns_response_bytes);
+    metrics->decoded_payload_bytes = atomic_load(&dns->decoded_payload_bytes);
+    metrics->matching_kcp_pushes = atomic_load(&dns->matching_kcp_pushes);
+    metrics->matching_kcp_ack_only = atomic_load(&dns->matching_kcp_ack_only);
+    metrics->unmatched_payloads = atomic_load(&dns->unmatched_payloads);
+    metrics->empty_responses = atomic_load(&dns->empty_responses);
+    metrics->truncated_responses = atomic_load(&dns->truncated_responses);
+    metrics->malformed_responses = atomic_load(&dns->malformed_responses);
+    metrics->dns_errors = atomic_load(&dns->dns_errors);
+    metrics->queue_drops = atomic_load(&dns->queue_drops);
+    return 0;
 }
 
 int sd_hc_dns_client_id(const sd_hc_dns *dns, uint8_t out[HC_CLIENT_ID_LEN]) {
