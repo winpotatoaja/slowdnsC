@@ -29,6 +29,7 @@ SERIAL=""
 PROCESS_MONITOR_PID=""
 NOISE_INSTRUMENT_PID=""
 NOISE_MODE_INSTRUMENT="${ENGINEB_NOISE_MODE_INSTRUMENT:-false}"
+NOISE_MODE_PARENT_CHILD_GATING="${ENGINEB_NOISE_MODE_PARENT_CHILD_GATING:-false}"
 NOISE_MODE_SKIP_REASON=""
 FRIDA_SERVER_REMOTE="/data/local/tmp/frida-server"
 POSTMORTEM_COLLECTED=false
@@ -169,16 +170,23 @@ start_noise_mode_observer() {
   local host_log="$OUT_DIR/noise-mode-instrumentation-host.log"
   local events_file="$OUT_DIR/noise-mode-observation.jsonl"
   local parent_pid
-  # The app launches libdnstt.so as a separate native child process. Attach
-  # to the app parent before Connect so the Frida controller can child-gate
-  # the native helper before its Noise branch executes; process polling stays
-  # only as a fallback for an already-running helper.
-  parent_pid="$(adb_bounded 10 shell pidof com.oneftunnel.app 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)"
-  if [[ ! "$parent_pid" =~ ^[0-9]+$ ]]; then
-    echo "::warning::Could not resolve the live 1FTunnel PID for the Noise observer."
-    return 1
+  local -a parent_args=()
+  # Device-level spawn-gating and the 50 ms process-poll fallback remain
+  # active in both modes. Parent attach + session child-gating is optional:
+  # this A/B isolates that one instrumentation path from the app launch.
+  if [[ "$NOISE_MODE_PARENT_CHILD_GATING" == "true" ]]; then
+    parent_pid="$(adb_bounded 10 shell pidof com.oneftunnel.app 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)"
+    if [[ ! "$parent_pid" =~ ^[0-9]+$ ]]; then
+      echo "::warning::Could not resolve the live 1FTunnel PID for the Noise observer."
+      return 1
+    fi
+    echo "noise_mode_parent_app_pid=$parent_pid"
+    parent_args=(--parent-pid "$parent_pid")
+    echo "noise_mode_parent_child_gating=true"
+  else
+    echo "noise_mode_parent_app_attach=false"
+    echo "noise_mode_parent_child_gating=false"
   fi
-  echo "noise_mode_parent_app_pid=$parent_pid"
 
   if ! : > "$status_file"; then
     echo "::warning::Could not create Noise observer status file; skipping observer."
@@ -186,7 +194,7 @@ start_noise_mode_observer() {
   fi
   "$FRIDA_PYTHON_PATH" .github/scripts/engineb-noise-mode-instrument.py \
     --endpoint 127.0.0.1:27042 \
-    --parent-pid "$parent_pid" \
+    "${parent_args[@]}" \
     --js-path .github/scripts/engineb-noise-mode-hook.js \
     --library-file "$OUT_DIR/libdnstt-arm64.so" \
     --output "$events_file" \
@@ -2318,8 +2326,8 @@ PY
   echo "pre_connect_log_capture=from_home_snapshot"
 fi
 
-# The Frida observer attaches to the main app process and watches for
-# libdnstt.so to be loaded there when the connection starts.
+# The Frida observer keeps device-level spawn-gating and repeated process
+# polling active. Parent app attach/session child-gating is controlled separately.
 # /proc monitor is needed only when the optional exact-key C probe is requested.
 if [[ "${ENGINEB_CAPTURE_NATIVE_PROCESS_METADATA:-false}" == "true" ]]; then
   start_native_process_monitor
