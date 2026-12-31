@@ -105,6 +105,21 @@ Acceptance: strict and sanitizer builds pass; the live executor demonstrates rep
 
 ### EA-3 — Single-session adaptive selector
 
+Status: **exact-key cache-backed profile selection and process-lifetime pinning PASS on [Run #52996147638](https://github.com/winpotatoaja/slowdnsC/actions/runs/52996147638), including ASan/UBSan. Full remote-session stability and reconnect behavior remain pending.**
+
+Implemented and validated:
+- Production CLI accepts optional `-calibration-cache FILE`.
+- At process startup, the runtime requires a fresh exact-key cache and complete coverage of every measurable candidate in the requested QTYPE/EDNS/QNAME matrix.
+- The runtime applies the same reliability/goodput/latency/integrity score gates as the calibration tool; only profiles containing authenticated Noise NK + matching active-conversation KCP PUSH samples can rank.
+- A selected QTYPE + EDNS + QNAME profile is pinned for the entire process lifetime, including reconnect attempts. It is not periodically rotated.
+- Missing, stale, corrupt, mismatched, partial or below-threshold cache data falls back to the requested fixed profile or legacy AUTO path.
+- Runtime integration verified a complete NS cache selecting a single profile in the production `slowdns` executable; strict build and ASan/UBSan passed.
+
+Remaining:
+- Run a full session against an independently compatible external Engine A server and prove stable bidirectional application traffic.
+- Verify reconnect after a real session failure continues using the same pinned profile and never re-ranks until process restart.
+- Validate cache miss/stale/corrupt fallback at the production runtime boundary, not only in cache unit tests.
+
 - Extend the legacy AUTO state machine to rank only measured, server-compatible candidates.
 - Lock on a decoded packet containing a matching KCP PUSH for the expected conversation.
 - Preserve the selected QTYPE + EDNS + QNAME budget for the lifetime of the session.
