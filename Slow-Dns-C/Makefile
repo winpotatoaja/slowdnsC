@@ -49,17 +49,22 @@ build/engineb-xq-probe: src/engineb_xq_probe.c src/engineb_xq_session.c src/xq_t
 	$(CC) -Iinclude -Ivendor/kcp $(CFLAGS) -Wno-unused-parameter -Werror src/engineb_xq_probe.c src/engineb_xq_session.c src/xq_tunnel.c src/xq_packet.c src/xq_receiver.c src/xq_sender.c src/xq_paths.c src/xq_upload_window.c src/xq_record_type.c src/xq_carrier.c src/xq_qname.c src/xq_dns_query.c src/xq_dns_response.c src/noise.c src/blake2s.c src/smux_session.c src/smux_v2.c src/noise_kcp.c src/kcp_tunnel.c src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c vendor/kcp/ikcp.c -lcrypto -lpthread -o $@
 
 # Engine A bounded calibration planner and scorer; host-only, not linked into slowdns.
-enginea-test: build/test_enginea_calibration build/test_enginea_probe build/test_enginea_probe_positive
+enginea-test: build/test_enginea_calibration build/test_enginea_cache build/test_enginea_probe build/test_enginea_probe_positive
 	./build/test_enginea_calibration
+	./build/test_enginea_cache
 
 build/test_enginea_calibration: src/enginea_calibration.c src/httpcustom.c src/carrier_registry.c tests/test_enginea_calibration.c include/enginea_calibration.h include/httpcustom.h include/carrier_registry.h | build
 	$(CC) -Iinclude $(CFLAGS) -Werror src/enginea_calibration.c src/httpcustom.c src/carrier_registry.c tests/test_enginea_calibration.c -o $@
 
+# Persistent Engine A calibration cache; independent binary format and atomic writer.
+build/test_enginea_cache: src/enginea_cache.c src/enginea_calibration.c src/httpcustom.c src/carrier_registry.c tests/test_enginea_cache.c include/enginea_cache.h include/enginea_calibration.h include/httpcustom.h include/carrier_registry.h | build
+	$(CC) -Iinclude $(CFLAGS) -Werror src/enginea_cache.c src/enginea_calibration.c src/httpcustom.c src/carrier_registry.c tests/test_enginea_cache.c -lcrypto -o $@
+
 # Standalone calibration CLI; separate from the normal production slowdns binary.
 enginea-calibrate: build/slowdns-enginea-calibrate
 
-build/slowdns-enginea-calibrate: src/enginea_calibrate_main.c src/enginea_probe.c src/enginea_calibration.c src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c src/kcp_tunnel.c src/noise_kcp.c src/noise.c src/blake2s.c vendor/kcp/ikcp.c include/enginea_probe.h include/enginea_calibration.h include/noise_kcp.h include/kcp_tunnel.h include/httpcustom_udp.h vendor/kcp/ikcp.h | build
-	$(CC) -Iinclude -Ivendor/kcp $(CFLAGS) -Wno-unused-parameter -Werror src/enginea_calibrate_main.c src/enginea_probe.c src/enginea_calibration.c src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c src/kcp_tunnel.c src/noise_kcp.c src/noise.c src/blake2s.c vendor/kcp/ikcp.c -lcrypto -lpthread -o $@
+build/slowdns-enginea-calibrate: src/enginea_calibrate_main.c src/enginea_probe.c src/enginea_cache.c src/enginea_calibration.c src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c src/kcp_tunnel.c src/noise_kcp.c src/noise.c src/blake2s.c vendor/kcp/ikcp.c include/enginea_probe.h include/enginea_cache.h include/enginea_calibration.h include/noise_kcp.h include/kcp_tunnel.h include/httpcustom_udp.h vendor/kcp/ikcp.h | build
+	$(CC) -Iinclude -Ivendor/kcp $(CFLAGS) -Wno-unused-parameter -Werror src/enginea_calibrate_main.c src/enginea_probe.c src/enginea_cache.c src/enginea_calibration.c src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c src/kcp_tunnel.c src/noise_kcp.c src/noise.c src/blake2s.c vendor/kcp/ikcp.c -lcrypto -lpthread -o $@
 
 # Positive integration client used with the independent Go KCP/Noise NK responder.
 build/test_enginea_probe_positive: src/enginea_probe.c src/enginea_calibration.c src/httpcustom.c src/carrier_registry.c src/httpcustom_udp.c src/kcp_tunnel.c src/noise_kcp.c src/noise.c src/blake2s.c vendor/kcp/ikcp.c tests/test_enginea_probe_positive.c include/enginea_probe.h include/enginea_calibration.h include/noise_kcp.h include/kcp_tunnel.h include/httpcustom_udp.h vendor/kcp/ikcp.h | build
