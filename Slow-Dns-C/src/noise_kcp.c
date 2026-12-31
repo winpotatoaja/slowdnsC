@@ -103,6 +103,64 @@ sd_noise_kcp *sd_noise_kcp_open_cancellable_profile(
     return conn;
 }
 
+int sd_noise_kcp_probe_cancellable_profile(
+    const char *resolver, const char *domain,
+    const uint8_t server_pubkey[32], uint32_t kcp_conv,
+    uint16_t qtype, uint16_t edns_udp_size, uint16_t qname_wire_budget,
+    int kcp_window, uint64_t handshake_timeout_ms,
+    const volatile sig_atomic_t *stop_flag,
+    sd_noise_kcp_probe_metrics *metrics) {
+    sd_noise_kcp *conn = NULL;
+    sd_io io;
+    uint64_t started;
+    int handshake_rc = -1;
+
+    if (!resolver || !domain || !server_pubkey || !kcp_conv || !metrics)
+        return -1;
+    memset(metrics, 0, sizeof(*metrics));
+    started = monotonic_ms();
+
+    conn = calloc(1, sizeof(*conn));
+    if (!conn) return -1;
+    conn->tunnel = sd_kcp_tunnel_open_profile(
+        resolver, domain, kcp_conv, qtype, edns_udp_size,
+        qname_wire_budget, kcp_window);
+    if (!conn->tunnel) goto done;
+
+    conn->stop_flag = stop_flag;
+    if (handshake_timeout_ms) {
+        uint64_t now = monotonic_ms();
+        if (handshake_timeout_ms > UINT64_MAX - now) {
+            errno = EOVERFLOW;
+            goto done;
+        }
+        conn->handshake_deadline_ms = now + handshake_timeout_ms;
+    }
+
+    io.ctx = conn;
+    io.read = tunnel_read;
+    io.write = tunnel_write;
+    handshake_rc = sd_noise_client_handshake(
+        &conn->noise, &io, server_pubkey);
+    metrics->noise_handshake_succeeded = handshake_rc == 0;
+    if (handshake_rc == 0) conn->noise_ready = 1;
+
+done:
+    if (conn && conn->tunnel) {
+        (void)sd_kcp_tunnel_get_metrics(conn->tunnel, &metrics->tunnel);
+        sd_kcp_tunnel_close(conn->tunnel);
+        conn->tunnel = NULL;
+    }
+    if (conn) {
+        if (conn->noise_ready) sd_noise_clear(&conn->noise);
+        OPENSSL_cleanse(conn, sizeof(*conn));
+        free(conn);
+    }
+    metrics->elapsed_ms = monotonic_ms() - started;
+    if (metrics->elapsed_ms == 0) metrics->elapsed_ms = 1;
+    return handshake_rc == 0 ? 0 : -1;
+}
+
 sd_noise_kcp *sd_noise_kcp_open_cancellable_qtype(
     const char *resolver, const char *domain, const uint8_t server_pubkey[32],
     uint32_t kcp_conv, uint16_t qtype, int kcp_window,
