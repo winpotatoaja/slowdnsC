@@ -8,8 +8,7 @@ int ea_calibration_qtype_supported(uint16_t qtype) {
     return qtype != HC_QTYPE_AUTO && hc_carrier_is_supported(qtype);
 }
 
-static int value_is_unique_u16(const uint16_t *values, size_t count,
-                               size_t index) {
+static int value_is_unique_u16(const uint16_t *values, size_t index) {
     size_t i;
     for (i = 0; i < index; ++i)
         if (values[i] == values[index]) return 0;
@@ -37,18 +36,18 @@ int ea_probe_plan_init(ea_probe_plan *plan,
 
     for (i = 0; i < qtype_count; ++i) {
         if (!ea_calibration_qtype_supported(qtypes[i]) ||
-            !value_is_unique_u16(qtypes, qtype_count, i))
+            !value_is_unique_u16(qtypes, i))
             return -1;
     }
     for (i = 0; i < edns_count; ++i) {
         if (!hc_edns_udp_size_is_valid(edns_sizes[i]) ||
-            !value_is_unique_u16(edns_sizes, edns_count, i))
+            !value_is_unique_u16(edns_sizes, i))
             return -1;
     }
     for (i = 0; i < qname_count; ++i) {
         if (qname_budgets[i] == 0 ||
             qname_budgets[i] > 255u ||
-            !value_is_unique_u16(qname_budgets, qname_count, i))
+            !value_is_unique_u16(qname_budgets, i))
             return -1;
     }
 
@@ -405,7 +404,7 @@ int ea_calibration_rank(const ea_candidate_stats *candidates,
     if (weight_sum != 10000u) return -1;
     for (i = 0; i < allowed_count; ++i) {
         if (!ea_calibration_qtype_supported(allowed_qtypes[i]) ||
-            !value_is_unique_u16(allowed_qtypes, allowed_count, i))
+            !value_is_unique_u16(allowed_qtypes, i))
             return -1;
     }
     *out_count = 0;
