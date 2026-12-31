@@ -14,7 +14,7 @@ output="$(./build/slowdns-enginea-calibrate \
     ns.test.example.com)"
 
 printf '%s\n' "$output" | grep -q '^cache=hit profiles=1 '
-printf '%s\n' "$output" | grep -q '^NS,1232,128,0,cache-hit,'
+printf '%s\n' "$output" | grep -q '^# cache-hit qtype=NS edns=1232 qname=128 '
 printf '%s\n' "$output" | grep -q '^NS edns=1232 qname=128 '
 if printf '%s\n' "$output" | grep -q '^cache=saved'; then
     echo "cache hit must not refresh the saved timestamp or TTL" >&2
