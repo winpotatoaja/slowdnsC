@@ -94,7 +94,7 @@ DNSPacketConn.writeShortTXTQuery
 
 The branch is controlled by a flag stored on the connection state. This proves that the short-TXT writer can choose between a base short-query builder and an extended-query builder. Both ultimately share `writeSTWire`; the two builders are not the same wire layout.
 
-The receive side has a distinct `DNSPacketConn.receiveShortTXT` routine. It invokes `observeSTQueryReply` before completing the short-record response path. This does not, by itself, establish all the response acceptance rules.
+The receive side has a distinct `DNSPacketConn.receiveShortTXT` routine. It first requires a DNS response (QR bit set) and exactly one DNS question. It then parses the short-query metadata, verifies the DNS transaction ID against the outstanding request, and passes the answer RR list through `dns.DecodeAnswers`. That helper performs owner-name consistency checks through `dns.samePayloadOwner` before dispatching RDATA through `dns.DecodePayload`. After successful decode, `receiveShortTXT` invokes `observeSTQueryReply`. The exact accepted answer RR combinations, complete RDATA field semantics and fragment reassembly acceptance rules still need to be documented.
 
 ### 3.2 Extended-ST query format — directly observed
 
@@ -106,7 +106,7 @@ The extended query builder and parser establish the following:
 - The first QNAME label is a special marker/encoded segment. The encoded stream is split into DNS labels; label lengths are checked against the DNS 63-octet label bound.
 - The encoded stream uses Go's Base32 encoding path. The query writer's observed path emits lowercase, unpadded Base32 labels.
 - If the EDNS parameter is nonzero, the builder appends an OPT record: root owner name, TYPE 41, CLASS set to the requested UDP payload size, zero TTL/extended flags and RDLENGTH zero. When the parameter is zero, the OPT record is omitted.
-- `ParseExtendedQuery` first calls `IsExtendedQuery`, then checks the DNS name/label structure and total wire-name bounds. It decodes into a buffer capped at **158 bytes** and accepts decoded lengths from **13 through 158 bytes**.
+- `ParseExtendedQuery` first calls `IsExtendedQuery`, then checks the DNS name/label structure and total wire-name bounds. It decodes into a buffer capped at **158 bytes** and accepts decoded lengths from **13 through 158 bytes**. Its guard on the additional-section path accepts an absent optional record or checks the present first entry for TYPE 41 and cleared high TTL flag bits; this does not prove every OPT validation rule or multi-record additional-section behavior.
 - The decoded extended envelope has a **13-byte header** followed by the remaining payload. The parser preserves bytes 0–7 as an opaque 8-byte field; reads bytes 8–9 and 10–11 as two big-endian 16-bit values; splits byte 12 into its high and low nibbles; and exposes bytes from offset 13 onward as payload. The meanings of those fields have not yet been established.
 - The parser also calls a separate incoming-fragment validation routine with a size argument of 256. The internal fragment-count/index rules and the precise meaning of that size parameter are still being traced.
 
@@ -130,7 +130,7 @@ This establishes a short-TXT envelope with the same 13-byte field grouping as th
 
 - `writeSTWire` is called by both the base short-TXT and extended-ST builder paths. When its probe-evidence tracking flag is enabled, it records send metadata through `shortTXTProbeEvidence.sent`, then delegates the actual write through a connection writer callback.
 - The send-evidence routine stores a tuple of three 16-bit values and one 64-bit value in a bounded ring of 64 slots. The exact semantic names of the three 16-bit values are not established from the wrapper disassembly alone.
-- `receiveShortTXT` invokes `observeSTQueryReply`. That routine aggregates lengths across returned record objects and passes the aggregate plus the same three 16-bit tuple fields to `shortTXTProbeEvidence.acknowledged`.
+- `receiveShortTXT` invokes `observeSTQueryReply` only after response parsing and payload decoding. That routine aggregates lengths across returned record objects and passes the aggregate plus the same three 16-bit tuple fields to `shortTXTProbeEvidence.acknowledged`.
 - The acknowledgment routine matches all three 16-bit fields and the 64-bit value against a stored slot, updates a maximum acknowledgment metric, and clears the matched slot. This is a correlation/measurement mechanism, not proof that the 13-byte wire header itself is an authentication tag.
 - `shortTXTCalibrationProof` obtains a lock on the evidence structure, reads two 64-bit measurement fields beginning at offset 0x410, and caps one returned value at 512. Its inspected body does not reveal a cryptographic challenge/response construction. The word “Proof” in the symbol name must not be interpreted as a cryptographic proof without further call-site evidence.
 
@@ -170,7 +170,7 @@ The current artifacts do not establish any of the following:
 | Numeric RR/QTYPE | No verified DNS TYPE code or mapping for ST is present in the preserved evidence. |
 | `writeSTWire` | No argument/body bytes, field order, length prefix, endianness, padding, authentication tag or return conditions. |
 | `writeExtendedSTQuery` | No query envelope, QTYPE, owner-name rule, OPT behavior, EDNS size, or difference from the conventional TXT query. |
-| `observeSTQueryReply` | No exact response validation, transaction correlation, tier classification, or acceptance rule. |
+| `observeSTQueryReply` | The call is reached after DNS response/question checks, transaction-ID matching, answer-owner checks and payload decoding; the exact per-RR acceptance and fragment acknowledgment rules are still unknown. |
 | `shortTXTCalibrationProof` | No proof format, challenge/response sequence, cryptographic input, or definition of “proof”. |
 | `startAuthenticatedShortTXTPolling` | No polling payload, authentication field, interval, retry policy, or rule for when this mode begins. |
 | `calibrateShortRecordPair` | No definition of the “pair”, candidate space, or how its result is applied to a session. |
