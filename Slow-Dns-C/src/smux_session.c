@@ -589,9 +589,10 @@ fail:
     return NULL;
 }
 
-sd_smux_session *sd_smux_session_open_cancellable_qtype(
+sd_smux_session *sd_smux_session_open_cancellable_profile(
     const char *resolver, const char *domain, const uint8_t pubkey[32],
-    uint32_t conv, uint16_t qtype, int kcp_window,
+    uint32_t conv, uint16_t qtype, uint16_t edns_udp_size,
+    uint16_t qname_wire_budget, int kcp_window,
     uint64_t handshake_timeout_ms,
     const volatile sig_atomic_t *stop_flag) {
     static const sd_smux_transport_ops ops = {
@@ -600,12 +601,23 @@ sd_smux_session *sd_smux_session_open_cancellable_qtype(
         noise_kcp_transport_shutdown,
         noise_kcp_transport_close
     };
-    sd_noise_kcp *transport = sd_noise_kcp_open_cancellable_qtype(
-        resolver, domain, pubkey, conv, qtype, kcp_window,
-        handshake_timeout_ms, stop_flag);
+    sd_noise_kcp *transport = sd_noise_kcp_open_cancellable_profile(
+        resolver, domain, pubkey, conv, qtype, edns_udp_size,
+        qname_wire_budget, kcp_window, handshake_timeout_ms, stop_flag);
     if (transport == NULL) return NULL;
     return sd_smux_session_open_transport(
         transport, &ops, sd_noise_kcp_conv(transport));
+}
+
+sd_smux_session *sd_smux_session_open_cancellable_qtype(
+    const char *resolver, const char *domain, const uint8_t pubkey[32],
+    uint32_t conv, uint16_t qtype, int kcp_window,
+    uint64_t handshake_timeout_ms,
+    const volatile sig_atomic_t *stop_flag) {
+    return sd_smux_session_open_cancellable_profile(
+        resolver, domain, pubkey, conv, qtype,
+        HC_EDNS_DEFAULT_UDP_SIZE, HC_QNAME_DEFAULT_WIRE_BUDGET,
+        kcp_window, handshake_timeout_ms, stop_flag);
 }
 
 sd_smux_session *sd_smux_session_open_cancellable(
