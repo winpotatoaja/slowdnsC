@@ -297,20 +297,20 @@ int main(int argc, char **argv) {
                                       &cached_count, &cached_created,
                                       &cached_ttl);
         if (cache_rc == 1) {
-            printf("cache=hit entries=%zu created_at=%llu ttl_sec=%u\\n",
+            printf("cache=hit entries=%zu created_at=%llu ttl_sec=%u\n",
                    cached_count, (unsigned long long)cached_created,
                    cached_ttl);
         } else {
             if (cache_rc < 0)
-                fprintf(stderr, "Engine A cache read failed; recalibrating: %s\\n",
+                fprintf(stderr, "Engine A cache read failed; recalibrating: %s\n",
                         strerror(errno));
             else
-                printf("cache=miss\\n");
+                printf("cache=miss\n");
             cached_count = 0;
         }
     }
 
-    printf("Engine A calibration: resolver=%s domain=%s qtypes=%zu edns=%zu qname=%zu attempts=%lu timeout_ms=%lu\\n",
+    printf("Engine A calibration: resolver=%s domain=%s qtypes=%zu edns=%zu qname=%zu attempts=%lu timeout_ms=%lu\n",
            resolver, domain, qtype_count, edns_count, qname_count,
            attempts, timeout_ms);
     printf("qtype,edns_size,qname_budget,sample,outcome,latency_ms,dns_queries,retransmissions,response_bytes,decoded_bytes\n");
@@ -347,7 +347,7 @@ int main(int argc, char **argv) {
                             break;
                         }
                         candidates[candidate_count++] = cached[cached_index];
-                        printf("%s,%u,%u,0,cache-hit,%llu,%llu,%llu,%llu,%llu\\n",
+                        printf("%s,%u,%u,0,cache-hit,%llu,%llu,%llu,%llu,%llu\n",
                                hc_qtype_name(spec.qtype),
                                (unsigned)spec.edns_udp_size,
                                (unsigned)spec.qname_wire_budget,
@@ -418,10 +418,10 @@ int main(int argc, char **argv) {
                                       (uint64_t)saved_at,
                                       (uint32_t)cache_ttl_seconds,
                                       candidates, candidate_count) != 0) {
-            fprintf(stderr, "Engine A cache write failed: %s\\n",
+            fprintf(stderr, "Engine A cache write failed: %s\n",
                     strerror(errno));
         } else {
-            printf("cache=saved entries=%zu ttl_sec=%lu\\n",
+            printf("cache=saved entries=%zu ttl_sec=%lu\n",
                    candidate_count, cache_ttl_seconds);
         }
     }
