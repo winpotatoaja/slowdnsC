@@ -11,6 +11,10 @@ static void p16(uint8_t *p, uint16_t v) {
     p[1] = (uint8_t)v;
 }
 
+static uint16_t g16(const uint8_t *p) {
+    return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
+}
+
 static void p32(uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)(v >> 24);
     p[1] = (uint8_t)(v >> 16);
@@ -214,6 +218,7 @@ int main(void) {
     size_t selected_len = 0;
     int is_replay = 0;
     uint16_t parsed_qtype;
+    uint16_t advertised_udp_size = 0;
 
     assert(hc_encode_frame(id, packet, sizeof(packet), pad, sizeof(pad),
                            frame, sizeof(frame), &frame_len) == 0);
@@ -272,6 +277,21 @@ int main(void) {
     assert(hc_build_query(id, packet, sizeof(packet), "ns.test.example.com",
                           HC_QTYPE_NS, query, sizeof(query), &query_len) == 0);
     assert(query_len > 40 && query[5] == 1 && query[11] == 1);
+    assert(g16(query + query_len - 8u) == HC_EDNS_DEFAULT_UDP_SIZE);
+    assert(hc_build_query_ex(id, packet, sizeof(packet), "ns.test.example.com",
+                             HC_QTYPE_NS, 1232u, query, sizeof(query),
+                             &query_len) == 0);
+    assert(query[11] == 1 && g16(query + query_len - 8u) == 1232u);
+    assert(hc_build_query_ex(id, packet, sizeof(packet), "ns.test.example.com",
+                             HC_QTYPE_NS, HC_EDNS_DISABLED_UDP_SIZE,
+                             query, sizeof(query), &query_len) == 0);
+    assert(query[11] == 0);
+    assert(hc_build_query_ex(id, packet, sizeof(packet), "ns.test.example.com",
+                             HC_QTYPE_NS, 511u, query, sizeof(query),
+                             &query_len) != 0);
+    assert(hc_build_query_ex(id, packet, sizeof(packet), "ns.test.example.com",
+                             HC_QTYPE_NS, 4097u, query, sizeof(query),
+                             &query_len) != 0);
     for (i = 0; i < sizeof(carrier_types) / sizeof(carrier_types[0]); ++i) {
         assert(hc_build_query(id, packet, sizeof(packet), "ns.test.example.com",
                               carrier_types[i], query, sizeof(query),
@@ -315,6 +335,43 @@ int main(void) {
         free(decoded);
         decoded = NULL;
         decoded_len = 0;
+    }
+
+    dns_len = carrier_response(dns, sizeof(dns), HC_QTYPE_NS,
+                               carrier_payload, sizeof(carrier_payload) - 1u);
+    assert(hc_response_is_truncated(dns, dns_len) == 0);
+    assert(hc_response_edns_udp_size(dns, dns_len,
+                                     &advertised_udp_size) == 0);
+    assert(advertised_udp_size == 0);
+    dns[2] |= 0x02u; /* TC: do not accept a partial carrier answer. */
+    assert(hc_response_is_truncated(dns, dns_len) == 1);
+    assert(hc_decode_response(dns, dns_len, "example.com", HC_QTYPE_NS,
+                              &decoded, &decoded_len) == 0);
+    assert(decoded == NULL && decoded_len == 0);
+    dns[2] &= (uint8_t)~0x02u;
+    assert(hc_response_is_truncated(NULL, 0) == -1);
+
+    /* A valid root-owned OPT in Additional advertises the peer's UDP size. */
+    dns[dns_len++] = 0;
+    p16(dns + dns_len, 41u); dns_len += 2;
+    p16(dns + dns_len, 1232u); dns_len += 2;
+    memset(dns + dns_len, 0, 4); dns_len += 4;
+    p16(dns + dns_len, 0); dns_len += 2;
+    p16(dns + 10, 1);
+    assert(hc_response_edns_udp_size(dns, dns_len,
+                                     &advertised_udp_size) == 1);
+    assert(advertised_udp_size == 1232u);
+    {
+        uint8_t malformed[sizeof(dns)];
+        memcpy(malformed, dns, dns_len);
+        p16(malformed + dns_len - 2u, 4u); /* OPT RDLENGTH exceeds the wire. */
+        assert(hc_response_edns_udp_size(malformed, dns_len,
+                                         &advertised_udp_size) == -1);
+        memcpy(malformed, dns, dns_len);
+        memcpy(malformed + dns_len, dns + dns_len - 11u, 11u);
+        p16(malformed + 10, 2u); /* Duplicate OPT records are invalid. */
+        assert(hc_response_edns_udp_size(malformed, dns_len + 11u,
+                                         &advertised_udp_size) == -1);
     }
 
     assert(hc_dispatch_packets(joined, sizeof(joined), capcb, &bytes) == 0);
