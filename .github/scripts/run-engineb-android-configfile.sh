@@ -232,10 +232,21 @@ start_noise_mode_observer() {
   local host_log="$OUT_DIR/noise-mode-instrumentation-host.log"
   local events_file="$OUT_DIR/noise-mode-observation.jsonl"
   local parent_pid
-  local -a parent_args=()
+  # Keep the observer argument vector non-empty before expanding it. On the
+  # macOS runner's Bash 3.2, expanding an empty array under "set -u" aborts
+  # the helper with "parent_args[@]: unbound variable" before Frida starts.
+  local -a observer_args
+  observer_args=(
+    --endpoint 127.0.0.1:27042
+    --js-path .github/scripts/engineb-noise-mode-hook.js
+    --library-file "$OUT_DIR/libdnstt-arm64.so"
+    --output "$events_file"
+    --status "$status_file"
+    --timeout-seconds 240
+  )
   # Device-level spawn-gating and the 50 ms process-poll fallback remain
-  # active in both modes. Parent attach + session child-gating is optional:
-  # this A/B isolates that one instrumentation path from the app launch.
+  # active in both modes. Parent attach + session child-gating is enabled for
+  # this final observation so the native child can be caught at creation.
   if [[ "$NOISE_MODE_PARENT_CHILD_GATING" == "true" ]]; then
     parent_pid="$(adb_bounded 10 shell pidof com.oneftunnel.app 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)"
     if [[ ! "$parent_pid" =~ ^[0-9]+$ ]]; then
@@ -243,7 +254,7 @@ start_noise_mode_observer() {
       return 1
     fi
     echo "noise_mode_parent_app_pid=$parent_pid"
-    parent_args=(--parent-pid "$parent_pid")
+    observer_args+=(--parent-pid "$parent_pid")
     echo "noise_mode_parent_child_gating=true"
   else
     echo "noise_mode_parent_app_attach=false"
@@ -255,13 +266,7 @@ start_noise_mode_observer() {
     return 1
   fi
   "$FRIDA_PYTHON_PATH" .github/scripts/engineb-noise-mode-instrument.py \
-    --endpoint 127.0.0.1:27042 \
-    "${parent_args[@]}" \
-    --js-path .github/scripts/engineb-noise-mode-hook.js \
-    --library-file "$OUT_DIR/libdnstt-arm64.so" \
-    --output "$events_file" \
-    --status "$status_file" \
-    --timeout-seconds 240 > "$host_log" 2>&1 &
+    "${observer_args[@]}" > "$host_log" 2>&1 &
   NOISE_INSTRUMENT_PID=$!
   echo "noise_mode_observer_pid=$NOISE_INSTRUMENT_PID"
 
