@@ -63,9 +63,10 @@ static ssize_t tunnel_write(void *ctx, const void *buf, size_t len) {
     return sd_kcp_tunnel_write(conn->tunnel, buf, len, -1);
 }
 
-sd_noise_kcp *sd_noise_kcp_open_cancellable_qtype(
+sd_noise_kcp *sd_noise_kcp_open_cancellable_profile(
     const char *resolver, const char *domain, const uint8_t server_pubkey[32],
-    uint32_t kcp_conv, uint16_t qtype, int kcp_window,
+    uint32_t kcp_conv, uint16_t qtype, uint16_t edns_udp_size,
+    uint16_t qname_wire_budget, int kcp_window,
     uint64_t handshake_timeout_ms,
     const volatile sig_atomic_t *stop_flag) {
     sd_noise_kcp *conn;
@@ -73,8 +74,9 @@ sd_noise_kcp *sd_noise_kcp_open_cancellable_qtype(
     if (!resolver || !domain || !server_pubkey || kcp_conv == 0) return NULL;
     conn = calloc(1, sizeof(*conn));
     if (!conn) return NULL;
-    conn->tunnel = sd_kcp_tunnel_open_qtype(resolver, domain, kcp_conv,
-                                             qtype, kcp_window);
+    conn->tunnel = sd_kcp_tunnel_open_profile(
+        resolver, domain, kcp_conv, qtype, edns_udp_size,
+        qname_wire_budget, kcp_window);
     if (!conn->tunnel) { free(conn); return NULL; }
     conn->stop_flag = stop_flag;
     if (handshake_timeout_ms) {
@@ -99,6 +101,17 @@ sd_noise_kcp *sd_noise_kcp_open_cancellable_qtype(
     conn->stop_flag = NULL;
     conn->noise_ready = 1;
     return conn;
+}
+
+sd_noise_kcp *sd_noise_kcp_open_cancellable_qtype(
+    const char *resolver, const char *domain, const uint8_t server_pubkey[32],
+    uint32_t kcp_conv, uint16_t qtype, int kcp_window,
+    uint64_t handshake_timeout_ms,
+    const volatile sig_atomic_t *stop_flag) {
+    return sd_noise_kcp_open_cancellable_profile(
+        resolver, domain, server_pubkey, kcp_conv, qtype,
+        HC_EDNS_DEFAULT_UDP_SIZE, HC_QNAME_DEFAULT_WIRE_BUDGET,
+        kcp_window, handshake_timeout_ms, stop_flag);
 }
 
 sd_noise_kcp *sd_noise_kcp_open_cancellable(
