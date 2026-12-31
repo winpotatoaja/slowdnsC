@@ -71,6 +71,79 @@ The preserved build report for the relevant arm64 native library records Go 1.26
 
 This supports the conclusion that the native implementation is based on a dnstt-style stack with additional local changes. It does not identify which changes implement short-TXT or ST.
 
+## 3. Function-level reverse engineering from the original native library
+
+The original `Engine-A.apkm` package was available in the conversation Library and was inspected locally. Its arm64 native library is a stripped AArch64 ELF, but the Go `.gopclntab` remains intact. The Go function table therefore provides real function addresses and source-file/line metadata; AArch64 disassembly was examined for the functions below. The original APKM and extracted native library are not committed to this repository.
+
+### 3.1 Short-TXT and extended-ST are separate builder paths
+
+The disassembly establishes this call relationship:
+
+```
+DNSPacketConn.writeShortTXTQuery
+  ├─ mode flag clear
+  │    └─ internal/shorttxt.buildBaseQuery
+  │          └─ internal/shorttxt.buildQuery
+  │                └─ DNSPacketConn.writeSTWire
+  └─ mode flag set
+       └─ DNSPacketConn.writeExtendedSTQuery
+             └─ internal/shorttxt.BuildExtendedQuery
+                   └─ internal/shorttxt.writeExtendedQuery
+             └─ DNSPacketConn.writeSTWire
+```
+
+The branch is controlled by a flag stored on the connection state. This proves that the short-TXT writer can choose between a base short-query builder and an extended-query builder. Both ultimately share `writeSTWire`; the two builders are not the same wire layout.
+
+The receive side has a distinct `DNSPacketConn.receiveShortTXT` routine. It invokes `observeSTQueryReply` before completing the short-record response path. This does not, by itself, establish all the response acceptance rules.
+
+### 3.2 Extended-ST query format — directly observed
+
+The extended query builder and parser establish the following:
+
+- The DNS question is **QTYPE TXT (16), QCLASS IN (1)**. Extended-ST is therefore not shown to be a new DNS QTYPE.
+- `IsExtendedQuery` requires exactly one question, QTYPE 16, a first QNAME label whose length is exactly **56 octets (0x38)**, and the expected tunnel-domain suffix.
+- The extended builder creates a DNS query with one question and the normal recursion-desired query flag.
+- The first QNAME label is a special marker/encoded segment. The encoded stream is split into DNS labels; label lengths are checked against the DNS 63-octet label bound.
+- The encoded stream uses Go's Base32 encoding path. The query writer's observed path emits lowercase, unpadded Base32 labels.
+- If the EDNS parameter is nonzero, the builder appends an OPT record: root owner name, TYPE 41, CLASS set to the requested UDP payload size, zero TTL/extended flags and RDLENGTH zero. When the parameter is zero, the OPT record is omitted.
+- `ParseExtendedQuery` first calls `IsExtendedQuery`, then checks the DNS name/label structure and total wire-name bounds. It decodes into a buffer capped at **158 bytes** and accepts decoded lengths from **13 through 158 bytes**.
+- The decoded extended envelope has a **13-byte header** followed by the remaining payload. The parser preserves bytes 0–7 as an opaque 8-byte field; reads bytes 8–9 and 10–11 as two big-endian 16-bit values; splits byte 12 into its high and low nibbles; and exposes bytes from offset 13 onward as payload. The meanings of those fields have not yet been established.
+- The parser also calls a separate incoming-fragment validation routine with a size argument of 256. The internal fragment-count/index rules and the precise meaning of that size parameter are still being traced.
+
+The observable extended query contract is thus: TXT question + 56-octet first label + Base32 QNAME carrier + optional EDNS(0) + decoded 13-byte envelope. It is not sufficient to implement an interoperable codec until the header field meanings, fragment semantics and response-side contract are established.
+
+### 3.3 Base short-TXT query format — directly observed
+
+The base short-TXT path is separate from the extended builder:
+
+- `writeShortTXTQuery` calls `buildBaseQuery`, which selects `buildQuery`, and then passes its output to the shared `writeSTWire`.
+- The base `IsQuery` predicate checks one DNS question, TXT QTYPE 16, a first label beginning with the ASCII byte `'1'`, and the configured domain suffix.
+- The base parser validates the question through `validQuestion`. That routine applies a QNAME wire-budget ceiling of **60 octets** on this path.
+- `decodeLabel` accepts encoded label lengths from 1 through **57 octets**. Its Base32 decoder lowercases ASCII A–Z, accepts only a–z and 2–7, and rejects other characters at this validation stage.
+- `parseQuery` decodes into a buffer capped at **35 bytes** and accepts decoded lengths from **13 through 35 bytes**.
+- The base short-query envelope also has a **13-byte header** followed by the remaining payload. The parser preserves bytes 0–7, reads two big-endian 16-bit values at offsets 8 and 10, and splits byte 12 into high and low nibbles. The resulting payload length is decoded length minus 13, so the current parser's absolute decoded-payload ceiling is 22 bytes.
+- The builder/parser also call packet-size/fragment validators. The base parser passes a size argument of 95 to `validIncomingForPacketSize`; the exact semantics of that value and the static fragment-size table remain under investigation.
+
+This establishes a short-TXT envelope with the same 13-byte field grouping as the extended parser but a smaller decoded record ceiling and a different QNAME identification rule. It does not prove that the two modes accept interchangeable payloads.
+
+### 3.4 Shared writer and acknowledgment evidence
+
+- `writeSTWire` is called by both the base short-TXT and extended-ST builder paths. When its probe-evidence tracking flag is enabled, it records send metadata through `shortTXTProbeEvidence.sent`, then delegates the actual write through a connection writer callback.
+- The send-evidence routine stores a tuple of three 16-bit values and one 64-bit value in a bounded ring of 64 slots. The exact semantic names of the three 16-bit values are not established from the wrapper disassembly alone.
+- `receiveShortTXT` invokes `observeSTQueryReply`. That routine aggregates lengths across returned record objects and passes the aggregate plus the same three 16-bit tuple fields to `shortTXTProbeEvidence.acknowledged`.
+- The acknowledgment routine matches all three 16-bit fields and the 64-bit value against a stored slot, updates a maximum acknowledgment metric, and clears the matched slot. This is a correlation/measurement mechanism, not proof that the 13-byte wire header itself is an authentication tag.
+- `shortTXTCalibrationProof` obtains a lock on the evidence structure, reads two 64-bit measurement fields beginning at offset 0x410, and caps one returned value at 512. Its inspected body does not reveal a cryptographic challenge/response construction. The word “Proof” in the symbol name must not be interpreted as a cryptographic proof without further call-site evidence.
+
+### 3.5 Private DNS type values in response-tier classification
+
+`calibrationResponseTier` compares the DNS type field with standard carrier values NS (2), CNAME (5), MX (15) and SRV (33), and with three private numeric values:
+
+- `0xFF10` (65296): the direct branch returns a tier value of 512.
+- `0xFF12` (65298): the branch maps to a tier value of 1232.
+- `0xFF0A` (65290): the branch maps to a tier value of 1232.
+
+This is direct evidence that the calibration response-tier classifier recognizes these numeric DNS type values. It does **not** establish which one corresponds to “ST”, short-TXT, extended-ST, or another capability. No private mapping is being added to the C carrier registry.
+
 ## 3. Conventional DNSTT baseline — known separately from Engine A extensions
 
 The public DNSTT protocol description documents a conventional carrier with these properties:
@@ -87,7 +160,7 @@ Sources:
 
 The public protocol description is a reference for the conventional DNSTT baseline only. Engine A's Go build metadata says its dnstt module was locally replaced with a development version. Therefore, the public description must not be used as proof that Engine A's short-TXT or extended-ST extension uses the same fields or framing.
 
-## 4. What is not established
+## 5. What is not established
 
 The current artifacts do not establish any of the following:
 
@@ -106,7 +179,7 @@ The current artifacts do not establish any of the following:
 
 The strings `ST`, `FT`, `RX`, `VX`, `TU`, `HC`, `BX`, and `LC` must not be converted into standard DNS QTYPE values by guesswork.
 
-## 5. Current implementation boundary
+## 6. Current implementation boundary
 
 The production C path retains the six tested conventional carriers: TXT, NS, CNAME, SRV, MX and NULL. EA-2 calibration and EA-3 cache-backed selection operate only over those six.
 
@@ -121,7 +194,7 @@ The following are intentionally out of scope until their wire contract is verifi
 
 No code path should report ST as supported based solely on the symbol names above.
 
-## 6. Evidence needed before implementation
+## 7. Evidence needed before implementation
 
 A defensible ST specification needs evidence from at least one of these sources:
 
@@ -132,7 +205,7 @@ A defensible ST specification needs evidence from at least one of these sources:
 
 For each discovered wire field, the record should include byte offset, width, endianness, allowed values, length bounds, authentication coverage, fragmentation/reassembly behavior and error handling. Query construction and response decoding should be independently tested.
 
-## 7. Next research tasks
+## 8. Next research tasks
 
 - Recover the original Engine A native library and relevant DEX bodies from the exact inspected package; the current repository contains only derived metadata.
 - Trace call sites around `writeExtendedSTQuery`, `writeSTWire`, `observeSTQueryReply`, `shortTXTCalibrationProof` and `startAuthenticatedShortTXTPolling`.
