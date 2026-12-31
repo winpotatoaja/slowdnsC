@@ -990,6 +990,79 @@ else
   echo "android_watchdog_timeout_runtime_applied=not_observed"
   echo "::warning::The stored Watchdog timeout was not confirmed in Watchdog's own update log."
 fi
+
+# Match Run #90's verified Android default network before starting 1FTunnel.
+# Run #90 had MOBILE[HSPA] as the active default; Run #112 selected WIFI even
+# though the emulator's mobile network was also connected. Disable Wi-Fi and
+# enable mobile data, then verify the active default from ConnectivityService.
+if ! adb_bounded 12 shell svc wifi disable > "$OUT_DIR/mobile-network-wifi-disable.txt" 2>&1; then
+  echo "::error::Could not disable Android Wi-Fi for the Run #90 network baseline."
+  exit 16
+fi
+if ! adb_bounded 12 shell svc data enable > "$OUT_DIR/mobile-network-data-enable.txt" 2>&1; then
+  echo "::error::Could not enable Android mobile data for the Run #90 network baseline."
+  exit 16
+fi
+
+MOBILE_DEFAULT_VERIFIED=false
+MOBILE_PREFLIGHT_RAW="$RUNNER_TEMP/mobile-network-connectivity.raw"
+for attempt in $(seq 1 30); do
+  if adb_bounded 15 shell dumpsys connectivity > "$MOBILE_PREFLIGHT_RAW" 2> "$OUT_DIR/mobile-network-connectivity.stderr"; then
+    if python3 - "$MOBILE_PREFLIGHT_RAW" "$OUT_DIR/mobile-network-preflight.txt" <<'PY'
+import re
+import sys
+
+raw = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+active = re.search(r"Active default network:\s*(\d+)", raw)
+if not active:
+    raise SystemExit(1)
+
+network_id = active.group(1)
+mobile_line = None
+for line in raw.splitlines():
+    if re.search(rf"NetworkAgentInfo\{{network\{{{re.escape(network_id)}\}}", line):
+        mobile_line = line
+        break
+
+if mobile_line is None or "ni{MOBILE[" not in mobile_line or " CONNECTED" not in mobile_line:
+    raise SystemExit(1)
+
+print(f"active_default_network={network_id}")
+print("default_network_transport=MOBILE")
+print("default_network_state=CONNECTED")
+match = re.search(r"ni\{(MOBILE\[[^]]+\] CONNECTED[^}]*)\}", mobile_line)
+if match:
+    print("default_network_info=" + match.group(1))
+with open(sys.argv[2], "w", encoding="utf-8") as output:
+    output.write("mobile_default_network_verified=true\n")
+    output.write(f"active_default_network={network_id}\n")
+    output.write("default_network_transport=MOBILE\n")
+    output.write("default_network_state=CONNECTED\n")
+    if match:
+        output.write("default_network_info=" + match.group(1) + "\n")
+PY
+    then
+      MOBILE_DEFAULT_VERIFIED=true
+      echo "mobile_default_network_verified=true attempt=$attempt"
+      break
+    fi
+  fi
+  sleep 2
+done
+WIFI_ON_VALUE="$(adb_bounded 10 shell settings get global wifi_on 2>/dev/null | tr -d '\r' || true)"
+echo "android_wifi_on_setting=$WIFI_ON_VALUE"
+if [[ "$MOBILE_DEFAULT_VERIFIED" != "true" ]]; then
+  echo "mobile_default_network_verified=false"
+  echo "default_network_preflight_failed=true" | tee "$OUT_DIR/mobile-network-preflight.txt"
+  exit 17
+fi
+if [[ "$WIFI_ON_VALUE" != "0" ]]; then
+  echo "::error::Android ConnectivityService selected MOBILE, but Wi-Fi radio-off could not be verified."
+  echo "android_wifi_disabled_verified=false"
+  exit 17
+fi
+echo "android_wifi_disabled_verified=true"
+
 {
   echo "serial=$SERIAL"
   echo "android_release=$(adb -s "$SERIAL" shell getprop ro.build.version.release | tr -d '\r')"
