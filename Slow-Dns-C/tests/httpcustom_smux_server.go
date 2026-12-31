@@ -2,6 +2,7 @@ package main
 
 import (
     "encoding/base32"
+    "encoding/binary"
     "errors"
     "fmt"
     "io"
@@ -17,6 +18,8 @@ import (
 )
 
 const zone = "ns.test.example.com"
+const testEDNSSize = 1232
+const testQnameWireBudget = 192
 const dnsIncomingQueueCapacity = 1 << 14
 const dnsTokenQueueCapacity = 1 << 18
 const streamCount = 5
@@ -82,13 +85,59 @@ func (c *dnsKCPPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
     if _, err = c.conn.WriteToUDP(wire, token.peer); err != nil { return 0, err }
     return len(p), nil
 }
+func validEngineAProfile(wire []byte) bool {
+    if len(wire) < 12 ||
+        binary.BigEndian.Uint16(wire[4:6]) != 1 ||
+        binary.BigEndian.Uint16(wire[6:8]) != 0 ||
+        binary.BigEndian.Uint16(wire[8:10]) != 0 ||
+        binary.BigEndian.Uint16(wire[10:12]) != 1 {
+        return false
+    }
+    offset := 12
+    qnameWireLength := 0
+    for {
+        if offset >= len(wire) {
+            return false
+        }
+        labelLength := int(wire[offset])
+        offset++
+        qnameWireLength++
+        if labelLength == 0 {
+            break
+        }
+        if labelLength > 63 || labelLength&0xc0 != 0 ||
+            offset+labelLength > len(wire) {
+            return false
+        }
+        qnameWireLength += labelLength
+        offset += labelLength
+    }
+    if qnameWireLength > testQnameWireBudget || offset+4+11 != len(wire) {
+        return false
+    }
+    if binary.BigEndian.Uint16(wire[offset:offset+2]) != 2 ||
+        binary.BigEndian.Uint16(wire[offset+2:offset+4]) != 1 {
+        return false
+    }
+    opt := offset + 4
+    return wire[opt] == 0 &&
+        binary.BigEndian.Uint16(wire[opt+1:opt+3]) == 41 &&
+        binary.BigEndian.Uint16(wire[opt+3:opt+5]) == testEDNSSize &&
+        binary.BigEndian.Uint32(wire[opt+5:opt+9]) == 0 &&
+        binary.BigEndian.Uint16(wire[opt+9:opt+11]) == 0
+}
+
 func (c *dnsKCPPacketConn) readDNS() {
     buf := make([]byte, 4096)
     zoneLabels := strings.Split(zone, ".")
     first := true
+    profileLogged := false
     for {
         n, peer, err := c.conn.ReadFromUDP(buf)
         if err != nil { select { case <-c.closed: return; default: return } }
+        if !validEngineAProfile(buf[:n]) {
+            continue
+        }
         request, err := dnsttdns.MessageFromWireFormat(buf[:n])
         if err != nil || len(request.Question) != 1 || request.Question[0].Type != 2 { continue }
         qname := request.Question[0].Name
@@ -102,6 +151,10 @@ func (c *dnsKCPPacketConn) readDNS() {
         for _, label := range qname[:len(qname)-len(zoneLabels)] { carrier = append(carrier, label...) }
         frame, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.ToUpper(string(carrier)))
         if err != nil || len(frame) < 9 { continue }
+        if !profileLogged {
+            fmt.Println("PROFILE_VALIDATED QTYPE=NS EDNS=1232 QNAME<=192")
+            profileLogged = true
+        }
         token := dnsToken{request: &request, peer: peer}
         marker := frame[8]
         select {
@@ -198,7 +251,7 @@ func main() {
     sess.SetACKNoDelay(true)
     sess.SetWriteDelay(false)
     sess.SetWindowSize(512, 512)
-    if !sess.SetMtu(130) { panic("KCP MTU 130 rejected") }
+    if !sess.SetMtu(92) { panic("KCP MTU 92 rejected") }
     fmt.Println("Go KCP session accepted")
     rw, err := dnoise.NewServer(sess, priv)
     if err != nil { panic(err) }
