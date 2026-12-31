@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "smux_session.h"
+#include "httpcustom.h"
 #include <assert.h>
 #include <errno.h>
 #include <pthread.h>
@@ -120,8 +121,9 @@ int main(int argc, char **argv) {
 
     assert(argc == 3);
     assert(unhex(argv[2], pubkey) == 0);
-    session = sd_smux_session_open(argv[1], "ns.test.example.com",
-                                   pubkey, 0x12345678u);
+    session = sd_smux_session_open_cancellable_profile(
+        argv[1], "ns.test.example.com", pubkey, 0x12345678u,
+        HC_QTYPE_NS, 1232u, 192u, 512, 60000u, NULL);
     assert(session != NULL);
     assert(sd_smux_session_conv(session) == 0x12345678u);
     errno = 0;
