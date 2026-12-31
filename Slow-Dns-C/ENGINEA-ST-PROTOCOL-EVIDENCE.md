@@ -331,7 +331,7 @@ Directly observed from the ARM64 disassembly:
 
 The function `stopUnansweredExtendedST` is called from `attemptRecord` immediately before `authenticateAutomatic`. It returns a callable stop handle; `attemptRecord` invokes that handle as soon as `authenticateAutomatic` returns.
 
-The helper constructs a `time.AfterFunc` timer. The computed delay is derived from a supplied duration divided by three and is capped at **2 seconds**; when the supplied duration is nonpositive, the helper substitutes a large default before applying the cap. The timer's nested closure and cancellation behavior are not fully understood from the available stripped call graph, so this is recorded only as a bounded timer lifecycle around the automatic authentication attempt. The function name is not taken as proof of the exact wire-level unanswered condition or recovery action.
+The helper constructs a `time.AfterFunc` timer whose callback is a function value for `(*DNSPacketConn).sendShortTXTLoop`. Its closure captures the packet-connection receiver and directly enters the short-TXT send/poll loop when the timer fires. The delay is the supplied duration divided by three, capped at **2 seconds**; when the supplied duration is nonpositive, the helper substitutes a 6-second default, which becomes 2 seconds after division and capping. The helper returns a stop closure that calls `Timer.Stop`. `attemptRecord` calls that stop closure immediately after `authenticateAutomatic` returns. Therefore, if authentication returns before the timer fires, the deferred poll-loop start is stopped; if the timer fires first, `sendShortTXTLoop` has already been launched. This establishes the callback and its ordering without inferring the exact wire-level condition meant by “unanswered.”
 
 ### 3.16 Dedicated calibration/cache selection for the FF10 short-TXT profile
 
@@ -345,6 +345,16 @@ The caller relationship was traced through `selectCalibratedRecord`:
 - The call graph therefore establishes that FF10 is a dedicated short-TXT calibrated-record candidate with its own cache/single-flight path. This selection result is not the same thing as a new DNS question QTYPE: the limited FF10 attempt still reaches `sendShortTXTLoop` and its base/extended TXT/IN query builders.
 
 The exact fields included in `shortTXTCalibrationKey`, the complete return-struct semantics, and the precise condition that chooses the pair-test fast path versus a new search remain to be decoded. This section records the selection/caching control flow only.
+
+### 3.17 Poll-loop launch timer and the separate post-Noise timer callback
+
+Two timer/callback paths appear in the automatic attempt, and they must not be conflated:
+
+1. **Deferred short-TXT poll-loop start.** As detailed in 3.15, `stopUnansweredExtendedST` builds a function value whose code pointer is the actual `(*DNSPacketConn).sendShortTXTLoop` function. It passes that function value to `time.AfterFunc`; the captured receiver is the `DNSPacketConn` instance for the attempt. The returned stop closure calls `Timer.Stop`, and `attemptRecord` invokes it immediately after `authenticateAutomatic` returns. This is a delayed launch of the send/poll loop, not a newly identified DNS QTYPE or a second response decoder.
+
+2. **Post-Noise guard-timer refresh.** Separately, `attemptRecord` creates an attempt context with `context.WithCancel`, then arms `time.AfterFunc` with the supplied positive timeout or a 6-second default; that timer's callback is the context cancel function. It registers an `context.AfterFunc` callback that closes the attempt's `turbotunnel.QueuePacketConn` through `QueuePacketConn.closeWithError` and then invokes a captured cleanup callback when the context is cancelled. For the short-TXT flag branch, `attemptRecord` also stores a function-value closure at connection offset `+0x80`. Its code pointer maps to the small `slowdns.Start` function in the recovered Go function table; the closure body loads its captured `*time.Timer` and calls `Timer.Reset(6s)`. `authenticateAutomatic` invokes this `+0x80` closure after `openNoise` returns on the short-TXT branch. The ordinary branch instead constructs `newClientMultiplexer`.
+
+The `+0x80` callback therefore refreshes the attempt-context guard timer to six seconds; it is **not** the direct `sendShortTXTLoop` callback above. This distinction matters because the named string `(*DNSPacketConn).startAuthenticatedShortTXTPolling` still has no standalone Go function range in the recovered `.gopclntab`. The timer control flow is now mapped, but the exact relationship between that string/method metadata and the delayed loop-start path is not proven.
 
 ## 3. Conventional DNSTT baseline — known separately from Engine A extensions
 
@@ -374,12 +384,12 @@ The current artifacts do not establish any of the following:
 | `writeExtendedSTQuery` | Query QTYPE 16 / QCLASS IN, a first QNAME label of 56 octets, lowercase unpadded Base32 label encoding and optional OPT TYPE 41 with the configured EDNS size are established. The semantic meaning of the 13-byte envelope fields, full response layout and fragment rules remain unknown. |
 | `observeSTQueryReply` | The call is reached after DNS response/question checks, transaction-ID matching, answer-owner checks and payload decoding. It correlates the sent-probe tuple; the separate decoded-payload bundle parser has a 24-byte entry header, marker 0x51 and a 32-bit length at offset 20. Remaining response header fields, per-RR acceptance and KCP mapping are unknown. |
 | `shortTXTCalibrationProof` | No proof format, challenge/response sequence, cryptographic input, or definition of “proof”. |
-| `startAuthenticatedShortTXTPolling` | The qualified name exists in the native string metadata, and `authenticateAutomatic` has a short-TXT-specific post-Noise branch. No matching function range was recovered from `.gopclntab`, so the polling payload, authentication field, interval, retry policy and exact callback target remain unknown. |
+| `startAuthenticatedShortTXTPolling` | The qualified name exists in native string metadata but has no standalone function range in the recovered `.gopclntab`. The actual delayed loop-start callback in `stopUnansweredExtendedST` is mapped to `(*DNSPacketConn).sendShortTXTLoop`; the separate post-Noise callback at connection offset `+0x80` resets a guard timer to 6 seconds. The exact relationship between the named method metadata and these paths, and the exact authenticated-poll payload/state semantics, remain unproven. |
 | `shortTXTWindow` | A distinct wait/expiry/sent-poll/sent-packet/receive state machine is mapped. It uses a 100 ms initial interval, 2x/4x retry growth capped at 2 s, time-based expiry checks, and a receive-history cap of 64. Internal keys, all flag meanings and complete expiry/eviction semantics remain unknown. |
 | `pollShortTXT` / `writeShortTXTPoll` | Both have Go PC ranges. Polling runs wait → EDNS tier → incrementing 16-bit query object → writer → window sent-poll accounting. The base path uses the short-TXT builder with optional OPT TYPE 41; the extended path uses `writeExtendedSTQuery`. The counter's protocol meaning remains unknown. |
 | `calibrateShortRecordPair` | The selection flow is now known: `selectCalibratedRecord` routes FF10 to `selectCalibratedShortTXT`; the dedicated function checks a per-key cache and `resolveSTCalibration` can test an existing pair or run `calibrateShortRecordPair`. The exact pair field meanings and the return-struct fields applied by the caller remain unknown. |
 | `unverifiedExtendedSTError` | The error symbol exists; the cause, state transition and recovery behavior are unknown. |
-| `stopUnansweredExtendedST` | Called by `attemptRecord` immediately before `authenticateAutomatic`; its returned stop handle is invoked after authentication returns. It uses a `time.AfterFunc` delay derived from one-third of a supplied duration and capped at 2 s. The timer callback's exact state transition/recovery behavior remains unresolved. |
+| `stopUnansweredExtendedST` | Called by `attemptRecord` immediately before `authenticateAutomatic`; its `time.AfterFunc` callback is now mapped directly to `(*DNSPacketConn).sendShortTXTLoop`, and the returned handle calls `Timer.Stop` after authentication returns. This resolves the callback and ordering, but not the exact wire-level “unanswered” condition or the relationship to the separate `startAuthenticatedShortTXTPolling` metadata. |
 | Interoperability | No preserved independent ST server vector or packet capture proves that a third-party client can exchange ST traffic with the Engine A server. |
 
 The strings `ST`, `FT`, `RX`, `VX`, `TU`, `HC`, `BX`, and `LC` must not be converted into standard DNS QTYPE values by guesswork.
@@ -412,8 +422,8 @@ For each discovered wire field, the record should include byte offset, width, en
 
 ## 9. Next research tasks
 
-- Continue tracing the recovered native library's short-TXT window keys, expiry/eviction rules and authenticated-poll callback. The exact APKM and extracted native library remain local research inputs; only derived evidence is committed.
-- Trace the indirect target of the short-TXT post-Noise callback, the semantic keys in `shortTXTWindow.receive`, and the exact timeout/error state transition used by `stopUnansweredExtendedST`.
+- Continue tracing the recovered native library's short-TXT window keys and expiry/eviction rules. The delayed `sendShortTXTLoop` launch and the separate post-Noise six-second guard-timer refresh are mapped; determine whether/how either path corresponds to the `startAuthenticatedShortTXTPolling` method metadata. The exact APKM and extracted native library remain local research inputs; only derived evidence is committed.
+- Trace the captured cleanup callback invoked by the attempt-context cancellation hook and the semantic keys in `shortTXTWindow.receive`; determine what triggers the attempt context to expire after the post-Noise timer refresh.
 - Identify whether short-TXT calibration and extended-ST are independent or sequential capabilities; do not assume they are the same mode.
 - Compare the observed conventional DNS baseline with Engine A's actual query and response bytes before defining any extension.
 - Write a versioned protocol note and golden vectors before adding production C code.
