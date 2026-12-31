@@ -290,7 +290,31 @@ The separate `shortTXTEDNS` calibration object contains methods `pollTier`, `sen
 
 These facts establish that EDNS tuning is sample-bounded and separates probe scheduling from accepted-measurement accounting. They do not reveal the exact tier names, response semantics, or the authenticated short-TXT poll contents.
 
-### 3.13 Short-TXT poll window, retry interval and receive bookkeeping
+### 3.13 Poll construction and send path
+
+The Go function table contains concrete code ranges for both `DNSPacketConn.pollShortTXT` and `DNSPacketConn.writeShortTXTPoll` (they are not merely string-table names). Their disassembly establishes this path:
+
+```
+pollShortTXT
+  ├─ shortTXTWindow.wait
+  ├─ shortTXTEDNS.pollTier
+  ├─ newShortTXTQuery
+  ├─ writeShortTXTPoll
+  └─ shortTXTWindow.sentPoll
+```
+
+Direct observations:
+
+- `pollShortTXT` waits on the short-TXT window first. It then asks `shortTXTEDNS.pollTier` for the current probe/tier state, creates a poll-query object with `newShortTXTQuery`, calls `writeShortTXTPoll`, and records the sent poll with `shortTXTWindow.sentPoll`.
+- `newShortTXTQuery` increments a 16-bit field in the DNS connection at offset `+0x38`, and copies that value into the query object together with a byte-swapped 16-bit value and a one-byte mode/flag input. This establishes a per-connection incrementing query field, but its protocol-level name and exact correlation role are not established.
+- When a short-TXT limits/config object is present and its extended-mode flag is clear, `writeShortTXTPoll` calls `internal/shorttxt.buildQueryWithEDNS`. That helper calls the base short-TXT query builder with the short-TXT QNAME limit and then appends an OPT record when EDNS is enabled: TYPE 41, root owner, CLASS equal to the requested EDNS UDP payload size, zero TTL and RDLENGTH zero.
+- When the same config object's extended-mode flag is set, `writeShortTXTPoll` delegates to `DNSPacketConn.writeExtendedSTQuery`. When the short-TXT config argument is absent, it uses `newShortTXTQuery` to produce the ordinary poll-query representation.
+- Both builder branches are part of the short-TXT poll writer; this does not establish a new DNS QTYPE. The base short-TXT parser and extended parser still require TXT QTYPE 16 / QCLASS IN.
+- The selected poll builder returns data to a connection writer callback stored at offset `+0x48`; this is the actual packet write handoff. The disassembly does not decode the opaque callback object's higher-level type.
+
+This confirms that short-TXT data writes and short-TXT polls share the base-versus-extended QNAME mode choice, and that EDNS is carried as an optional OPT record on the base poll path. It does not reveal a separate poll QTYPE or the semantic name of the incrementing 16-bit field.
+
+### 3.14 Short-TXT poll window, retry interval and receive bookkeeping
 
 The separate `shortTXTWindow` object is used around the short-TXT send/reply path. Its methods are `wait`, `expire`, `sentPoll`, `sentPacket` and `receive`; `handleShortTXTReply` invokes `expire` before decoding/queueing the received packet bundle.
 
@@ -303,7 +327,7 @@ Directly observed from the ARM64 disassembly:
 - `receive` also calls `expire` first. It then checks reply/session metadata, calls `shortTXTEDNS.observe` on the applicable observation branch, and updates a bounded receive-history structure. One append path clamps the stored count to **64** entries. The exact semantic identity of every key field and the ring's eviction policy still need further tracing.
 - `handleShortTXTReply` invokes `shortTXTWindow.expire` before its packet handling, validates its current reply context, passes decoded data to `queueShortTXTPackets`, and then forwards reply metadata into `shortTXTWindow.receive`. Thus, bundle parsing and poll-window correlation are consecutive but distinct stages.
 
-### 3.14 Extended-ST unanswered-attempt timer lifecycle
+### 3.15 Extended-ST unanswered-attempt timer lifecycle
 
 The function `stopUnansweredExtendedST` is called from `attemptRecord` immediately before `authenticateAutomatic`. It returns a callable stop handle; `attemptRecord` invokes that handle as soon as `authenticateAutomatic` returns.
 
@@ -339,6 +363,7 @@ The current artifacts do not establish any of the following:
 | `shortTXTCalibrationProof` | No proof format, challenge/response sequence, cryptographic input, or definition of “proof”. |
 | `startAuthenticatedShortTXTPolling` | The qualified name exists in the native string metadata, and `authenticateAutomatic` has a short-TXT-specific post-Noise branch. No matching function range was recovered from `.gopclntab`, so the polling payload, authentication field, interval, retry policy and exact callback target remain unknown. |
 | `shortTXTWindow` | A distinct wait/expiry/sent-poll/sent-packet/receive state machine is mapped. It uses a 100 ms initial interval, 2x/4x retry growth capped at 2 s, time-based expiry checks, and a receive-history cap of 64. Internal keys, all flag meanings and complete expiry/eviction semantics remain unknown. |
+| `pollShortTXT` / `writeShortTXTPoll` | Both have Go PC ranges. Polling runs wait → EDNS tier → incrementing 16-bit query object → writer → window sent-poll accounting. The base path uses the short-TXT builder with optional OPT TYPE 41; the extended path uses `writeExtendedSTQuery`. The counter's protocol meaning remains unknown. |
 | `calibrateShortRecordPair` | No definition of the “pair”, candidate space, or how its result is applied to a session. |
 | `unverifiedExtendedSTError` | The error symbol exists; the cause, state transition and recovery behavior are unknown. |
 | `stopUnansweredExtendedST` | Called by `attemptRecord` immediately before `authenticateAutomatic`; its returned stop handle is invoked after authentication returns. It uses a `time.AfterFunc` delay derived from one-third of a supplied duration and capped at 2 s. The timer callback's exact state transition/recovery behavior remains unresolved. |
