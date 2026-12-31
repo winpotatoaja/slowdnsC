@@ -1,6 +1,11 @@
 name: Engine B Android ARM64 TCG Noise-pattern observation
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflow-triggers/engineb-parent-child-gating-ab.once"
   workflow_dispatch:
     inputs:
       instrument_noise_mode:
@@ -8,6 +13,11 @@ on:
         type: boolean
         required: false
         default: true
+      instrument_parent_children:
+        description: "Attach Frida to the app parent and enable session child-gating; false keeps global spawn-gating and process-poll only"
+        type: boolean
+        required: false
+        default: false
       run_exact_key_c_nk_probe:
         description: "Run the C NK live-server probe with the supplied active-profile server public key"
         type: boolean
@@ -67,7 +77,7 @@ jobs:
           node --check .github/scripts/engineb-noise-mode-hook.js
 
       - name: Prepare optional Frida ARM64 observer (native bridge diagnostic only)
-        if: ${{ inputs.instrument_noise_mode }}
+        if: ${{ inputs.instrument_noise_mode || github.event_name == 'push' }}
         continue-on-error: true
         timeout-minutes: 10
         run: |
@@ -227,7 +237,8 @@ jobs:
         env:
           ENGINEB_APK_URL: https://dev.1forcrkuota.com/downloads/1FTunnel-v0.7.26-build152.apk?v=518d5ff51d47
           ANDROID_I_WANT_MY_TCG: "yes"
-          ENGINEB_NOISE_MODE_INSTRUMENT: ${{ inputs.instrument_noise_mode }}
+          ENGINEB_NOISE_MODE_INSTRUMENT: ${{ inputs.instrument_noise_mode || github.event_name == 'push' }}
+          ENGINEB_NOISE_MODE_PARENT_CHILD_GATING: ${{ inputs.instrument_parent_children }}
           ENGINEB_CAPTURE_NATIVE_PROCESS_METADATA: false
         run: |
           set -Eeuo pipefail
