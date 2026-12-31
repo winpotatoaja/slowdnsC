@@ -132,6 +132,7 @@ int ea_candidate_stats_valid(const ea_candidate_stats *stats) {
         stats->unmatched_payloads > stats->attempts ||
         stats->latency_count > EA_CAL_MAX_SAMPLES ||
         stats->latency_count != stats->matched_kcp_pushes ||
+        stats->max_response_bytes > stats->response_bytes_total ||
         stats->retransmissions_total > stats->queries_sent_total ||
         stats->queries_sent_total < stats->attempts)
         return 0;
@@ -212,8 +213,8 @@ int ea_candidate_record(ea_candidate_stats *stats,
     }
 
     updated = *stats;
-    if (add_u32(&updated.queries_sent_total, queries_sent) != 0 ||
-        add_u32(&updated.retransmissions_total, retransmissions) != 0 ||
+    if (add_u64(&updated.queries_sent_total, queries_sent) != 0 ||
+        add_u64(&updated.retransmissions_total, retransmissions) != 0 ||
         updated.retransmissions_total > updated.queries_sent_total ||
         add_u64(&updated.response_bytes_total, response_bytes) != 0)
         return -1;
