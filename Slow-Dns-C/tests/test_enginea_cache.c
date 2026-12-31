@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static void record_match(ea_candidate_stats *stats, uint64_t latency,
@@ -16,7 +17,36 @@ static void record_match(ea_candidate_stats *stats, uint64_t latency,
                                2u, 0u) == 0);
 }
 
-int main(void) {
+static int seed_cache_file(const char *path) {
+    uint8_t pubkey[32];
+    ea_cache_key key;
+    ea_probe_spec spec;
+    ea_candidate_stats stats;
+    time_t now;
+    size_t i;
+
+    if (!path || !*path) return -1;
+    for (i = 0; i < sizeof(pubkey); ++i)
+        pubkey[i] = (uint8_t)(i + 1u);
+    key.resolver = "1.1.1.1:53";
+    key.domain = "ns.test.example.com";
+    key.server_pubkey = pubkey;
+    key.kcp_window = 512u;
+    spec.qtype = HC_QTYPE_NS;
+    spec.edns_udp_size = 1232u;
+    spec.qname_wire_budget = 128u;
+    if (ea_candidate_init(&stats, &spec) != 0) return -1;
+    record_match(&stats, 100u, 48u);
+    record_match(&stats, 110u, 48u);
+    record_match(&stats, 105u, 48u);
+    now = time(NULL);
+    if (now < 1) return -1;
+    return ea_calibration_cache_save(path, &key, (uint64_t)now,
+                                     EA_CACHE_DEFAULT_TTL_SECONDS,
+                                     &stats, 1u);
+}
+
+int main(int argc, char **argv) {
     char directory[] = "/tmp/enginea-cache-XXXXXX";
     char path[256];
     uint8_t pubkey[32], wrong_pubkey[32];
@@ -30,6 +60,9 @@ int main(void) {
     FILE *file;
     size_t i;
 
+    if (argc == 3 && strcmp(argv[1], "--seed") == 0)
+        return seed_cache_file(argv[2]) == 0 ? 0 : 1;
+    assert(argc == 1);
     assert(mkdtemp(directory) != NULL);
     assert(snprintf(path, sizeof(path), "%s/profile.cache", directory) > 0);
     for (i = 0; i < sizeof(pubkey); ++i)
