@@ -134,6 +134,20 @@ This establishes a short-TXT envelope with the same 13-byte field grouping as th
 - The acknowledgment routine matches all three 16-bit fields and the 64-bit value against a stored slot, updates a maximum acknowledgment metric, and clears the matched slot. This is a correlation/measurement mechanism, not proof that the 13-byte wire header itself is an authentication tag.
 - `shortTXTCalibrationProof` obtains a lock on the evidence structure, reads two 64-bit measurement fields beginning at offset 0x410, and caps one returned value at 512. Its inspected body does not reveal a cryptographic challenge/response construction. The word “Proof” in the symbol name must not be interpreted as a cryptographic proof without further call-site evidence.
 
+### 3.5 Short-record candidate search and pair-quality logic — directly observed
+
+The Go line table and disassembly for `calibration_st.go` establish that short-record calibration is a multi-step search rather than a single QNAME-size guess:
+
+- `calibrateShortRecordPair` selects a default EDNS value of 4096 when its input is zero. It checks the value against the compiled EDNS candidate set, invokes `searchShortRecordQNames`, then runs `testShortRecordPair` on selected candidates.
+- The search works with a QNAME limit capped at 60 octets for the short-record path. `shortRecordQNameCandidates` iterates downward from that limit while querying `PayloadSizeForQName`; it also constructs additional candidate values using caps visible in the disassembly at 72, 160, 112, 68 and 64. It returns a fixed list of nine candidates. The meaning of each array slot and why those additional caps are grouped as they are is not fully proven.
+- `searchShortRecordQNames` measures each candidate through a callback. It inspects the returned DNS response type and has a special branch for private TYPE `0xFF10`. It then invokes another measurement callback with an argument value of 512 and checks a returned numeric value against 80 before moving to the next selection stage. Those constants are directly visible in the call sequence; their full semantic names are not recovered.
+- For accepted search results it calls `testShortRecordPair` with the candidate metadata and a 512-valued parameter. That routine rejects input with fewer than two observations, records repeated measurements, and consults the calibration-quality accumulator before accepting the pair.
+- `calibrationQuality.add` aggregates sample count, byte/duration values, and minimum/maximum values for a derived per-sample ratio. The disassembly computes a floating-point ratio from an amount and a duration; in the call path used by `betterShortRecordPair`, a goodput interpretation is strongly indicated, but the semantic field labels are not all recoverable from this stripped binary alone.
+- `calibrationQuality.improves` requires at least two samples and includes a factor-of-1.25 comparison between a derived ratio and a prior/reference ratio. This shows that the internal improvement gate is not simply “any positive response”; it uses repeated samples and a relative quality margin. The exact source-level direction of every compared metric is not reconstructed, so this note does not claim “25% faster” as the policy.
+- `betterShortRecordPair` derives and compares byte/duration ratios for two candidate quality records, then uses additional stored values as tie-breaks. It is a ranking helper for measurements, not a packet encoder or a response parser.
+
+These observations show that Engine A searches a bounded group of short-record QNAME candidates and evaluates pairs using repeated measurements and quality comparisons. They do **not** reveal the semantic names of the pair components, the record payload layout, or an interoperable short-record response specification.
+
 ### 3.5 Private DNS type values in response-tier classification
 
 `calibrationResponseTier` compares the DNS type field with standard carrier values NS (2), CNAME (5), MX (15) and SRV (33), and with three private numeric values:
@@ -160,7 +174,7 @@ Sources:
 
 The public protocol description is a reference for the conventional DNSTT baseline only. Engine A's Go build metadata says its dnstt module was locally replaced with a development version. Therefore, the public description must not be used as proof that Engine A's short-TXT or extended-ST extension uses the same fields or framing.
 
-## 5. What is not established
+## 6. What is not established
 
 The current artifacts do not establish any of the following:
 
@@ -179,7 +193,7 @@ The current artifacts do not establish any of the following:
 
 The strings `ST`, `FT`, `RX`, `VX`, `TU`, `HC`, `BX`, and `LC` must not be converted into standard DNS QTYPE values by guesswork.
 
-## 6. Current implementation boundary
+## 7. Current implementation boundary
 
 The production C path retains the six tested conventional carriers: TXT, NS, CNAME, SRV, MX and NULL. EA-2 calibration and EA-3 cache-backed selection operate only over those six.
 
@@ -194,7 +208,7 @@ The following are intentionally out of scope until their wire contract is verifi
 
 No code path should report ST as supported based solely on the symbol names above.
 
-## 7. Evidence needed before implementation
+## 8. Evidence needed before implementation
 
 A defensible ST specification needs evidence from at least one of these sources:
 
@@ -205,7 +219,7 @@ A defensible ST specification needs evidence from at least one of these sources:
 
 For each discovered wire field, the record should include byte offset, width, endianness, allowed values, length bounds, authentication coverage, fragmentation/reassembly behavior and error handling. Query construction and response decoding should be independently tested.
 
-## 8. Next research tasks
+## 9. Next research tasks
 
 - Recover the original Engine A native library and relevant DEX bodies from the exact inspected package; the current repository contains only derived metadata.
 - Trace call sites around `writeExtendedSTQuery`, `writeSTWire`, `observeSTQueryReply`, `shortTXTCalibrationProof` and `startAuthenticatedShortTXTPolling`.
