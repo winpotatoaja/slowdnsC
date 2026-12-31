@@ -153,7 +153,7 @@ done:
     }
     if (conn) {
         if (conn->noise_ready) sd_noise_clear(&conn->noise);
-        OPENSSL_cleanse(conn, sizeof(*conn));
+        memset(conn, 0, sizeof(*conn));
         free(conn);
     }
     metrics->elapsed_ms = monotonic_ms() - started;
