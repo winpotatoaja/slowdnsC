@@ -14,6 +14,13 @@ typedef struct sd_kcp_tunnel sd_kcp_tunnel;
 sd_kcp_tunnel *sd_kcp_tunnel_open_qtype(const char *resolver,
                                         const char *domain, uint32_t conv,
                                         uint16_t qtype, int kcp_window);
+/* Fixed Engine A carrier profile with bounded EDNS and QNAME parameters. */
+sd_kcp_tunnel *sd_kcp_tunnel_open_profile(const char *resolver,
+                                          const char *domain, uint32_t conv,
+                                          uint16_t qtype,
+                                          uint16_t edns_udp_size,
+                                          uint16_t qname_wire_budget,
+                                          int kcp_window);
 /* Compatibility wrapper: opens the fixed NS transport. */
 sd_kcp_tunnel *sd_kcp_tunnel_open(const char *resolver, const char *domain,
                                   uint32_t conv);
