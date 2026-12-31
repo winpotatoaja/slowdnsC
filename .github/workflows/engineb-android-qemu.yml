@@ -1,9 +1,6 @@
 name: Engine B Android ARM64 TCG Noise-pattern observation
 
 on:
-  push:
-    paths:
-      - ".github/workflow-triggers/run110-engineb-noise-pattern.marker"
   workflow_dispatch:
     inputs:
       instrument_noise_mode:
