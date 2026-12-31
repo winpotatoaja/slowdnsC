@@ -129,12 +129,42 @@ Acceptance: strict and ASan/UBSan builds pass; the selector only ranks authentic
 
 ### EA-4 — Short-TXT and extended-ST protocol research
 
-- Reconstruct request and response structures from legitimately available evidence: packet captures, public server code/specifications, or a clean-room server fixture.
-- Specify query construction, response matching, fragment layout, authentication/proof requirements, length boundaries, and error behavior before implementation.
-- Treat short-TXT calibration, extended-ST and authenticated polling as separate capabilities until evidence proves their exact relationship.
-- Keep unknown private labels disabled and out of CLI/LuCI until the full end-to-end gate passes.
+Status: **static evidence audit complete; wire format is still unknown; implementation remains blocked on primary wire evidence.**
 
-Acceptance: documented wire specification, independent golden vectors, malformed/duplicate/reordered/truncated tests, and a compatible reference server.
+Audit record: [ENGINEA-ST-PROTOCOL-EVIDENCE.md](ENGINEA-ST-PROTOCOL-EVIDENCE.md).
+
+Directly observed in the preserved Engine A artifacts:
+- DEX metadata contains bridge entry points for automatic, calibrated, calibrated-limited, resolver-selected, limited and bonded session startup, plus a calibration-pending query.
+- Native symbol/string evidence contains calibrateLimits, calibrateShortRecordPair, calibrationEDNSCandidates, calibrationResponseTier, improveEDNS, improveQName, shortTXTCalibrationProof, startAuthenticatedShortTXTPolling, writeExtendedSTQuery, writeSTWire, observeSTQueryReply and unverifiedExtendedSTError.
+- Build metadata records Go 1.26.8 and a local development replacement for the dnstt module. The exact source revision and local modifications are not present in the archive.
+- The original APKM, DEX and native binary payloads are not committed in this repository; the archive stores derived text metadata only.
+
+Established separately for the conventional DNSTT baseline:
+- The public DNSTT protocol description documents QNAME-carried data with a Client ID, lowercase unpadded Base32, DNS label/name limits, TXT queries, EDNS(0), TXT response RDATA, KCP, Noise NK and smux.
+- This is the conventional public DNSTT protocol, not a specification for Engine A's short-TXT or extended-ST additions. Do not assume the locally replaced Engine A dnstt module is byte-for-byte identical to a public tagged version.
+
+Still unknown:
+- What ST names or represents; whether it is a DNS RR type, application record mode, query encoding, response encoding or paired profile.
+- Any numeric RR/QTYPE mapping for ST.
+- The byte layout, length fields, padding, fragmentation, authentication coverage and error conditions of writeSTWire or writeExtendedSTQuery.
+- The response acceptance rules used by observeSTQueryReply.
+- The content and validation meaning of shortTXTCalibrationProof, and its relation to startAuthenticatedShortTXTPolling.
+- Whether calibrateShortRecordPair, short-TXT and extended-ST are distinct or sequential capabilities.
+- Any independent ST server vector or packet capture that proves interoperability.
+
+Next evidence required:
+- Recover the exact native library and DEX bodies from the inspected package, or obtain a controlled client/server capture with complete DNS messages and a known server build.
+- Trace call sites and function bodies before writing down a protocol definition.
+- Establish byte-level golden vectors, limits, response matching and malformed/truncated behavior.
+- Build an independent reference server/client fixture from the recovered specification before any production adapter is considered.
+
+Implementation boundary:
+- Keep the six tested legacy carriers unchanged.
+- Do not add ST to the QTYPE registry, AUTO order, CLI, LuCI or OpenWrt configuration.
+- Do not map private labels such as ST, FT, RX, VX, TU, HC, BX or LC to standard DNS RR values by guesswork.
+- A symbol name or diagnostic string is not a wire-format proof.
+
+Acceptance: a documented byte-level wire specification, independent golden vectors, malformed/duplicate/reordered/truncated tests, and a successful handshake/data exchange against an independently implemented compatible reference server.
 
 ### EA-5 — Resolver selection
 
@@ -186,6 +216,7 @@ Acceptance: OpenWrt package cross-builds and installed runtime tests pass; exist
 - Existing carrier metadata: `src/carrier_registry.c`, `include/carrier_registry.h`
 - Compatibility tests: `tests/test_httpcustom.c`, `tests/test_httpcustom_udp.c`, `tests/test_enginea_probe.c`, `tests/test_enginea_cache.c`, `tests/test_enginea_selector.c`
 - Runtime integration tests: `tests/run_enginea_cache_cli.sh`, `tests/run_enginea_selector_cli.sh`
+- EA-4 ST evidence ledger: `ENGINEA-ST-PROTOCOL-EVIDENCE.md`
 - Live UDP reference fixture: `tests/httpcustom_dns_echo_server.go`
 - APK evidence: `research-artifacts/apk-inspection/engine-a/`
 - Existing architecture/QTYPE context: `RESEARCH-CARRIER-ARCHITECTURE.md`, `QTYPE-IMPLEMENTATION-ROADMAP.md`
