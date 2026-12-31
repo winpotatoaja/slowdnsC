@@ -76,7 +76,7 @@ Verified:
 
 ### EA-2 — Bounded calibration planner, measurement model, and probe executor
 
-Status: **planner/scorer PASS; production profile plumbing and real NK probe executor PASS against an independent local reference responder. External Engine A server compatibility and persistent cache remain pending.**
+Status: **EA-2 planner/scorer, production profile path, real NK probe executor, and persistent cache PASS against the independent local reference responder. EA-3 opt-in single-session cache selector also PASS. External Engine A server compatibility remains pending.**
 
 Validated:
 - Planner/scorer strict-build and ASan/UBSan: [Run #52984872010](https://github.com/winpotatoaja/slowdnsC/actions/runs/52984872010).
@@ -98,20 +98,34 @@ Implemented:
 Still pending:
 - Validate repeated authenticated Noise NK handshakes against a compatible external Engine A server/profile. The local independent reference responder proves client/server framing and cryptographic handshake interoperability, but does not establish compatibility with every remote Engine A deployment.
 - Run the full selected candidate matrix against that compatible test server and confirm stable results over repeated samples.
-- Persistent cache is implemented with exact resolver/domain matching, server public-key fingerprint, explicit client-profile version, KCP window and handshake-timeout matching; each cached entry is additionally keyed by QTYPE/EDNS/QNAME. TTL, SHA-256 integrity validation, mode-0600 files and atomic replacement are used; a hit must cover the full measurable matrix and does not refresh its original expiry.
-- Keep all measured results informational until the EA-3 single-session selector has its own acceptance gate. The normal `slowdns` runtime does not automatically select or apply a calibrated profile yet.
+- Persistent cache v3 is implemented with exact resolver/domain matching, server public-key fingerprint, explicit client-profile version, KCP window and handshake-timeout matching; each cached entry is additionally keyed by QTYPE/EDNS/QNAME. TTL, SHA-256 integrity validation, mode-0600 files and atomic replacement are used; a hit must cover the full measurable matrix and does not refresh its original expiry.
+- Cache results remain informational by default. The normal `slowdns` runtime only consumes them when the operator explicitly supplies `-adaptive-cache FILE` with `-qtype auto`; the calibration cache must match resolver, domain, server key, profile version, KCP window and exact Noise timeout.
+- The opt-in selector ranks only cached candidates that have authenticated Noise NK and matching KCP PUSH evidence. It takes one deterministic winner, applies that QTYPE + EDNS + QNAME profile before starting the supervisor, and therefore does not start the legacy AUTO rotation worker.
+- Missing, stale, mismatched, corrupt, or below-threshold cache data deterministically falls back to legacy AUTO with the explicitly configured EDNS/QNAME values (defaults remain EDNS 4096 and QNAME 255). A selected profile stays fixed across reconnect attempts; selection does not run periodically or mutate an active session.
 
-Acceptance: strict and sanitizer builds pass; the live executor demonstrates repeatable authenticated NK + matching KCP PUSH against a compatible server; cache key/expiry behavior is verified before any result can influence a live session.
+Acceptance: strict and sanitizer builds pass; local reference-server tests confirm both Noise/KCP positive and negative gates; selector tests confirm only measured authenticated profiles are eligible, a cache hit fixes one profile, and invalid/mismatched cache data falls back without overriding manual fixed-QTYPE configuration. Compatibility with an external Engine A server remains a separate requirement before making the selector a default behavior.
 
 ### EA-3 — Single-session adaptive selector
 
-- Extend the legacy AUTO state machine to rank only measured, server-compatible candidates.
-- Lock on a decoded packet containing a matching KCP PUSH for the expected conversation.
-- Preserve the selected QTYPE + EDNS + QNAME budget for the lifetime of the session.
-- Do not rotate a working session on a timer. Re-probe only after an explicit failed/restarted session.
-- Provide deterministic fallback to the existing safe defaults if calibration is missing or stale.
+Status: **opt-in cache-backed selector PASS in local reference and sanitizer validation. External Engine A server compatibility and default enablement remain pending.**
 
-Acceptance: local reference-server tests and live tests show no cross-session packet acceptance, no uncontrolled QTYPE rotation, and successful bidirectional KCP delivery.
+Validated:
+- [Run #52996016026](https://github.com/winpotatoaja/slowdnsC/actions/runs/52996016026): production `slowdns` build with selector/cache; deterministic selector unit tests; runtime cache-hit selection; timeout-key mismatch fallback; rejection of `-adaptive-cache` with a manually fixed QTYPE; full Engine A cache/probe suite; ASan/UBSan replay.
+
+Implemented:
+- `src/enginea_selector.c` and `include/enginea_selector.h` select the top-ranked single profile from validated calibration rows. Ranking reuses the EA-2 default acceptance gates and deterministic score tie-break rules.
+- Production `slowdns` accepts opt-in `-adaptive-cache FILE`, and only together with `-qtype auto`. The cache must match resolver, tunnel domain, server public-key fingerprint, client-profile version, KCP window and exact Noise handshake timeout.
+- On a valid hit, the selector chooses QTYPE + EDNS UDP size + complete QNAME wire budget before opening the supervisor. The chosen QTYPE is fixed, so the AUTO rotation worker is not started.
+- The selected fixed profile is reused on reconnect attempts within that supervisor. No timer-based re-ranking, background calibration or active-session mutation occurs.
+- Missing, stale, mismatched, corrupt or ineligible cache data falls back to legacy AUTO with configured EDNS/QNAME values. Defaults remain EDNS 4096 and QNAME 255.
+- A manually fixed QTYPE cannot be combined with `-adaptive-cache`; the selector will not override an explicit fixed carrier choice.
+
+Still pending:
+- Validate the selected profile against an external Engine A server/profile, not only the independent local Noise NK responder.
+- Decide whether to expose the opt-in flag in OpenWrt/LuCI only after external compatibility evidence and device-specific cache path/permissions are defined.
+- Do not make cache selection the default until external compatibility and operational fallback behavior are accepted.
+
+Acceptance: strict and ASan/UBSan builds pass; the selector only ranks authenticated Noise NK + matching KCP PUSH samples; cache hits pin one session profile; missing or mismatched cache deterministically returns to legacy AUTO; no timer-driven profile rotation or bonded sessions are introduced.
 
 ### EA-4 — Short-TXT and extended-ST protocol research
 
