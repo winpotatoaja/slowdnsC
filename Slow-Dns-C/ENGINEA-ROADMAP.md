@@ -16,8 +16,8 @@ The APK evidence is static evidence of code paths and exported entry points. It 
 - `src/httpcustom_udp.c` implements the UDP DNS transport and legacy AUTO selection.
 - `src/carrier_registry.c` is the source of truth for the six production carrier codecs: TXT (16), NS (2), CNAME (5), NULL (10), MX (15), and SRV (33).
 - The legacy AUTO order is TXT, NS, CNAME, SRV, MX, NULL. It cycles probes and locks only after receiving a matching KCP PUSH for the expected conversation.
-- `hc_transport_mtu()` already derives a safe payload limit from the tunnel-zone QNAME budget and the selected query encoding.
-- KCP, Noise, and SMUX already exist as downstream tunnel layers.
+- `hc_transport_mtu()` derives the legacy/default payload limit. The new `hc_transport_mtu_ex()` applies a bounded complete-QNAME wire budget, which is propagated into query construction, KCP MTU, Noise NK and SMUX startup.
+- KCP, Noise, and SMUX already exist as downstream tunnel layers; calibrated profiles now reach each layer without changing the old API defaults.
 
 ### Important EDNS baseline
 
@@ -70,29 +70,36 @@ Verified:
 - Legacy carrier and EDNS unit tests passed.
 - UDP loopback exchanged a KCP PUSH and received the same packet back; AUTO locked to NS only after matching the active KCP conversation.
 - The same targeted checks passed again with ASan and UBSan.
-- The pre-existing query API continues to advertise EDNS 4096; the extended API supports disabled EDNS and the bounded 512–4096 range.
+- The pre-existing query API continues to advertise EDNS 4096; the extended APIs support disabled EDNS and the bounded 512–4096 range.
 - Response metadata parsing reads a valid OPT size and rejects malformed/duplicate OPT records. TC-marked replies are not decoded as complete carrier payloads.
+- The fixed profile API preserves the old defaults while allowing a complete QNAME wire cap from 128 through 255 bytes to reach the production DNS builder and KCP MTU calculation.
 
-### EA-2 — Bounded calibration planner and measurement model
+### EA-2 — Bounded calibration planner, measurement model, and probe executor
 
-Status: planner/scorer implementation added on this work branch; targeted host validation is pending. Live network probe execution is deliberately not claimed by this phase yet.
+Status: **planner/scorer PASS; production profile plumbing and the real NK probe executor are implemented. A positive handshake against an independently compatible Engine A server remains pending.**
 
-Implemented core:
-- `include/enginea_calibration.h` and `src/enginea_calibration.c` define a bounded planner scoped to the six production legacy carriers only.
-- The default matrix contains 54 combinations: six QTYPEs, EDNS settings `0`, `1232`, `4096`, and QNAME wire budgets `128`, `192`, `255`.
-- The measurement model distinguishes matching KCP PUSH, ACK-only, empty response, timeout, truncation, malformed response, DNS error, and decoded-but-unmatched payload.
-- Only a caller-validated KCP PUSH with the expected active conversation contributes to bidirectional success and goodput.
-- Ranking is deterministic, applies minimum sample/reliability gates, compares reliability, measured goodput, p95 latency, query/retransmission efficiency and payload integrity, and retains only one best EDNS/QNAME configuration per QTYPE.
-- `make enginea-test` runs the dedicated host test without pulling the unrelated experimental protocol suites into the test command.
-- The planner is host-only for now and is not linked into the production `slowdns` executable or OpenWrt package.
+Validated:
+- Planner/scorer strict-build and ASan/UBSan: [Run #52984872010](https://github.com/winpotatoaja/slowdnsC/actions/runs/52984872010).
+- Production profile path (EDNS 1232 + QNAME 128), CLI validation, UDP exchange and sanitizer replay: [Run #52987312843](https://github.com/winpotatoaja/slowdnsC/actions/runs/52987312843).
+- Real KCP/Noise probe negative control and sanitizer replay: [Run #52989873987](https://github.com/winpotatoaja/slowdnsC/actions/runs/52989873987). The DNS echo fixture reflects the KCP PUSH but is not a Noise responder; the executor correctly records `NOISE_REJECTED` and the scorer refuses to rank it.
 
-Still pending for EA-2:
-- Run the planner/scorer under strict compiler warnings and ASan/UBSan.
-- Add the live probe executor that sends bounded probes through the existing UDP DNS transport.
-- Validate live samples against a compatible test server before persisting or applying any selected configuration.
-- Cache measurements only after the exact resolver + domain + protocol-profile key and expiry rules are implemented.
+Implemented:
+- `include/enginea_calibration.h` and `src/enginea_calibration.c` define a bounded planner over the six production legacy carriers only. The default matrix remains 54 combinations.
+- The measurement model distinguishes matching KCP PUSH, KCP ACK-only, empty response, timeout, truncation, malformed response, DNS error, unmatched payload and Noise authentication rejection.
+- The production UDP DNS transport collects atomic counters for query/response bytes, decoded payload, matching KCP PUSH/ACK, unmatched payload, empty response, TC, malformed response, DNS errors and queue drops.
+- `src/enginea_probe.c` executes a real Noise NK handshake through the existing DNS/KCP transport for one fixed QTYPE + EDNS + QNAME profile. A sample is `MATCHED_KCP_PUSH` only when the Noise handshake authenticates and a KCP PUSH matches the active conversation.
+- A decoded KCP PUSH with an unsuccessful Noise handshake is recorded separately as `NOISE_REJECTED`; it cannot contribute to bidirectional reliability or goodput.
+- `make enginea-test` builds the planner and probe executor while keeping them out of the normal production executable.
+- `make enginea-calibrate` builds a separate `build/slowdns-enginea-calibrate` CLI. The CLI can run repeated samples over selected legacy QTYPE/EDNS/QNAME combinations and prints per-attempt measurements plus eligible rankings. It does not alter or restart a running session.
+- The fixed EDNS/QNAME profile is propagated through CLI → DNS UDP → KCP → Noise NK → SMUX. Existing entry points still default to EDNS 4096 and QNAME 255.
 
-Acceptance: the bounded planner and scorer pass strict and sanitizer tests; live execution separately demonstrates repeatable matching-KCP-PUSH evidence before any result can affect a session.
+Still pending:
+- Validate a **successful** authenticated Noise NK handshake repeatedly against an independently compatible Engine A test server. The echo negative control is deliberately not treated as positive interoperability.
+- Run the full selected candidate matrix against that compatible test server and confirm stable results over repeated samples.
+- Persist measurements only with an exact key covering resolver, tunnel domain, server public-key fingerprint, carrier/profile parameters and client configuration, plus an expiry rule and corruption-safe atomic update.
+- Keep all measured results informational until the EA-3 single-session selector has its own acceptance gate. The normal `slowdns` runtime does not automatically select or apply a calibrated profile yet.
+
+Acceptance: strict and sanitizer builds pass; the live executor demonstrates repeatable authenticated NK + matching KCP PUSH against a compatible server; cache key/expiry behavior is verified before any result can influence a live session.
 
 ### EA-3 — Single-session adaptive selector
 
@@ -152,9 +159,13 @@ Acceptance: OpenWrt package cross-builds and installed runtime tests pass; exist
 ## 6. Source-of-truth files
 
 - Production DNS builder/decoder: `src/httpcustom.c`, `include/httpcustom.h`
-- UDP runtime and selector: `src/httpcustom_udp.c`, `include/httpcustom_udp.h`
+- UDP runtime and telemetry: `src/httpcustom_udp.c`, `include/httpcustom_udp.h`
+- Engine A planner/scorer: `src/enginea_calibration.c`, `include/enginea_calibration.h`
+- Engine A live probe executor: `src/enginea_probe.c`, `include/enginea_probe.h`
+- KCP/Noise profile and probe path: `src/kcp_tunnel.c`, `src/noise_kcp.c`, `include/kcp_tunnel.h`, `include/noise_kcp.h`
+- Standalone calibration CLI: `src/enginea_calibrate_main.c`; build with `make enginea-calibrate`
 - Existing carrier metadata: `src/carrier_registry.c`, `include/carrier_registry.h`
-- Compatibility tests: `tests/test_httpcustom.c`, `tests/test_httpcustom_udp.c`
+- Compatibility tests: `tests/test_httpcustom.c`, `tests/test_httpcustom_udp.c`, `tests/test_enginea_probe.c`
 - Live UDP reference fixture: `tests/httpcustom_dns_echo_server.go`
 - APK evidence: `research-artifacts/apk-inspection/engine-a/`
 - Existing architecture/QTYPE context: `RESEARCH-CARRIER-ARCHITECTURE.md`, `QTYPE-IMPLEMENTATION-ROADMAP.md`
