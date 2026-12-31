@@ -28,6 +28,7 @@ struct sd_hc_dns {
     uint16_t requested_qtype;
     uint16_t current_qtype;
     uint16_t edns_udp_size;
+    uint16_t qname_wire_budget;
     uint32_t kcp_conv;
     int auto_mode;
     int auto_locked;
@@ -116,9 +117,10 @@ static int send_query_locked(sd_hc_dns *dns, const uint8_t *packet,
     size_t wire_len = 0;
     ssize_t sent;
 
-    if (hc_build_query_ex(dns->client_id, packet, packet_len, dns->domain,
-                          qtype, dns->edns_udp_size,
-                          wire, sizeof(wire), &wire_len))
+    if (hc_build_query_profile(dns->client_id, packet, packet_len,
+                               dns->domain, qtype, dns->edns_udp_size,
+                               dns->qname_wire_budget,
+                               wire, sizeof(wire), &wire_len))
         return -1;
     do {
         sent = send(dns->fd, wire, wire_len, 0);
@@ -198,9 +200,10 @@ static void *auto_probe_worker(void *opaque) {
     return NULL;
 }
 
-sd_hc_dns *sd_hc_dns_open_qtype_ex(const char *resolver, const char *domain,
-                                   uint16_t qtype, uint32_t kcp_conv,
-                                   uint16_t edns_udp_size) {
+sd_hc_dns *sd_hc_dns_open_profile(const char *resolver, const char *domain,
+                                  uint16_t qtype, uint32_t kcp_conv,
+                                  uint16_t edns_udp_size,
+                                  uint16_t qname_wire_budget) {
     struct addrinfo hints, *result = NULL;
     char host[256], port[16];
     sd_hc_dns *dns = NULL;
@@ -208,7 +211,10 @@ sd_hc_dns *sd_hc_dns_open_qtype_ex(const char *resolver, const char *domain,
     int rc;
 
     if (!domain || !*domain || !hc_edns_udp_size_is_valid(edns_udp_size) ||
+        qname_wire_budget < HC_QNAME_MIN_WIRE_BUDGET ||
+        qname_wire_budget > HC_QNAME_MAX_WIRE_BUDGET ||
         (qtype != HC_QTYPE_AUTO && !hc_is_supported_qtype(qtype)) ||
+        !hc_transport_mtu_ex(domain, qtype, qname_wire_budget) ||
         split_resolver(resolver, host, sizeof(host), port, sizeof(port)))
         return NULL;
 
@@ -228,6 +234,7 @@ sd_hc_dns *sd_hc_dns_open_qtype_ex(const char *resolver, const char *domain,
     dns->domain = strdup(domain);
     dns->requested_qtype = qtype;
     dns->edns_udp_size = edns_udp_size;
+    dns->qname_wire_budget = qname_wire_budget;
 #ifdef SD_AUTOSC_PROBE
     dns->auto_mode = 0; /* QTYPE 0 is tested literally, not as AUTO. */
 #else
@@ -286,6 +293,14 @@ fail:
     if (result) freeaddrinfo(result);
     if (fd >= 0) close(fd);
     return NULL;
+}
+
+sd_hc_dns *sd_hc_dns_open_qtype_ex(const char *resolver, const char *domain,
+                                   uint16_t qtype, uint32_t kcp_conv,
+                                   uint16_t edns_udp_size) {
+    return sd_hc_dns_open_profile(resolver, domain, qtype, kcp_conv,
+                                  edns_udp_size,
+                                  HC_QNAME_DEFAULT_WIRE_BUDGET);
 }
 
 sd_hc_dns *sd_hc_dns_open_qtype(const char *resolver, const char *domain,
