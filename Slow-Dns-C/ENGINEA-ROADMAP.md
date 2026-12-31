@@ -129,7 +129,7 @@ Acceptance: strict and ASan/UBSan builds pass; the selector only ranks authentic
 
 ### EA-4 — Short-TXT and extended-ST protocol research
 
-Status: **function-level static reverse engineering has established the base short-TXT and extended query envelopes. Full response/fragment semantics, private-code mapping and external interoperability remain pending; no encoder/decoder is implemented.**
+Status: **function-level reverse engineering has established both query envelopes and the short-record calibration search structure. Full response/fragment semantics, private-code mapping and external interoperability remain pending; no encoder/decoder is implemented.**
 
 Audit record: [ENGINEA-ST-PROTOCOL-EVIDENCE.md](ENGINEA-ST-PROTOCOL-EVIDENCE.md).
 
@@ -143,6 +143,9 @@ Directly observed from the original arm64 native library's Go function table and
 - `writeSTWire` records send evidence when its tracking flag is enabled. `observeSTQueryReply` aggregates lengths from returned record objects and correlates them against three 16-bit fields plus a 64-bit value stored by the send-evidence ring. This is measurement/correlation evidence, not proof that the envelope header is an authentication tag.
 - `shortTXTCalibrationProof` reads two 64-bit measurement values under a lock and caps one returned value at 512. Its inspected body does not reveal a cryptographic challenge/response proof.
 - `calibrationResponseTier` recognizes standard NS/CNAME/MX/SRV types and private DNS TYPE values `0xFF10` (65296), `0xFF12` (65298) and `0xFF0A` (65290). The inspected branch yields a 512 tier for `0xFF10` and a 1232 tier for `0xFF12` and `0xFF0A`; no evidence yet maps these numeric values to the human-readable ST/short-TXT labels.
+- `calibrateShortRecordPair` defaults a zero EDNS input to 4096, invokes a bounded QNAME candidate search, then evaluates candidate pairs. The short-record candidate builder caps its primary QNAME ceiling at 60 octets, searches downward using `PayloadSizeForQName`, and returns nine candidate entries; further hard caps visible in the generated candidate structure include 72, 160, 112, 68 and 64. The precise meaning of each candidate slot remains unknown.
+- `searchShortRecordQNames` tests each candidate through measurement callbacks, includes a special branch for response TYPE `0xFF10`, and passes a 512-valued parameter into a later pair test. The tested return value is compared with 80 before the next selection stage. These are observed constants/control-flow facts, not decoded profile names.
+- `testShortRecordPair` rejects fewer than two observations and aggregates repeated measurements. `calibrationQuality.add` accumulates sample/byte/duration and min/max derived ratios; `calibrationQuality.improves` requires at least two samples and contains a factor-1.25 comparison. `betterShortRecordPair` compares derived byte/duration ratios and then applies additional tie-break fields. The exact semantic labels/direction of every quality field are not established.
 
 Established separately for the conventional DNSTT baseline:
 - The public DNSTT protocol description documents QNAME-carried data with a Client ID, lowercase unpadded Base32, DNS label/name limits, TXT queries, EDNS(0), TXT response RDATA, KCP, Noise NK and smux.
@@ -152,7 +155,7 @@ Still unknown:
 - Exact semantic names and endianness-independent meanings of the 8-byte prefix, two 16-bit fields and byte-12 nibbles in both envelopes.
 - Full response-side RDATA layout, RR owner/type matching, fragmentation order, duplicate handling, integrity checks, and the exact conditions for `observeSTQueryReply` to acknowledge a sent sample.
 - Which, if any, of `0xFF10`, `0xFF12` and `0xFF0A` corresponds to an extended-ST, short-TXT or paired record profile.
-- The full authenticated polling payload and state machine in `startAuthenticatedShortTXTPolling`, plus the exact relationship between `calibrateShortRecordPair` and the two builder modes.
+- The full authenticated polling payload and state machine in `startAuthenticatedShortTXTPolling`, the semantic meaning of each short-record pair element, and whether the calibration search chooses between the base and extended builder modes.
 - Compatibility with an actual Engine A server. No preserved packet capture or independent ST server vector currently proves a third-party client can complete a bidirectional Noise/application exchange using these formats.
 
 Implementation boundary:
@@ -162,7 +165,7 @@ Implementation boundary:
 - Do not map `ST`, `FT`, `RX`, `VX`, `TU`, `HC`, `BX` or `LC` to a numeric RR value by guesswork.
 
 Next evidence required:
-- Finish tracing the base and extended fragment validators, response parser, and calibration-pair selection.
+- Finish tracing the base and extended fragment validators, response parser, and semantic fields used by the calibration-pair selector.
 - Recover/inspect complete request and response exchanges from a controlled Engine A client/server run, or independent server source/vectors.
 - Document each field, bound, endianness, fragmentation and authentication coverage, then build independent golden vectors and a clean-room server before any C codec implementation.
 
