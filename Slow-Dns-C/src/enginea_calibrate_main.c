@@ -394,15 +394,12 @@ int main(int argc, char **argv) {
                             break;
                         }
                         candidates[candidate_count++] = cached[cached_index];
-                        printf("%s,%u,%u,0,cache-hit,%llu,%llu,%llu,%llu,%llu\n",
+                        printf("# cache-hit qtype=%s edns=%u qname=%u attempts=%u matched=%u\n",
                                hc_qtype_name(spec.qtype),
                                (unsigned)spec.edns_udp_size,
                                (unsigned)spec.qname_wire_budget,
-                               (unsigned long long)cached[cached_index].attempts,
-                               (unsigned long long)cached[cached_index].queries_sent_total,
-                               (unsigned long long)cached[cached_index].retransmissions_total,
-                               (unsigned long long)cached[cached_index].response_bytes_total,
-                               (unsigned long long)cached[cached_index].matched_payload_bytes_total);
+                               cached[cached_index].attempts,
+                               cached[cached_index].matched_kcp_pushes);
                         cache_used = 1;
                         break;
                     }
