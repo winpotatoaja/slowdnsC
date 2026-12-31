@@ -15,6 +15,7 @@ typedef struct ea_cache_key {
     const char *domain;
     const uint8_t *server_pubkey;
     uint32_t kcp_window;
+    uint64_t handshake_timeout_ms;
 } ea_cache_key;
 
 /* Load result: 1=fresh exact-key hit, 0=missing/stale/mismatch/corrupt,
