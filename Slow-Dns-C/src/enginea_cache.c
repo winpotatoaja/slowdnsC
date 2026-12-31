@@ -263,7 +263,7 @@ static int read_file(const char *path, uint8_t **buffer, size_t *length) {
     struct stat st;
     uint8_t *data = NULL;
     size_t done = 0;
-    int fd, saved;
+    int fd;
 
     if (!path || !buffer || !length) return -1;
     fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
@@ -271,7 +271,13 @@ static int read_file(const char *path, uint8_t **buffer, size_t *length) {
         if (errno == ENOENT) return 0;
         return -1;
     }
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+    if (fstat(fd, &st) != 0) {
+        int saved = errno;
+        close(fd);
+        errno = saved;
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode) ||
         st.st_size < (off_t)(EA_CACHE_FIXED_HEADER_LEN + EA_CACHE_DIGEST_LEN) ||
         st.st_size > (off_t)EA_CACHE_MAX_FILE_BYTES) {
         close(fd);
@@ -292,8 +298,8 @@ static int read_file(const char *path, uint8_t **buffer, size_t *length) {
         }
         done += (size_t)n;
     }
-    saved = errno;
     if (close(fd) != 0) {
+        int saved = errno;
         free(data);
         errno = saved;
         return -1;
