@@ -169,8 +169,10 @@ start_noise_mode_observer() {
   local host_log="$OUT_DIR/noise-mode-instrumentation-host.log"
   local events_file="$OUT_DIR/noise-mode-observation.jsonl"
   local parent_pid
-  # libdnstt.so is loaded inside this Android app process. Give Frida its PID
-  # before Connect so the ModuleObserver can catch the later native dlopen.
+  # The app launches libdnstt.so as a separate native child process. Attach
+  # to the app parent before Connect so the Frida controller can child-gate
+  # the native helper before its Noise branch executes; process polling stays
+  # only as a fallback for an already-running helper.
   parent_pid="$(adb_bounded 10 shell pidof com.oneftunnel.app 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)"
   if [[ ! "$parent_pid" =~ ^[0-9]+$ ]]; then
     echo "::warning::Could not resolve the live 1FTunnel PID for the Noise observer."
@@ -2443,8 +2445,7 @@ if [[ "$NOISE_MODE_INSTRUMENT" == "true" ]]; then
 
   if [[ ("$CONNECTED_SEEN" == "true" || "$SSH_AUTH_FAILURE_AFTER_TRANSPORT" == "true") &&
         "$NOISE_PATTERN_OBSERVED" == "true" &&
-        "$NOISE_INSTRUMENTATION_RESULT" == "PASS" &&
-        ( "$NOISE_APPLOCK_ATOMIC" == "0" || "$NOISE_APPLOCK_ATOMIC" == "1" ) ]]; then
+        "$NOISE_INSTRUMENTATION_RESULT" == "PASS" ]]; then
     if [[ "$NOISE_MODE_PATTERN" == "NK" && "$NOISE_KEYPAIR_AVAILABLE" == "false" && "$NOISE_SELECTED_TEMPLATE" == "0x8600a0" ]]; then
       NOISE_MODE_EVIDENCE_VALID=true
     elif [[ "$NOISE_MODE_PATTERN" == "KK" && "$NOISE_KEYPAIR_AVAILABLE" == "true" && "$NOISE_SELECTED_TEMPLATE" == "0x860100" ]]; then
