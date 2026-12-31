@@ -265,10 +265,26 @@ int hc_transport_mtu(const char *domain, uint16_t qtype) {
     return mtu > 0 ? mtu : 0;
 }
 
+int hc_edns_udp_size_is_valid(uint16_t udp_size) {
+    return udp_size == HC_EDNS_DISABLED_UDP_SIZE ||
+           (udp_size >= HC_EDNS_MIN_UDP_SIZE &&
+            udp_size <= HC_EDNS_MAX_UDP_SIZE);
+}
+
 int hc_build_query(const uint8_t client_id[HC_CLIENT_ID_LEN],
                    const uint8_t *packet, size_t packet_len,
                    const char *domain, uint16_t qtype,
                    uint8_t *out, size_t out_cap, size_t *out_len) {
+    return hc_build_query_ex(client_id, packet, packet_len, domain, qtype,
+                             HC_EDNS_DEFAULT_UDP_SIZE,
+                             out, out_cap, out_len);
+}
+
+int hc_build_query_ex(const uint8_t client_id[HC_CLIENT_ID_LEN],
+                      const uint8_t *packet, size_t packet_len,
+                      const char *domain, uint16_t qtype,
+                      uint16_t edns_udp_size,
+                      uint8_t *out, size_t out_cap, size_t *out_len) {
     char domain_labels[128][64];
     char query_labels[128][64];
     char encoded[512];
@@ -280,6 +296,7 @@ int hc_build_query(const uint8_t client_id[HC_CLIENT_ID_LEN],
     const hc_carrier_definition *carrier;
 
     if (!client_id || !domain || !out || !out_len ||
+        !hc_edns_udp_size_is_valid(edns_udp_size) ||
         (!packet && packet_len) ||
         (qtype != HC_QTYPE_AUTO && !hc_is_supported_qtype(qtype)) ||
         domain_split(domain, domain_labels, &domain_count) ||
@@ -322,22 +339,25 @@ int hc_build_query(const uint8_t client_id[HC_CLIENT_ID_LEN],
     memcpy(out, dns_id, sizeof(dns_id));
     out[2] = 0x01;
     write_be16(out + 4, 1);
-    write_be16(out + 10, 1);
+    write_be16(out + 10, edns_udp_size ? 1u : 0u);
     if (put_name(out, out_cap, &offset, query_labels,
-                 query_count + domain_count) || offset + 15u > out_cap)
+                 query_count + domain_count) ||
+        offset + 4u + (edns_udp_size ? 11u : 0u) > out_cap)
         return -1;
 
     write_be16(out + offset, qtype);
     offset += 2;
     write_be16(out + offset, DNS_CLASS_IN);
     offset += 2;
-    out[offset++] = 0;
-    write_be16(out + offset, DNS_TYPE_OPT);
-    offset += 2;
-    write_be16(out + offset, 4096);
-    offset += 2;
-    memset(out + offset, 0, 6);
-    offset += 6;
+    if (edns_udp_size) {
+        out[offset++] = 0;
+        write_be16(out + offset, DNS_TYPE_OPT);
+        offset += 2;
+        write_be16(out + offset, edns_udp_size);
+        offset += 2;
+        memset(out + offset, 0, 6);
+        offset += 6;
+    }
     *out_len = offset;
     return 0;
 }
@@ -439,6 +459,76 @@ static int append_bytes(uint8_t **buffer, size_t *length,
     *buffer = next;
     *length += part_len;
     return 0;
+}
+
+int hc_response_is_truncated(const uint8_t *wire, size_t wire_len) {
+    uint16_t flags;
+    if (!wire || wire_len < DNS_HEADER_LEN) return -1;
+    flags = read_be16(wire + 2);
+    if (!(flags & 0x8000u)) return -1;
+    return (flags & 0x0200u) ? 1 : 0;
+}
+
+int hc_response_edns_udp_size(const uint8_t *wire, size_t wire_len,
+                              uint16_t *udp_size) {
+    size_t offset = DNS_HEADER_LEN;
+    size_t i, section;
+    uint16_t qd, counts[3];
+    int found = 0;
+
+    if (!wire || !udp_size || wire_len < DNS_HEADER_LEN) return -1;
+    *udp_size = 0;
+    if (!(read_be16(wire + 2) & 0x8000u)) return -1;
+    qd = read_be16(wire + 4);
+    counts[0] = read_be16(wire + 6);
+    counts[1] = read_be16(wire + 8);
+    counts[2] = read_be16(wire + 10);
+
+    for (i = 0; i < qd; ++i) {
+        hc_dns_name question;
+        size_t consumed = 0;
+        if (get_name(wire, wire_len, offset, wire_len,
+                     &question, &consumed) || consumed + 4u > wire_len)
+            return -1;
+        offset = consumed + 4u;
+    }
+
+    for (section = 0; section < 3u; ++section) {
+        for (i = 0; i < counts[section]; ++i) {
+            hc_dns_name owner;
+            size_t consumed = 0, rd, rdlen, rdend;
+            uint16_t type, class_code;
+            if (get_name(wire, wire_len, offset, wire_len,
+                         &owner, &consumed) || consumed + 10u > wire_len)
+                return -1;
+            type = read_be16(wire + consumed);
+            class_code = read_be16(wire + consumed + 2u);
+            rdlen = read_be16(wire + consumed + 8u);
+            rd = consumed + 10u;
+            if (rd > wire_len || rdlen > wire_len - rd) return -1;
+            rdend = rd + rdlen;
+
+            if (type == DNS_TYPE_OPT) {
+                size_t option_offset = rd;
+                if (section != 2u || owner.count != 0u || found)
+                    return -1;
+                while (option_offset < rdend) {
+                    uint16_t option_len;
+                    if (rdend - option_offset < 4u) return -1;
+                    option_len = read_be16(wire + option_offset + 2u);
+                    option_offset += 4u;
+                    if ((size_t)option_len > rdend - option_offset)
+                        return -1;
+                    option_offset += option_len;
+                }
+                found = 1;
+                *udp_size = class_code;
+            }
+            offset = rdend;
+        }
+    }
+    if (offset != wire_len) return -1;
+    return found ? 1 : 0;
 }
 
 static int decode_name_carrier(const uint8_t *wire, size_t wire_len,
@@ -553,7 +643,8 @@ int hc_decode_response(const uint8_t *wire, size_t wire_len,
     if (!carrier) return -1;
 
     flags = read_be16(wire + 2);
-    if (!(flags & 0x8000u) || (flags & 0x000Fu)) return 0;
+    if (!(flags & 0x8000u) || (flags & 0x000Fu) ||
+        (flags & 0x0200u)) return 0;
     qd = read_be16(wire + 4);
     answer_count = read_be16(wire + 6);
     authority_count = read_be16(wire + 8);
