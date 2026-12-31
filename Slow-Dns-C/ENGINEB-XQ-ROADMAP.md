@@ -237,6 +237,7 @@ Android's network transport is not a protocol variable for this task. The captur
 ## 7. Progress log
 
 | Date | Milestone | Result |
+|---|---|---|
 | 2026-12-31 | M2 Android capture scope correction | [Run #114](https://github.com/winpotatoaja/slowdnsC/actions/runs/52921373393) was cancelled before any job steps ran, so it produced no Android, DNS, or protocol evidence. The experimental cellular-first preflight is abandoned. Helper commit [670a0dd](https://github.com/winpotatoaja/slowdnsC/commit/670a0dd96b64a3afe3e54aa9ae62714db682e589) restores use of Android's existing default network without switching or gating on the network type. Next M2 action is the pre-Connect NK/KK branch observation only; no production C source changed. |
 |---|---|---|
 | 2026-12-27 | M2 Android session capture | Run #70 confirmed the official app's `1F` / QTYPE64 SVCB carrier, XQ ACK for the 2-byte Noise prefix, a 48-byte server Noise response after the 48-byte client body, and progression to SSH authentication. Android evidence gate satisfied; C live gate remains open. |
