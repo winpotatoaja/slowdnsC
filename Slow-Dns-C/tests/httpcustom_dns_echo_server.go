@@ -65,7 +65,22 @@ func handleQuery(wire []byte) ([]byte, bool) {
 	}
 	qtype := binary.BigEndian.Uint16(wire[questionEnd : questionEnd+2])
 	qclass := binary.BigEndian.Uint16(wire[questionEnd+2 : questionEnd+4])
-	if qtype != qtypeNS || qclass != classIN {
+	if qtype != qtypeNS || qclass != classIN || questionEnd-12 > 128 {
+		return nil, false
+	}
+
+	/* The integration client must actually send the configured EDNS profile. */
+	if binary.BigEndian.Uint16(wire[10:12]) != 1 {
+		return nil, false
+	}
+	optOwner, optEnd, err := readQuestionName(wire, questionEnd+4)
+	if err != nil || len(optOwner) != 0 || optEnd+10 > len(wire) ||
+		binary.BigEndian.Uint16(wire[optEnd:optEnd+2]) != 41 ||
+		binary.BigEndian.Uint16(wire[optEnd+2:optEnd+4]) != 1232 {
+		return nil, false
+	}
+	optRdataLen := int(binary.BigEndian.Uint16(wire[optEnd+8:optEnd+10]))
+	if optEnd+10+optRdataLen != len(wire) {
 		return nil, false
 	}
 
