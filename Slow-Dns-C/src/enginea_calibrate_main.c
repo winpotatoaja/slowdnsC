@@ -152,6 +152,7 @@ int main(int argc, char **argv) {
     size_t candidate_count = 0, cached_count = 0;
     uint64_t cached_created = 0;
     uint32_t cached_ttl = 0;
+    uint64_t cache_save_created_at = 0;
     ea_cache_key cache_key;
     int cache_was_used = 0;
     ea_score_policy policy;
@@ -304,6 +305,11 @@ int main(int argc, char **argv) {
             for (plan_index = 0; plan_index < plan.count; ++plan_index) {
                 size_t cached_index;
                 int found = 0;
+                int plan_mtu = hc_transport_mtu_ex(
+                    domain, plan.probes[plan_index].qtype,
+                    plan.probes[plan_index].qname_wire_budget);
+                if (plan_mtu < 50 || plan_mtu > (int)HC_MAX_KCP_PACKET)
+                    continue;
                 for (cached_index = 0; cached_index < cached_count;
                      ++cached_index) {
                     if (cached[cached_index].spec.qtype ==
@@ -323,6 +329,7 @@ int main(int argc, char **argv) {
                     break;
                 }
             }
+            if (hit_count == 0u) complete_hit = 0;
             if (complete_hit) {
                 cache_was_used = 1;
                 printf("cache=hit profiles=%zu created_at=%llu ttl_sec=%u\n",
@@ -340,6 +347,14 @@ int main(int argc, char **argv) {
                 printf("cache=miss\n");
             cached_count = 0;
         }
+    }
+
+    if (cache_path && !cache_was_used) {
+        time_t calibration_started = time(NULL);
+        if (calibration_started > 0)
+            cache_save_created_at = (uint64_t)calibration_started;
+        else
+            fprintf(stderr, "system clock unavailable; cache will not be saved\\n");
     }
 
     printf("Engine A calibration: resolver=%s domain=%s qtypes=%zu edns=%zu qname=%zu attempts=%lu timeout_ms=%lu\n",
@@ -444,11 +459,9 @@ int main(int argc, char **argv) {
     }
 
     if (cache_path && candidate_count > 0u && !stop_requested &&
-        !cache_was_used) {
-        time_t saved_at = time(NULL);
-        if (saved_at < 0 ||
-            ea_calibration_cache_save(cache_path, &cache_key,
-                                      (uint64_t)saved_at,
+        !cache_was_used && cache_save_created_at > 0u) {
+        if (ea_calibration_cache_save(cache_path, &cache_key,
+                                      cache_save_created_at,
                                       (uint32_t)cache_ttl_seconds,
                                       candidates, candidate_count) != 0) {
             fprintf(stderr, "Engine A cache write failed: %s\n",
