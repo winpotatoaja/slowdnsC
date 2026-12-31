@@ -8,6 +8,7 @@ printf '%s\n' "$help" | grep -q -- '-pubkey-file'
 printf '%s\n' "$help" | grep -q -- '-status-file'
 printf '%s\n' "$help" | grep -q -- '-edns-size'
 printf '%s\n' "$help" | grep -q -- '-qname-budget'
+printf '%s\n' "$help" | grep -q -- '-calibration-cache'
 printf '%s\n' "$help" | grep -q 'auto|ns|cname|null|mx|txt|srv'
 printf '%s\n' "$help" | grep -q 'DNSTT AUTO probes'
 
