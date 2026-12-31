@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "enginea_probe.h"
+#include "enginea_cache.h"
 
 #include "carrier_registry.h"
 #include "httpcustom.h"
@@ -9,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define EA_DEFAULT_ATTEMPTS 3u
 #define EA_DEFAULT_TIMEOUT_MS 5000u
@@ -31,6 +33,8 @@ static void usage(FILE *out, const char *program) {
         "  -attempts N           3..32 real NK handshakes per candidate (default: 3)\n"
         "  -timeout-ms N         NK handshake deadline in milliseconds (default: 5000)\n"
         "  -kcp-window N         1..4096 (default: 512)\n"
+        "  -cache FILE           Reuse exact-key results and atomically save fresh samples\n"
+        "  -cache-ttl-sec N      Cache lifetime 60..604800 seconds (default: 900)\n"
         "  -h, --help            Show this help\n\n"
         "This tool measures fixed legacy carrier profiles. It never changes a live\n"
         "session, never treats DNS success or ACK-only as a usable candidate, and\n"
@@ -131,7 +135,7 @@ static const char *outcome_name(ea_probe_outcome outcome) {
 
 int main(int argc, char **argv) {
     const char *resolver = NULL, *pubkey_hex = NULL, *pubkey_file = NULL;
-    const char *domain = NULL;
+    const char *domain = NULL, *cache_path = NULL;
     uint16_t qtypes[EA_CAL_MAX_QTYPES];
     uint16_t edns_sizes[EA_CAL_MAX_EDNS_OPTIONS];
     uint16_t qname_budgets[EA_CAL_MAX_QNAME_OPTIONS];
@@ -139,11 +143,16 @@ int main(int argc, char **argv) {
     unsigned long attempts = EA_DEFAULT_ATTEMPTS;
     unsigned long timeout_ms = EA_DEFAULT_TIMEOUT_MS;
     unsigned long kcp_window = 512u;
+    unsigned long cache_ttl_seconds = EA_CACHE_DEFAULT_TTL_SECONDS;
     uint8_t pubkey[32];
     ea_probe_runtime runtime;
     ea_probe_plan plan;
     ea_candidate_stats candidates[EA_CAL_MAX_PROBES];
-    size_t candidate_count = 0;
+    ea_candidate_stats cached[EA_CAL_MAX_PROBES];
+    size_t candidate_count = 0, cached_count = 0;
+    uint64_t cached_created = 0;
+    uint32_t cached_ttl = 0;
+    ea_cache_key cache_key;
     ea_score_policy policy;
     ea_ranked_candidate ranked[EA_CAL_MAX_RESULTS];
     size_t ranked_count = 0;
@@ -198,6 +207,15 @@ int main(int argc, char **argv) {
         } else if (!strcmp(arg, "-kcp-window")) {
             if (++i >= argc ||
                 parse_unsigned(argv[i], 1u, 4096u, &kcp_window))
+                goto bad_args;
+        } else if (!strcmp(arg, "-cache")) {
+            if (++i >= argc || cache_path || !argv[i][0])
+                goto bad_args;
+            cache_path = argv[i];
+        } else if (!strcmp(arg, "-cache-ttl-sec")) {
+            if (++i >= argc ||
+                parse_unsigned(argv[i], 60u, EA_CACHE_MAX_TTL_SECONDS,
+                               &cache_ttl_seconds))
                 goto bad_args;
         } else if (arg[0] == '-') {
             goto bad_args;
@@ -265,7 +283,34 @@ int main(int argc, char **argv) {
     (void)sigaction(SIGINT, &action, NULL);
     (void)sigaction(SIGTERM, &action, NULL);
 
-    printf("Engine A calibration: resolver=%s domain=%s qtypes=%zu edns=%zu qname=%zu attempts=%lu timeout_ms=%lu\n",
+    memset(&cache_key, 0, sizeof(cache_key));
+    cache_key.resolver = resolver;
+    cache_key.domain = domain;
+    cache_key.server_pubkey = pubkey;
+    cache_key.kcp_window = (uint32_t)kcp_window;
+    if (cache_path) {
+        time_t cache_now = time(NULL);
+        int cache_rc = cache_now < 0 ? -1 :
+            ea_calibration_cache_load(cache_path, &cache_key,
+                                      (uint64_t)cache_now,
+                                      cached, EA_CAL_MAX_PROBES,
+                                      &cached_count, &cached_created,
+                                      &cached_ttl);
+        if (cache_rc == 1) {
+            printf("cache=hit entries=%zu created_at=%llu ttl_sec=%u\\n",
+                   cached_count, (unsigned long long)cached_created,
+                   cached_ttl);
+        } else {
+            if (cache_rc < 0)
+                fprintf(stderr, "Engine A cache read failed; recalibrating: %s\\n",
+                        strerror(errno));
+            else
+                printf("cache=miss\\n");
+            cached_count = 0;
+        }
+    }
+
+    printf("Engine A calibration: resolver=%s domain=%s qtypes=%zu edns=%zu qname=%zu attempts=%lu timeout_ms=%lu\\n",
            resolver, domain, qtype_count, edns_count, qname_count,
            attempts, timeout_ms);
     printf("qtype,edns_size,qname_budget,sample,outcome,latency_ms,dns_queries,retransmissions,response_bytes,decoded_bytes\n");
@@ -285,6 +330,38 @@ int main(int argc, char **argv) {
                        (unsigned)spec.edns_udp_size,
                        (unsigned)spec.qname_wire_budget);
                 continue;
+            }
+            {
+                size_t cached_index;
+                int cache_used = 0;
+                for (cached_index = 0; cached_index < cached_count;
+                     ++cached_index) {
+                    if (cached[cached_index].spec.qtype == spec.qtype &&
+                        cached[cached_index].spec.edns_udp_size ==
+                            spec.edns_udp_size &&
+                        cached[cached_index].spec.qname_wire_budget ==
+                            spec.qname_wire_budget &&
+                        cached[cached_index].attempts >= (uint32_t)attempts) {
+                        if (candidate_count >= EA_CAL_MAX_PROBES) {
+                            rc = -1;
+                            break;
+                        }
+                        candidates[candidate_count++] = cached[cached_index];
+                        printf("%s,%u,%u,0,cache-hit,%llu,%llu,%llu,%llu,%llu\\n",
+                               hc_qtype_name(spec.qtype),
+                               (unsigned)spec.edns_udp_size,
+                               (unsigned)spec.qname_wire_budget,
+                               (unsigned long long)cached[cached_index].attempts,
+                               (unsigned long long)cached[cached_index].queries_sent_total,
+                               (unsigned long long)cached[cached_index].retransmissions_total,
+                               (unsigned long long)cached[cached_index].response_bytes_total,
+                               (unsigned long long)cached[cached_index].matched_payload_bytes_total);
+                        cache_used = 1;
+                        break;
+                    }
+                }
+                if (rc < 0) break;
+                if (cache_used) continue;
             }
             if (ea_candidate_init(&stats, &spec) != 0) {
                 rc = -1;
@@ -332,6 +409,21 @@ int main(int argc, char **argv) {
                 strerror(errno));
         memset(pubkey, 0, sizeof(pubkey));
         return 1;
+    }
+
+    if (cache_path && candidate_count > 0u && !stop_requested) {
+        time_t saved_at = time(NULL);
+        if (saved_at < 0 ||
+            ea_calibration_cache_save(cache_path, &cache_key,
+                                      (uint64_t)saved_at,
+                                      (uint32_t)cache_ttl_seconds,
+                                      candidates, candidate_count) != 0) {
+            fprintf(stderr, "Engine A cache write failed: %s\\n",
+                    strerror(errno));
+        } else {
+            printf("cache=saved entries=%zu ttl_sec=%lu\\n",
+                   candidate_count, cache_ttl_seconds);
+        }
     }
 
     ea_score_policy_default(&policy);
