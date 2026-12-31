@@ -1,6 +1,9 @@
 #define _POSIX_C_SOURCE 200809L
 #include "httpcustom.h"
 #include "smux_session.h"
+#include "enginea_cache.h"
+#include "enginea_calibration.h"
+#include "carrier_registry.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -123,8 +126,8 @@ static void usage(FILE *out, const char *program) {
         "  %s -udp IPv4[:PORT] (-pubkey HEX|-pubkey-file FILE) "
         "[-qtype auto|ns|cname|null|mx|txt|srv] "
         "[-edns-size 0|512..4096] [-qname-budget 128..255] "
-        "[-kcp-window 1..4096] [-noise-timeout DURATION] "
-        "[-status-file FILE] DOMAIN LOCALADDR\n\n"
+        "[-calibration-cache FILE] [-kcp-window 1..4096] "
+        "[-noise-timeout DURATION] [-status-file FILE] DOMAIN LOCALADDR\n\n"
         "Example:\n"
         "  %s -udp 1.1.1.1:53 -qtype auto -pubkey-file server.pub "
         "-status-file /var/run/slowdns.connected "
@@ -133,7 +136,8 @@ static void usage(FILE *out, const char *program) {
         "locks to the carrier that returns a matching KCP PUSH.\n"
         "Fixed DNS profile defaults: -edns-size 4096, -qname-budget 255.\n"
         "QNAME budget includes label-length octets and the root terminator.\n"
-        "These values stay fixed per connection; live calibration is not automatic yet.\n"
+        "Optional -calibration-cache applies only a fresh exact-key full-matrix ranking.\n"
+        "Selected carrier/EDNS/QNAME stays pinned for the process lifetime; missing or stale cache falls back to the requested setting.\n"
         "Service-compatible defaults: -kcp-window 512, -noise-timeout 60s.\n"
         "DOMAIN is the tunnel DNS zone. LOCALADDR is the local TCP listener.\n",
         program, program);
@@ -287,6 +291,9 @@ static int parse_options(int argc, char **argv, const char **resolver,
                          const char **pubkey_hex, const char **pubkey_file,
                          const char **qtype, const char **domain,
                          const char **local_addr, const char **status_file,
+                         const char **calibration_cache,
+                         int *qtype_explicit, int *edns_explicit,
+                         int *qname_explicit,
                          int *kcp_window, uint64_t *noise_timeout_ms,
                          uint16_t *edns_udp_size,
                          uint16_t *qname_wire_budget) {
@@ -298,8 +305,13 @@ static int parse_options(int argc, char **argv, const char **resolver,
     *domain = NULL;
     *local_addr = NULL;
     *status_file = NULL;
-    if (!kcp_window || !noise_timeout_ms || !edns_udp_size ||
+    *calibration_cache = NULL;
+    if (!qtype_explicit || !edns_explicit || !qname_explicit ||
+        !kcp_window || !noise_timeout_ms || !edns_udp_size ||
         !qname_wire_budget) return -1;
+    *qtype_explicit = 0;
+    *edns_explicit = 0;
+    *qname_explicit = 0;
     *kcp_window = 512;
     *noise_timeout_ms = 60000u;
     *edns_udp_size = HC_EDNS_DEFAULT_UDP_SIZE;
@@ -325,6 +337,7 @@ static int parse_options(int argc, char **argv, const char **resolver,
         } else if (!strcmp(arg, "-qtype") || !strcmp(arg, "--qtype")) {
             if (++i >= argc) return -1;
             *qtype = argv[i];
+            *qtype_explicit = 1;
         } else if (!strcmp(arg, "-edns-size") ||
                    !strcmp(arg, "--edns-size")) {
             if (++i >= argc ||
@@ -332,6 +345,7 @@ static int parse_options(int argc, char **argv, const char **resolver,
                 fprintf(stderr, "invalid -edns-size: use 0 or 512..4096\n");
                 return -1;
             }
+            *edns_explicit = 1;
         } else if (!strcmp(arg, "-qname-budget") ||
                    !strcmp(arg, "--qname-budget")) {
             if (++i >= argc ||
@@ -339,6 +353,12 @@ static int parse_options(int argc, char **argv, const char **resolver,
                 fprintf(stderr, "invalid -qname-budget: expected 128..255\n");
                 return -1;
             }
+            *qname_explicit = 1;
+        } else if (!strcmp(arg, "-calibration-cache") ||
+                   !strcmp(arg, "--calibration-cache")) {
+            if (++i >= argc || !argv[i][0] || *calibration_cache)
+                return -1;
+            *calibration_cache = argv[i];
         } else if (!strcmp(arg, "-kcp-window") ||
                    !strcmp(arg, "--kcp-window")) {
             if (++i >= argc || parse_kcp_window(argv[i], kcp_window)) {
@@ -380,6 +400,114 @@ static int parse_options(int argc, char **argv, const char **resolver,
         }
     }
     return 0;
+}
+
+static int enginea_select_cached_profile(
+    const char *cache_path, const char *resolver, const char *domain,
+    const uint8_t server_pubkey[32], uint32_t kcp_window,
+    uint64_t handshake_timeout_ms, uint16_t requested_qtype,
+    int qtype_explicit, int edns_explicit, uint16_t requested_edns,
+    int qname_explicit, uint16_t requested_qname,
+    ea_ranked_candidate *selected) {
+    static const uint16_t all_qtypes[] = {
+        HC_QTYPE_TXT, HC_QTYPE_NS, HC_QTYPE_CNAME,
+        HC_QTYPE_SRV, HC_QTYPE_MX, HC_QTYPE_NULL
+    };
+    static const uint16_t all_edns[] = {0u, 1232u, 4096u};
+    static const uint16_t all_qname[] = {128u, 192u, 255u};
+    uint16_t one_qtype[1], one_edns[1], one_qname[1];
+    const uint16_t *qtypes = all_qtypes;
+    const uint16_t *edns_sizes = all_edns;
+    const uint16_t *qname_budgets = all_qname;
+    size_t qtype_count = sizeof(all_qtypes) / sizeof(all_qtypes[0]);
+    size_t edns_count = sizeof(all_edns) / sizeof(all_edns[0]);
+    size_t qname_count = sizeof(all_qname) / sizeof(all_qname[0]);
+    ea_cache_key key;
+    ea_candidate_stats cached[EA_CAL_MAX_PROBES];
+    ea_candidate_stats measurable[EA_CAL_MAX_PROBES];
+    ea_probe_plan plan;
+    ea_score_policy policy;
+    ea_ranked_candidate ranked[EA_CAL_MAX_RESULTS];
+    size_t cached_count = 0, measurable_count = 0, ranked_count = 0;
+    size_t i, j;
+    time_t now;
+    int cache_rc;
+
+    if (!cache_path || !*cache_path || !resolver || !domain ||
+        !server_pubkey || !selected)
+        return 0;
+
+    if (qtype_explicit && requested_qtype != HC_QTYPE_AUTO) {
+        one_qtype[0] = requested_qtype;
+        qtypes = one_qtype;
+        qtype_count = 1;
+    }
+    if (edns_explicit) {
+        one_edns[0] = requested_edns;
+        edns_sizes = one_edns;
+        edns_count = 1;
+    }
+    if (qname_explicit) {
+        one_qname[0] = requested_qname;
+        qname_budgets = one_qname;
+        qname_count = 1;
+    }
+
+    if (ea_probe_plan_init(&plan, qtypes, qtype_count,
+                           edns_sizes, edns_count,
+                           qname_budgets, qname_count,
+                           EA_CAL_MAX_PROBES) != 0)
+        return 0;
+
+    memset(&key, 0, sizeof(key));
+    key.resolver = resolver;
+    key.domain = domain;
+    key.server_pubkey = server_pubkey;
+    key.client_profile_version = EA_CACHE_PROFILE_VERSION;
+    key.kcp_window = kcp_window;
+    key.handshake_timeout_ms = handshake_timeout_ms;
+
+    now = time(NULL);
+    if (now < 1) return 0;
+    cache_rc = ea_calibration_cache_load(
+        cache_path, &key, (uint64_t)now,
+        cached, EA_CAL_MAX_PROBES, &cached_count, NULL, NULL);
+    if (cache_rc != 1) return 0;
+
+    ea_score_policy_default(&policy);
+    for (i = 0; i < plan.count; ++i) {
+        int mtu = hc_transport_mtu_ex(
+            domain, plan.probes[i].qtype,
+            plan.probes[i].qname_wire_budget);
+        int found = 0;
+        if (mtu < 50 || mtu > (int)HC_MAX_KCP_PACKET)
+            continue;
+        for (j = 0; j < cached_count; ++j) {
+            const ea_candidate_stats *candidate = &cached[j];
+            if (candidate->spec.qtype == plan.probes[i].qtype &&
+                candidate->spec.edns_udp_size ==
+                    plan.probes[i].edns_udp_size &&
+                candidate->spec.qname_wire_budget ==
+                    plan.probes[i].qname_wire_budget &&
+                candidate->attempts >= policy.min_samples) {
+                if (measurable_count >= EA_CAL_MAX_PROBES)
+                    return 0;
+                measurable[measurable_count++] = *candidate;
+                found = 1;
+                break;
+            }
+        }
+        if (!found) return 0;
+    }
+    if (measurable_count == 0) return 0;
+
+    if (ea_calibration_rank(
+            measurable, measurable_count, qtypes, qtype_count,
+            &policy, ranked, EA_CAL_MAX_RESULTS, &ranked_count) != 0 ||
+        ranked_count == 0)
+        return 0;
+    *selected = ranked[0];
+    return 1;
 }
 
 static int split_local_address(const char *address, char **host_out,
@@ -746,18 +874,23 @@ static int run_session(sd_smux_session *session, int listener) {
 
 int main(int argc, char **argv) {
     const char *resolver, *pubkey_hex, *pubkey_file, *qtype, *domain, *local_addr;
-    const char *status_file;
+    const char *status_file, *calibration_cache;
     uint8_t pubkey[32];
     uint32_t conv;
     unsigned reconnect_delay = RECONNECT_INITIAL_DELAY_SEC;
     int parse_rc, mtu, listener, exit_status = 0;
-    int kcp_window;
+    int kcp_window, qtype_explicit = 0, edns_explicit = 0;
+    int qname_explicit = 0;
     uint64_t noise_timeout_ms;
     uint16_t qtype_code, edns_udp_size, qname_wire_budget;
+    ea_ranked_candidate cached_profile;
     struct sigaction action;
 
     parse_rc = parse_options(argc, argv, &resolver, &pubkey_hex, &pubkey_file,
                              &qtype, &domain, &local_addr, &status_file,
+                             &calibration_cache,
+                             &qtype_explicit, &edns_explicit,
+                             &qname_explicit,
                              &kcp_window, &noise_timeout_ms,
                              &edns_udp_size, &qname_wire_budget);
     if (parse_rc == 1) {
@@ -783,6 +916,31 @@ int main(int argc, char **argv) {
         fprintf(stderr, "cannot read -pubkey-file %s as a 64-digit hexadecimal key: %s\n",
                 pubkey_file, strerror(errno));
         return 2;
+    }
+
+    if (calibration_cache) {
+        int cache_hit = enginea_select_cached_profile(
+            calibration_cache, resolver, domain, pubkey,
+            (uint32_t)kcp_window, noise_timeout_ms, qtype_code,
+            qtype_explicit, edns_explicit, edns_udp_size,
+            qname_explicit, qname_wire_budget, &cached_profile);
+        if (cache_hit) {
+            qtype_code = cached_profile.spec.qtype;
+            edns_udp_size = cached_profile.spec.edns_udp_size;
+            qname_wire_budget = cached_profile.spec.qname_wire_budget;
+            fprintf(stderr,
+                    "Engine A calibration cache selected QTYPE=%s EDNS=%u QNAME=%u score=%u/10000; profile pinned for process lifetime\\n",
+                    hc_qtype_name(qtype_code),
+                    (unsigned)edns_udp_size,
+                    (unsigned)qname_wire_budget,
+                    cached_profile.score_basis_points);
+        } else {
+            fprintf(stderr,
+                    "Engine A calibration cache miss/incomplete; retaining requested QTYPE=%s EDNS=%u QNAME=%u\\n",
+                    hc_qtype_name(qtype_code),
+                    (unsigned)edns_udp_size,
+                    (unsigned)qname_wire_budget);
+        }
     }
 
     mtu = hc_transport_mtu_ex(domain, qtype_code, qname_wire_budget);
