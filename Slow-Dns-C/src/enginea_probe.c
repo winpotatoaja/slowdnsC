@@ -84,6 +84,15 @@ int ea_probe_execute_one(const ea_probe_runtime *runtime,
         metrics.tunnel.dns.decoded_payload_bytes;
     attempt->queries_sent = (uint32_t)queries;
     attempt->retransmissions = (uint32_t)retransmissions;
+    attempt->matching_kcp_pushes =
+        metrics.tunnel.dns.matching_kcp_pushes;
+    attempt->matching_kcp_ack_only =
+        metrics.tunnel.dns.matching_kcp_ack_only;
+    attempt->unmatched_payloads = metrics.tunnel.dns.unmatched_payloads;
+    attempt->empty_responses = metrics.tunnel.dns.empty_responses;
+    attempt->truncated_responses = metrics.tunnel.dns.truncated_responses;
+    attempt->malformed_responses = metrics.tunnel.dns.malformed_responses;
+    attempt->dns_errors = metrics.tunnel.dns.dns_errors;
     attempt->noise_handshake_succeeded =
         metrics.noise_handshake_succeeded;
 
