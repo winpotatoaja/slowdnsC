@@ -1,0 +1,1 @@
+Run 114: wait for MOBILE to be connected while WIFI remains available; then disable WIFI and verify MOBILE is default. Do not invoke svc data enable. Frida and C live probe disabled.
