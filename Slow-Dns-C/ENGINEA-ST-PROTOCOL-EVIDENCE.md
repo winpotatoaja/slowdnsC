@@ -464,6 +464,13 @@ The 8.1.22 `pollShortTXT` code shows the operational effect of the authenticated
 - It then calculates an EDNS permission boolean: **`allowEDNS = authenticated && (now < shortTXTWindow+0x38 || shortTXTProbeEvidence != nil)`**. The first term is the atomic config `authenticated` flag. The second term is true either while the temporary deadline at window `+0x38` has not elapsed or while the optional evidence object is present.
 - This boolean is passed into `shortTXTEDNS.pollTier`. If false, `pollTier` immediately returns tier **0**. If true, the adaptive scheduler can return its current tier value from **0, 768, 1024 or 1232**. Thus authentication gates the ability to use a nonzero EDNS tier; it does not add a new QTYPE or modify the TXT/IN question format.
 
+The `+0x62` caller option creates two distinct eligibility policies once `authenticated=true`:
+
+- **Standard configured FF10 pool path (`+0x62=0`):** `shortTXTProbeEvidence` is nil, so `allowEDNS` can be true only while `now < shortTXTWindow+0x38`. A matching receive refreshes that finite window; once it expires, EDNS tier falls back to zero until another qualifying receive refreshes it.
+- **Calibration-measurement path (`+0x62=1`):** `attemptRecord` allocates and attaches `shortTXTProbeEvidence`, so the second condition (`evidence != nil`) stays true for the lifetime of that attempt. After the authenticated flag is set, this path does not depend on the finite `+0x38` deadline to permit a nonzero EDNS tier. The calibration helpers later close the temporary session after the measurement.
+
+This is a direct consequence of the combined option-byte propagation, evidence-object allocation and `pollShortTXT` condition; it is a difference in EDNS eligibility policy, not a different QTYPE.
+
 The timestamp at `shortTXTWindow+0x38` is now mapped from its writers and consumer:
 
 - `shortTXTWindow.receive`, after a successfully correlated pending-poll reply, updates the duration EWMA stored at window `+0x10` using `(7×old + sample)/8` (with the first sample initializing the field).
