@@ -255,9 +255,9 @@ The receive and packet-delivery paths are distinct:
 DNSPacketConn.receiveShortTXT
   ├─ require one DNS question and a response message
   ├─ select ParseQuery or ParseExtendedQuery from short-TXT config bit 0x11
-  ├─ inspect the parser's secondary result field
-  │    ├─ non-nil: validate consecutive 16-bit big-endian segments
-  │    └─ nil: decode DNS answers
+  ├─ derive branch selector from byte-12 nibbles + four-entry lookup
+  │    ├─ nonzero: validate consecutive 16-bit big-endian segments
+  │    └─ zero: decode DNS answers
   │           ├─ observeSTQueryReply
   │           └─ queueShortTXTPackets
   │                └─ nextPacket
@@ -281,8 +281,8 @@ A different branch inside `receiveShortTXT` walks a byte slice as consecutive **
 - Each declared segment body must be at least **24 bytes**.
 - The declared length must fit in the bytes remaining after its two-byte prefix; the loop advances by prefix plus declared body length and validates the next segment.
 - The branch is selected after the configured parser succeeds and the DNS response is decoded. The parser is selected from the short-TXT config object at `DNSPacketConn+0x40`: byte `+0x11` bit 0 set calls `internal/shorttxt.ParseExtendedQuery`; bit 0 clear calls `internal/shorttxt.ParseQuery`.
-- After parser output and DNS-answer processing, `receiveShortTXT` tests a secondary parser-result field (local stack slot `+0x88`). A non-nil value enters this direct length validator; a nil value takes the `queueShortTXTPackets` packet-delivery path. The semantic name/meaning of that secondary field is not recovered yet.
-- This is a parser-result-selected validation branch, not a second parser for the `queueShortTXTPackets` stream. The `0x51` observer below is not the trigger and is not a mandatory packet header.
+- After parser success, `receiveShortTXT` derives a local branch selector from the two nibbles split out of envelope byte 12. If the first nibble is nonzero, the selector is cleared. If the first nibble is zero and the second nibble is in the range 0–3, the code loads one 64-bit entry from a four-entry table at `0x27dc2a0`; an out-of-range second nibble also clears the selector. The table entry's semantic type/name and values are not decoded. The selected nonzero value is copied into the local response context at stack slot `+0x88` and selects the direct big-endian length validator; a zero value takes the normal `dns.DecodeAnswers` → `observeSTQueryReply` → `queueShortTXTPackets` path.
+- Therefore the branch is selected by parser-output nibble metadata plus a four-entry lookup, not by a generic non-nil parser-result field. The exact meaning of the nibbles and the four table entries remains unknown. The `0x51` observer below is not the trigger and is not a mandatory packet header.
 
 #### Optional 0x51 calibration/evidence observer
 
@@ -467,7 +467,7 @@ For each discovered wire field, the record should include byte offset, width, en
 
 ## 9. Next research tasks
 
-- Continue identifying the remaining non-time fields in the 56-byte `shortTXTWindow` value and the exact flag policy for its 2x/4x retry branches. The +0x08 field's bounded AIMD-like update is mapped; determine where it is consumed and whether it gates outbound in-flight polls. Decode the semantic meaning of the secondary parser-result field at `receiveShortTXT` local +0x88 and what response/profile state causes it to be non-nil. Trace whether the bounded `calibrationResponseEvidence` count has any consumer outside its observer method; no link to `shortTXTCalibrationProof` or candidate ranking is currently established. Determine whether/how the known timer paths correspond to the `startAuthenticatedShortTXTPolling` method metadata. The exact APKM and extracted native library remain local research inputs; only derived evidence is committed.
+- Continue identifying the remaining non-time fields in the 56-byte `shortTXTWindow` value and the exact flag policy for its 2x/4x retry branches. The +0x08 field's bounded AIMD-like update is mapped; determine where it is consumed and whether it gates outbound in-flight polls. Decode the meaning of the two byte-12 nibbles and the four-entry lookup table at `0x27dc2a0` that selects the alternate receive validator. Trace whether the bounded `calibrationResponseEvidence` count has any consumer outside its observer method; no link to `shortTXTCalibrationProof` or candidate ranking is currently established. Determine whether/how the known timer paths correspond to the `startAuthenticatedShortTXTPolling` method metadata. The exact APKM and extracted native library remain local research inputs; only derived evidence is committed.
 - Trace what the captured cleanup callback does beyond its invocation and inspect the remaining non-time fields used by `shortTXTWindow.receive`; determine which runtime condition allows the post-Noise attempt-context guard to expire after its six-second refresh.
 - Identify whether short-TXT calibration and extended-ST are independent or sequential capabilities; do not assume they are the same mode.
 - Compare the observed conventional DNS baseline with Engine A's actual query and response bytes before defining any extension.
