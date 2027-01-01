@@ -16,6 +16,10 @@ The persistent inspection archive is:
 
 The archive README states that the original APKM, DEX binaries, native shared libraries and other binary payloads were not committed; it preserves derived text metadata only. Consequently, the files above do not permit instruction-level reconstruction of the Go native functions.
 
+Function-level disassembly in this ledger was performed against the locally supplied Engine A package, not inferred from the text-only archive. Input fingerprint: `Engine-A.apkm` SHA-256 `564ac41154414a0124e4add25b3236baac57c9aadc3d123379f3afeeb19db9ad`. The extracted arm64 Go shared library inspected for this pass has SHA-256 `83755753ad69c4c2bebef9c8daf532aa9060e0b69523cfd8d771a3a95d49012a`.
+
+**Go function-address normalization:** this Go 1.26.8 c-shared ELF has a zero `.gopclntab` `textStart` field. The function map was normalized with `.text + 0x50` as the Go text base and cross-checked against ARM64 stack-check/prologue sequences (including `attemptRecord` and `receiveShortTXT`). Using the earlier `.text + 0x100` assumption shifts every reported function range forward by `0xb0`; that offset is discarded. Function names and ranges cited below use the corrected base. The extracted binaries remain local and are not committed.
+
 ## 2. Directly observed Engine A facts
 
 ### DEX and native entry-point evidence
@@ -251,7 +255,8 @@ The receive call graph is:
 DNSPacketConn.receiveShortTXT
   ├─ dns.DecodeAnswers
   ├─ observeSTQueryReply
-  └─ queueShortTXTPackets
+  ├─ one branch: validate 16-bit length-prefixed segments
+  └─ another branch: queueShortTXTPackets
        └─ slowdns.nextPacket
 ```
 
@@ -263,6 +268,13 @@ The `queueShortTXTPackets` disassembly shows a second-stage bundle parser operat
 - It checks that the declared payload length fits in the bytes remaining after the 24-byte header. On success, the parser advances by the header plus declared payload length and continues with the next bundled entry.
 - The code does not establish the semantic meanings of header offsets 0–3, 5–19, or whether the 32-bit length is a fragment count, packet length, or another payload bound. The only directly supported description is “24-byte bundle-entry header with marker byte 0x51 and a 32-bit payload-length field at offset 20”.
 - The normal receive function calls `queueShortTXTPackets` only after `dns.DecodeAnswers` and `observeSTQueryReply`; this bundle format is therefore a post-DNS decoded-payload layer, not an RR TYPE/QTYPE mapping.
+
+A separate branch in `receiveShortTXT` walks a byte slice as consecutive **two-byte big-endian length-prefixed segments**:
+
+- It reads each prefix as a 16-bit big-endian value (the ARM64 code byte-swaps the native 16-bit load).
+- Each declared segment length must be at least **24 bytes**.
+- The declared length must fit in the remaining slice after the two-byte prefix; the loop advances by prefix plus declared segment length and then validates the next segment.
+- This branch is distinct from the `queueShortTXTPackets` 24-byte-header / marker-`0x51` bundle parser above. The code does not establish whether these are alternative server response modes, different stages in a larger path, or how a segment maps to a KCP packet.
 
 This establishes a concrete outer response-bundle framing rule, but not the complete short-TXT response codec or KCP segment mapping.
 
@@ -347,7 +359,7 @@ The cancellation callback is already separately mapped in §3.17: the attempt-co
 
 The function `stopUnansweredExtendedST` is called from `attemptRecord` immediately before `authenticateAutomatic`. It returns a callable stop handle; `attemptRecord` invokes that handle as soon as `authenticateAutomatic` returns.
 
-The helper constructs a `time.AfterFunc` timer whose callback is a function value for `(*DNSPacketConn).sendShortTXTLoop`. Its closure captures the packet-connection receiver and directly enters the short-TXT send/poll loop when the timer fires. The delay is the supplied duration divided by three, capped at **2 seconds**; when the supplied duration is nonpositive, the helper substitutes a 6-second default, which becomes 2 seconds after division and capping. The helper returns a stop closure that calls `Timer.Stop`. `attemptRecord` calls that stop closure immediately after `authenticateAutomatic` returns. Therefore, if authentication returns before the timer fires, the deferred poll-loop start is stopped; if the timer fires first, `sendShortTXTLoop` has already been launched. This establishes the callback and its ordering without inferring the exact wire-level condition meant by “unanswered.”
+The helper constructs a `time.AfterFunc` timer with a callback wrapper whose code pointer maps to `stopUnansweredExtendedST.func2`. The wrapper invokes a captured callable on the delayed path to `(*DNSPacketConn).sendShortTXTLoop`; the method-value trampoline `sendShortTXTLoop-fm` is present in the recovered Go function table. Thus the timer does not point directly at the method entry, even though that is the operation ultimately launched. The delay is the supplied duration divided by three, capped at **2 seconds**; when the supplied duration is nonpositive, the helper substitutes a 6-second default, which becomes 2 seconds after division and capping. The returned stop closure maps to `stopUnansweredExtendedST.func3` and calls `Timer.Stop`. `attemptRecord` invokes that stop closure immediately after `authenticateAutomatic` returns. Therefore, if authentication returns before the timer fires, the deferred poll-loop start is stopped; if the timer fires first, the wrapper launches the captured poll-loop callable. This establishes callback indirection and ordering without inferring the exact wire-level condition meant by “unanswered.”
 
 ### 3.16 Dedicated calibration/cache selection for the FF10 short-TXT profile
 
@@ -366,7 +378,7 @@ The exact fields included in `shortTXTCalibrationKey`, the complete return-struc
 
 Two timer/callback paths appear in the automatic attempt, and they must not be conflated:
 
-1. **Deferred short-TXT poll-loop start.** As detailed in 3.15, `stopUnansweredExtendedST` builds a function value whose code pointer is the actual `(*DNSPacketConn).sendShortTXTLoop` function. It passes that function value to `time.AfterFunc`; the captured receiver is the `DNSPacketConn` instance for the attempt. The returned stop closure calls `Timer.Stop`, and `attemptRecord` invokes it immediately after `authenticateAutomatic` returns. This is a delayed launch of the send/poll loop, not a newly identified DNS QTYPE or a second response decoder.
+1. **Deferred short-TXT poll-loop start.** As detailed in 3.15, `stopUnansweredExtendedST` passes a closure wrapper (`stopUnansweredExtendedST.func2`) to `time.AfterFunc`. The wrapper invokes the captured callable on the `sendShortTXTLoop` method-value path; it is not the method entry itself. The returned stop closure (`func3`) calls `Timer.Stop`, and `attemptRecord` invokes it immediately after `authenticateAutomatic` returns. This is a delayed launch of the send/poll loop, not a newly identified DNS QTYPE or a second response decoder.
 
 2. **Post-Noise guard-timer refresh.** Separately, `attemptRecord` creates an attempt context with `context.WithCancel`, then arms `time.AfterFunc` with the supplied positive timeout or a 6-second default; that timer's callback is the context cancel function. It registers an `context.AfterFunc` callback that closes the attempt's `turbotunnel.QueuePacketConn` through `QueuePacketConn.closeWithError` and then invokes a captured cleanup callback when the context is cancelled. For the short-TXT flag branch, `attemptRecord` also stores a function-value closure at connection offset `+0x80`. Its code pointer maps to the small `slowdns.Start` function in the recovered Go function table; the closure body loads its captured `*time.Timer` and calls `Timer.Reset(6s)`. `authenticateAutomatic` invokes this `+0x80` closure after `openNoise` returns on the short-TXT branch. The ordinary branch instead constructs `newClientMultiplexer`.
 
@@ -438,7 +450,7 @@ For each discovered wire field, the record should include byte offset, width, en
 
 ## 9. Next research tasks
 
-- Continue identifying the remaining non-time fields in the 56-byte `shortTXTWindow` value and the exact flag policy for its 2x/4x retry branches. The +0x08 field's bounded AIMD-like update is now mapped; determine where it is consumed and whether it actually gates outbound in-flight polls. Determine whether/how the known timer paths correspond to the `startAuthenticatedShortTXTPolling` method metadata. The exact APKM and extracted native library remain local research inputs; only derived evidence is committed.
+- Continue identifying the remaining non-time fields in the 56-byte `shortTXTWindow` value and the exact flag policy for its 2x/4x retry branches. The +0x08 field's bounded AIMD-like update is now mapped; determine where it is consumed and whether it actually gates outbound in-flight polls. Decode the relationship between the separate 16-bit length-prefixed receive branch and the 24-byte `0x51` bundle-entry branch, without assuming they describe the same layer. Determine whether/how the known timer paths correspond to the `startAuthenticatedShortTXTPolling` method metadata. The exact APKM and extracted native library remain local research inputs; only derived evidence is committed.
 - Trace what the captured cleanup callback does beyond its invocation and inspect the remaining non-time fields used by `shortTXTWindow.receive`; determine which runtime condition allows the post-Noise attempt-context guard to expire after its six-second refresh.
 - Identify whether short-TXT calibration and extended-ST are independent or sequential capabilities; do not assume they are the same mode.
 - Compare the observed conventional DNS baseline with Engine A's actual query and response bytes before defining any extension.
