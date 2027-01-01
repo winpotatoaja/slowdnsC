@@ -247,36 +247,48 @@ This separates three things that must not be conflated:
 
 The automatic limited short-TXT path proves that a private candidate can control the first two without appearing verbatim as the DNS Question QTYPE. Other sender paths must be traced independently before assigning a wire mapping to a private candidate.
 
-### 3.10 Decoded short-TXT response bundle framing
+### 3.10 Decoded short-TXT response delivery and optional calibration evidence
 
-The receive call graph is:
+The receive and packet-delivery paths are not one 24-byte bundle parser:
 
 ```
 DNSPacketConn.receiveShortTXT
+  ├─ validate DNS response / transaction ID
   ├─ dns.DecodeAnswers
   ├─ observeSTQueryReply
-  ├─ one branch: validate 16-bit length-prefixed segments
-  └─ another branch: queueShortTXTPackets
-       └─ slowdns.nextPacket
+  ├─ one branch: validate consecutive 16-bit length-prefixed segments
+  └─ packet-delivery branch:
+       queueShortTXTPackets
+         └─ nextPacket
+              └─ QueuePacketConn.QueueIncoming
+                   └─ QueuePacketConn.ReadFrom
+                        └─ kcp-go.NewConn2
 ```
 
-The `queueShortTXTPackets` disassembly shows a second-stage bundle parser operating on the decoded short-TXT payload after DNS/RDATA decoding:
+#### Length-prefixed packet delivery
 
-- It requires at least **24 bytes** for each record header before attempting to parse an entry.
-- It requires byte **4** of each 24-byte record header to equal `0x51`.
-- It loads a 32-bit value from byte offset **20** as the following payload length. On this little-endian AArch64 build, the direct word load observes that field as a little-endian 32-bit integer.
-- It checks that the declared payload length fits in the bytes remaining after the 24-byte header. On success, the parser advances by the header plus declared payload length and continues with the next bundled entry.
-- The code does not establish the semantic meanings of header offsets 0–3, 5–19, or whether the 32-bit length is a fragment count, packet length, or another payload bound. The only directly supported description is “24-byte bundle-entry header with marker byte 0x51 and a 32-bit payload-length field at offset 20”.
-- The normal receive function calls `queueShortTXTPackets` only after `dns.DecodeAnswers` and `observeSTQueryReply`; this bundle format is therefore a post-DNS decoded-payload layer, not an RR TYPE/QTYPE mapping.
+- `queueShortTXTPackets` repeatedly calls `slowdns.nextPacket` over the decoded short-TXT byte stream. `nextPacket` reads a two-byte length field through Go's `encoding/binary.Read`, allocates a buffer for that declared body, then reads the body with `io.ReadAtLeast`. It returns one body slice at a time; it does not parse or remove a 24-byte `0x51` header.
+- For each successfully extracted body, `queueShortTXTPackets` hands the body to the inbound queue of the attempt's `turbotunnel.QueuePacketConn` through `QueueIncoming`. The queue copies/enqueues the body as one packet. `QueuePacketConn.ReadFrom` returns one queued body as one packet read.
+- The same packet connection is passed to `kcp-go.NewConn2` by `authenticateAutomatic`. Therefore, in this path, **one body extracted by `nextPacket` is one datagram presented to KCP**. This identifies the packet boundary at the KCP input; it does not decode the KCP header, prove a particular KCP control/data flag, or reveal the application payload carried inside KCP.
+- The precise byte order used by `nextPacket`'s `binary.Read` length argument is not asserted here. The direct validation branch below independently establishes a big-endian 16-bit field, but that alone is not proof that every call to `nextPacket` uses the same order.
 
-A separate branch in `receiveShortTXT` walks a byte slice as consecutive **two-byte big-endian length-prefixed segments**:
+#### Separate receive-side length validation branch
 
-- It reads each prefix as a 16-bit big-endian value (the ARM64 code byte-swaps the native 16-bit load).
-- Each declared segment length must be at least **24 bytes**.
-- The declared length must fit in the remaining slice after the two-byte prefix; the loop advances by prefix plus declared segment length and then validates the next segment.
-- This branch is distinct from the `queueShortTXTPackets` 24-byte-header / marker-`0x51` bundle parser above. The code does not establish whether these are alternative server response modes, different stages in a larger path, or how a segment maps to a KCP packet.
+A different branch inside `receiveShortTXT` walks a byte slice as consecutive **two-byte big-endian length-prefixed segments**:
 
-This establishes a concrete outer response-bundle framing rule, but not the complete short-TXT response codec or KCP segment mapping.
+- The ARM64 code loads a 16-bit value and applies `REV16`, establishing big-endian interpretation.
+- Each declared segment body must be at least **24 bytes**.
+- The declared length must fit in the bytes remaining after its two-byte prefix; the loop advances by prefix plus declared body length and validates the next segment.
+- This is a separate validation branch from the `queueShortTXTPackets` → `nextPacket` packet-delivery path. Its exact trigger and semantic role relative to queued packets remain unresolved; it is not evidence that the marker-`0x51` records are mandatory transport frames.
+
+#### Optional 0x51 calibration/evidence observer
+
+- `queueShortTXTPackets` checks an optional function value stored at `DNSPacketConn+0x48`. When present, it invokes that callback with the extracted packet body before the body is queued.
+- The callback maps to `(*calibrationResponseEvidence).observe`. This observer checks calibration/evidence conditions: the body must contain the expected leading 32-bit size/correlation value (the observer compares that value plus one with its stored atomic high-water value), the current accepted-evidence count must be below the supplied bound, and candidate entries must have at least a **24-byte** header.
+- Within each candidate entry the observer checks marker byte **0x51** at offset **4**, reads a little-endian 32-bit length at offset **20**, requires a nonzero value, and verifies that the declared value fits after the 24-byte header. A matching entry advances the observer's atomic accepted-evidence count.
+- This is an optional observer used for calibration/evidence accounting. It does **not** establish a mandatory packet bundle format, does not split the body into KCP datagrams, and does not rewrite the body that is subsequently delivered to `QueuePacketConn`. The semantic meanings of the other header bytes and the relationship between this evidence count and higher-level calibration selection are still unknown.
+
+The proven transport framing boundary is therefore the length-prefixed body returned by `nextPacket` and enqueued as one `QueuePacketConn` packet for KCP. The big-endian validator is a distinct receive branch; the `0x51`/24-byte structure is optional calibration evidence inspection. None of these findings completes the short-TXT response codec or maps inner fields to KCP semantics.
 
 ### 3.11 Automatic authentication after a short-TXT candidate is selected
 
@@ -342,7 +354,7 @@ Directly observed from the ARM64 disassembly:
 - The window caches a candidate earliest-expiry `time.Time` at receiver offsets `+0x50`, `+0x58` and `+0x60`. `expire(now)` first compares `now` with this cached deadline. If it is still in the future, the scan is skipped. Once the cached deadline has elapsed, the function clears the cache, iterates the map, deletes entries whose per-entry deadline is no longer in the future, and recomputes the earliest deadline among entries that remain. This identifies the expiry/eviction mechanism more precisely than a generic timeout description.
 - In `receive`, the time-difference sample produced by `time.Time.Sub` initializes a metric at receiver offset `+0x10`; subsequent samples update it as **(7 × previous + new sample) / 8**. The arithmetic is directly visible, but the source-level metric name and whether it represents RTT, queue age or another elapsed-time measure are not established.
 - A separate bookkeeping count is bounded at **64** in one update path. Its exact relationship to map size and the receive-history policy are not fully recovered; it should not be described as a proven 64-entry packet ring.
-- `receive` may call `shortTXTEDNS.observe` on the accepted observation branch. `handleShortTXTReply` invokes `expire` before packet handling, passes decoded data to `queueShortTXTPackets`, then forwards reply metadata into `shortTXTWindow.receive`. Bundle parsing and poll-window correlation are therefore consecutive but distinct stages.
+- `receive` may call `shortTXTEDNS.observe` on the accepted observation branch. `handleShortTXTReply` invokes `expire` before packet handling, passes decoded data to `queueShortTXTPackets`, then forwards reply metadata into `shortTXTWindow.receive`. Packet extraction/queueing, optional calibration-evidence observation, and poll-window correlation are distinct operations.
 
 ### 3.14.1 Adaptive poll-window adjustment — newly confirmed
 
@@ -410,7 +422,8 @@ The current artifacts do not establish any of the following:
 | Numeric RR/QTYPE | Base and extended short-TXT questions are TXT QTYPE 16 / QCLASS IN. The limited `attemptRecord` path uses this short-TXT sender. A separate ordinary encoder maps candidate `0xFF0A` to QTYPE 10 (NULL) in its reachable `compactQuery` branch. The helper has FF12→48 and FF10→16 translations but those branches are not proven reachable. No numeric value has been tied conclusively to the human-readable label “ST”. |
 | `writeSTWire` | Its two callers, send-evidence tracking and delegated writer path are known. The precise full argument/body layout, meaning of all header values, any authentication coverage and every return/error condition are not reconstructed. |
 | `writeExtendedSTQuery` | Query QTYPE 16 / QCLASS IN, a first QNAME label of 56 octets, lowercase unpadded Base32 label encoding and optional OPT TYPE 41 with the configured EDNS size are established. The semantic meaning of the 13-byte envelope fields, full response layout and fragment rules remain unknown. |
-| `observeSTQueryReply` | It sums `len+1` for each returned 24-byte Go slice descriptor and matches that total against the send-side `len(serialized DNS query)-16` value plus three 16-bit fields. This establishes a size-correlation rule, but not the full semantic model of every decoded answer element or the remaining KCP mapping. The later bundle parser has a separate 24-byte entry header, marker 0x51 and a 32-bit length at offset 20. |
+| `observeSTQueryReply` | It sums `len+1` for each returned 24-byte Go slice descriptor and matches that total against the send-side `len(serialized DNS query)-16` value plus three 16-bit fields. This establishes a size-correlation rule, but not the full semantic model of every decoded answer element or the remaining KCP mapping. The separate `calibrationResponseEvidence.observe` callback performs optional 24-byte/marker-`0x51` evidence inspection. |
+| `queueShortTXTPackets` / `nextPacket` | `nextPacket` extracts one length-prefixed body from the decoded TXT stream; `queueShortTXTPackets` enqueues each body unchanged as one `QueuePacketConn` packet. That packet connection is passed to `kcp-go.NewConn2`, proving the body-to-KCP-datagram boundary. An optional `calibrationResponseEvidence.observe` callback checks 24-byte records with marker `0x51` and a little-endian length at offset 20, but this is calibration evidence inspection, not mandatory packet framing. The exact `nextPacket` length byte order, meanings of evidence-header fields, and KCP/application payload mapping remain unknown. |
 | `shortTXTCalibrationProof` | It returns the maximum matched query/TXT-size measure and the accepted EDNS setting clamped to 512; the name does not describe a cryptographic proof. How the caller uses the returned pair in the final candidate-pair ranking is not fully reconstructed. |
 | `startAuthenticatedShortTXTPolling` | The qualified name exists in native string metadata but has no standalone function range in the recovered `.gopclntab`. The actual delayed loop-start callback in `stopUnansweredExtendedST` is mapped to `(*DNSPacketConn).sendShortTXTLoop`; the separate post-Noise callback at connection offset `+0x80` resets a guard timer to 6 seconds. The exact relationship between the named method metadata and these paths, and the exact authenticated-poll payload/state semantics, remain unproven. |
 | `shortTXTWindow` | The map key is `random16-A | counter16 | random16-B`: the two random halves come from a fresh four-byte `crypto/rand.Read` result and the middle field is the incrementing connection counter at `DNSPacketConn+0x38`. The incoming 64-bit field at map-value offset 48 is the selected EDNS UDP payload size (0/768/1024/1232), checked before deleting a matching poll entry. Each 56-byte value contains a `time.Time` expiry at offset 24; the cached earliest expiry at receiver offsets +0x50..+0x60 triggers a scan that deletes expired entries and recomputes the next deadline. `receive` updates a time-difference EWMA as (7×old+new)/8. The field at receiver offset +0x08 now has a directly observed AIMD-like adjustment: +1 up to 64 when correlated receive load reaches roughly half the current value, and halving with a floor of 4 when the expiry path has no live entries. Its role as a hard outbound send cap is not yet proven. The EDNS-size match is correlation bookkeeping, not authentication. |
@@ -450,7 +463,7 @@ For each discovered wire field, the record should include byte offset, width, en
 
 ## 9. Next research tasks
 
-- Continue identifying the remaining non-time fields in the 56-byte `shortTXTWindow` value and the exact flag policy for its 2x/4x retry branches. The +0x08 field's bounded AIMD-like update is now mapped; determine where it is consumed and whether it actually gates outbound in-flight polls. Decode the relationship between the separate 16-bit length-prefixed receive branch and the 24-byte `0x51` bundle-entry branch, without assuming they describe the same layer. Determine whether/how the known timer paths correspond to the `startAuthenticatedShortTXTPolling` method metadata. The exact APKM and extracted native library remain local research inputs; only derived evidence is committed.
+- Continue identifying the remaining non-time fields in the 56-byte `shortTXTWindow` value and the exact flag policy for its 2x/4x retry branches. The +0x08 field's bounded AIMD-like update is now mapped; determine where it is consumed and whether it actually gates outbound in-flight polls. Trace which condition selects the direct 16-bit validator, determine the exact byte order passed to `nextPacket`'s `binary.Read`, and identify who installs the optional `0x51` evidence callback and how its count feeds calibration. Determine whether/how the known timer paths correspond to the `startAuthenticatedShortTXTPolling` method metadata. The exact APKM and extracted native library remain local research inputs; only derived evidence is committed.
 - Trace what the captured cleanup callback does beyond its invocation and inspect the remaining non-time fields used by `shortTXTWindow.receive`; determine which runtime condition allows the post-Noise attempt-context guard to expire after its six-second refresh.
 - Identify whether short-TXT calibration and extended-ST are independent or sequential capabilities; do not assume they are the same mode.
 - Compare the observed conventional DNS baseline with Engine A's actual query and response bytes before defining any extension.
