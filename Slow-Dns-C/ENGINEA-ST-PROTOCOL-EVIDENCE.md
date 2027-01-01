@@ -269,16 +269,25 @@ The receive and packet-delivery paths are distinct:
 DNSPacketConn.receiveShortTXT
   ├─ require one DNS question and a response message
   ├─ select ParseQuery or ParseExtendedQuery from short-TXT config bit 0x11
-  ├─ derive branch selector from byte-12 nibbles + four-entry lookup
-  │    ├─ nonzero: validate consecutive 16-bit big-endian segments
-  │    └─ zero: decode DNS answers
-  │           ├─ observeSTQueryReply
-  │           └─ queueShortTXTPackets
-  │                └─ nextPacket
-  │                     └─ optional calibrationResponseEvidence.observe
-  │                     └─ QueuePacketConn.QueueIncoming
-  │                          └─ QueuePacketConn.ReadFrom
-  │                               └─ kcp-go.NewConn2
+  ├─ derive EDNS tier from byte-12 nibbles
+  └─ attempt dns.DecodeAnswers
+       ├─ decode succeeds, tier 0
+       │    ├─ observeSTQueryReply
+       │    └─ queueShortTXTPackets
+       ├─ decode succeeds, tier nonzero
+       │    ├─ validate consecutive 16-bit BigEndian segments (min 24 bytes)
+       │    └─ nonblocking response event
+       └─ decode fails, tier nonzero
+            └─ nonblocking error response event
+                 └─ sendShortTXTLoop / handleShortTXTReply
+                      └─ correlate pending shortTXTWindow entry
+                           └─ queueShortTXTPackets
+                                └─ nextPacket
+                                     └─ optional calibrationResponseEvidence.observe
+                                     └─ QueuePacketConn.QueueIncoming
+                                          └─ QueuePacketConn.ReadFrom
+                                               └─ UDPSession.defaultReadLoop
+                                                    └─ packetInput / KCP.Input
 ```
 
 #### Length-prefixed packet delivery
@@ -286,6 +295,20 @@ DNSPacketConn.receiveShortTXT
 - `queueShortTXTPackets` repeatedly calls `slowdns.nextPacket` over the decoded short-TXT byte stream. `nextPacket` reads its two-byte length through `encoding/binary.Read` using the `encoding/binary.BigEndian` interface, allocates a buffer for that declared body, then reads the body with `io.ReadAtLeast`. The ByteOrder interface is confirmed by the relocation table at `0x278d310`: its method entries resolve to `encoding/binary.(*bigEndian).PutUint16/PutUint32/PutUint64`, `String`, and `Uint16/Uint32/Uint64`. The binary.Read call is at `nextPacket+0x48` (PC `0x1c932f8`).
 - The returned slice is one body at a time; `nextPacket` does not parse or remove a 24-byte `0x51` header. Each successfully extracted body is handed to the attempt's `turbotunnel.QueuePacketConn.QueueIncoming` as one packet. `QueuePacketConn.ReadFrom` returns one queued body as one packet read.
 - The same packet connection is passed to `kcp-go.NewConn2` by `authenticateAutomatic`. Therefore, in this path, **one big-endian-16-bit-length-prefixed body extracted by `nextPacket` is one datagram presented to KCP**. This identifies the packet boundary at the KCP input; it does not decode the KCP header, prove a particular KCP control/data flag, or reveal the application payload carried inside KCP.
+
+#### QueuePacketConn-to-KCP boundary and KCP stream mode
+
+The packet adapter and KCP layer were traced separately to avoid conflating the ST envelope's fragment count/index with KCP segmentation:
+
+- `QueuePacketConn.ReadFrom` removes and copies **one queued body per call**. The adapter does not concatenate multiple queue entries. Its type does not implement the vectorized batch-read interface checked by `UDPSession.readLoop`, so this session uses `UDPSession.defaultReadLoop`.
+- `defaultReadLoop` allocates a 1500-byte packet buffer, calls the `net.PacketConn.ReadFrom` interface once, checks the returned size, then calls `UDPSession.packetInput` once for that read. `packetInput` processes the transport packet and reaches `UDPSession.kcpInput`; on the non-FEC path, `kcpInput` passes the payload to `KCP.Input`.
+- One KCP input packet may contain **multiple KCP segments**. `KCP.Input` walks the supplied input buffer by each segment's encoded length and processes successive headers/payloads. Therefore the outer one-queued-body → one-ReadFrom → one-packetInput boundary does not imply one outer body equals one KCP segment.
+- The automatic path calls `configureClientKCP` immediately after `kcp-go.NewConn2`. `configureClientKCP` invokes `UDPSession.SetStreamMode(true)`, which writes the KCP stream flag at KCP offset `+0x6c`. The ordinary `slowdns.run` path also calls this same configuration function. In the `0xFF10` path, a later candidate-specific `SetACKNoDelay(false)` changes ACK scheduling but does not clear stream mode.
+- `KCP.Send` reads the stream flag. When it is enabled, it first attempts to append new bytes to the last queued send segment if that segment has available MSS capacity; for newly queued segments it writes KCP `frg=0`. When stream mode is disabled, it writes the remaining-segment count (decrementing toward zero) into `frg` for message fragmentation. This establishes the local **outbound** KCP stream-mode behavior.
+- The receive side does not use the local stream flag to choose its grouping. `UDPSession.Read` calls `KCP.PeekSize` and then `KCP.Recv`. Both inspect the incoming KCP `frg` byte: if the first queued segment has `frg=0`, the readable unit is that segment; if it has nonzero `frg`, the code waits until the sequence through a terminal `frg=0` segment is queued and combines those KCP segments into one read. Thus inbound KCP message reassembly is driven by the **peer's on-wire KCP frg values**, not by Engine A's local `SetStreamMode(true)` call.
+- No ST-level reassembly keyed by byte-12 count/index was found between `handleShortTXTReply`, `queueShortTXTPackets` and the KCP input adapter. That does not rule out fragment assembly on the server or at a higher layer; it only establishes that this client receive path queues each extracted body independently and leaves KCP segment handling to KCP.
+
+The three independent boundaries are therefore: ST envelope/count-index validation; two-byte length-prefixed extraction of each KCP datagram; and the KCP segment/`frg` rules within that datagram.
 
 #### Separate receive-side length validation branch
 
