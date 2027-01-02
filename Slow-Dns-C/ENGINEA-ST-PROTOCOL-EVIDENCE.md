@@ -608,6 +608,21 @@ This audit follows the actual 0x70-byte `automaticOptions` value from configured
 
 - The `attemptRecord` call from `selectCalibratedShortTXT` is the selected FF10 execution attempt; its returned connection/error pair feeds the selector's result path. It does not inherit the measurement helper's modified temporary options because the selector preserves and recopies the original caller object. The measurement's evidence object is used to derive calibration output/cache state, not propagated as the final session's evidence pointer.
 
+#### Complete direct-call inventory for `attemptRecord`
+
+A whole-`.text` direct-branch scan found these internal call sites. This closes the possibility that another ordinary direct caller silently turns on the evidence flag in the inspected build:
+
+| Caller / PC | Role in the recovered flow | `+0x62` provenance |
+|---|---|---|
+| `connectAutomaticChoice` / `0x1c82d40` | Candidate connection attempt used by the authenticated-choice path. | Copies caller options; no local change to `+0x62`. |
+| `selectCalibratedRecord` / `0x1c88788` | Generic calibrated-record path. The FF10 candidate branches to `selectCalibratedShortTXT` instead of this generic attempt. | Copies caller options; no `+0x62` write. |
+| `measureCalibrationRecord` / `0x1c894d4` | Temporary generic record measurement. | Explicitly sets `+0x62=1` in its local copy at `0x1c89484`. |
+| `selectCalibratedShortTXT` / `0x1c8cec0` | Selected FF10 attempt after the short-TXT calibration/selection result is available. | Re-copies the original caller options; retains configured `+0x62=0`. |
+| `measureSTCalibration` / `0x1c8dbd4` | Temporary FF10 short-TXT measurement. | Explicitly sets `+0x62=1` in its local copy at `0x1c8db30`. |
+| `attemptCompatibleRecord` / `0x1c9e6a4`, `0x1c9e740`, `0x1c9e798` | FF10 QNAME-compatibility attempts/retry variants. | Copies caller options; modifies `+0x64` for retry state, not `+0x62`. |
+
+The only direct internal `attemptRecord` call sites that explicitly set the evidence flag are the two measurement helpers. In the configured FF10 path, the dedicated selector and its compatibility/final-attempt branches preserve the original zero flag. This table is specific to the recovered v955 `.text` call graph.
+
 **Conclusion (build 955):** the standard configured FF10 path performs temporary measurements with `+0x62=1`, but the subsequent selected-session attempt still receives `+0x62=0`. Thus the calibration probe's evidence-object override does not carry over to the live selected session. Combined with §3.30, this explains why a calibration measurement can exercise nonzero EDNS while the standard configured session starts with a zero EDNS deadline and nil evidence pointer. It establishes an option-propagation split; whether the product intended the persistent session to use a different bootstrap mechanism remains unproven.
 ## 3. Conventional DNSTT baseline — known separately from Engine A extensions
 
