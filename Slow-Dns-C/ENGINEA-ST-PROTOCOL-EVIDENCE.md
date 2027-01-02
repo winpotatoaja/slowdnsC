@@ -960,3 +960,16 @@ The dispatch proves distinct UDP and TLS/DoT setup branches, and an explicit HTT
 
 Relevant bodies/call sites: `openObservedResolverPacketConn` **0x1c84fb0**; `resolverSelection.dialAddress` **0x1c99080**; `resolverSelection.dotDialer` **0x1c992f0**; `resolveUDPContext` **0x1c99d90**; UDP branch to `resolvePublicUDPResolver` at PC **0x1c857b0**; TLS/DoT branch to `dotDialer` at PC **0x1c85640**.
 
+
+
+### 3.44 Standard resolver-selected startup disables the UDP IPv4 fallback (8.1.22 build 955)
+
+The six-entry IPv6-to-IPv4 mapper and the one-shot switching connection described in §3.42 are present in the APK, but the standard resolver-selected startup path passes the disable bit. The value was traced from the public wrapper through the configured-session closure to the UDP connection constructor:
+
+- In `StartResolverSelectedSessionsWithSocketProtector` (body **0x1c87690**), the caller writes byte value **1** to its stack argument at **SP+0x60** (PC **0x1c878cc–0x1c878d0**) immediately before calling `startConfiguredSessionsOptions` at PC **0x1c878dc**.
+- `startConfiguredSessionsOptions` has a **0x3f0-byte** stack frame (body **0x1c87b30**). Its closure setup reads the incoming stack byte at **SP+0x450**, which aliases the caller's **SP+0x60**, and copies it into closure-context offset **+0x18** (PC **0x1c87f94–0x1c87f98**).
+- The configured-options closure (body **0x1c88180**) copies that byte into the resolver-transport mode field at offset **+0x20** (PC **0x1c881ec–0x1c88248**).
+- The UDP branch of `openObservedResolverPacketConn` (body **0x1c84fb0**) calls `newObservedUDPPacketConn` at PC **0x1c85958**. That constructor (body **0x1c86fa0**) reads the mode byte at receiver offset **+0x20** and passes it to `fallbackIPv4ResolverAddr` (PC **0x1c87008**).
+- `fallbackIPv4ResolverAddr` tests bit 0 at PC **0x1c9964c** and returns no alternate address when that bit is set.
+
+Therefore the standard `StartResolverSelectedSessionsWithSocketProtector` UDP route has **fallback disabled**. The six-address map and 1.2 s switch remain verified helper behavior, but they are not exercised by this standard resolver-selected route. For the UDP-only first C slice, retaining one primary UDP socket is consistent with the observed selected path; do not add the fallback wrapper to this route. Other startup paths with a zero mode byte would require separate evidence before being treated as in-scope.

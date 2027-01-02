@@ -149,7 +149,7 @@ static void usage(FILE *out, const char *program) {
         "DNSTT AUTO probes TXT, NS, CNAME, SRV, MX and NULL, then "
         "locks to the carrier that returns a matching KCP PUSH.\n"
         "Fixed DNS profile defaults: -edns-size 4096, -qname-budget 255.\n"
-"        "UDP_ENDPOINT accepts udp://, IPv4, hostname, or bracketed IPv6.\n"
+        "UDP_ENDPOINT accepts udp://, IPv4, hostname, or bracketed IPv6.\n"
         "TLS, DoT and HTTPS resolver transports are not supported.\n"
         "QNAME budget includes label-length octets and the root terminator.\n"
         "Use -adaptive-cache FILE with one -udp endpoint to lock a measured profile.\n"

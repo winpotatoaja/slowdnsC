@@ -231,15 +231,15 @@ UDP-only implementation scope for the first slice:
 - The production client remains `-udp` only. Both existing raw endpoints and explicit `udp://` endpoints are accepted; `tls://`, `dot://` and `https://` are rejected.
 - Literal IPv4 and IPv6 endpoints are connected directly through their address family. IPv6 accepts `[IPv6]:PORT` and bare `IPv6` (default port 53). Hostnames retain the existing IPv4-only resolution behavior; no A/AAAA answer selection policy has been invented.
 - The six existing DNS carrier wire formats, EDNS profile propagation, KCP and Noise layers remain unchanged. This is endpoint/transport scope, not a new carrier protocol.
-- The six-address IPv6-to-IPv4 fallback table and 1.2 s switching behavior are documented from the APK, but are **not yet enabled in C**. The mode byte's public-input mapping and exact resolver admission predicate still need to be established before enabling fallback.
+- The APK's standard `StartResolverSelectedSessionsWithSocketProtector` path passes mode byte `1`; bit 0 disables the IPv6-to-IPv4 fallback helper. Thus this selected UDP path uses only its primary socket. The six-entry mapper and 1.2 s switching wrapper exist in the binary, but are not used on this path; C should not add them to the initial Engine A UDP route. See protocol evidence §3.44.
 - TLS/DoT internals are deferred completely; they are not acceptance requirements for this UDP-only slice.
 
 Remaining APK-alignment work before EA-5 can pass:
 
 1. Finish the resolver-selected wrapper's full argument mapping and exact conditions around its bare-IP admission check.
 2. Complete the `resolveUDPContext` resolver-interface audit, including the identity of the dynamic method and how multiple A/AAAA answers are selected.
-3. Establish the call-site value of the fallback-disable mode bit; then integrate and test the six exact IPv6-to-IPv4 mappings and one-time fallback lifecycle.
-4. Compare the resulting UDP path with the APK while keeping the existing C ranked-cache supervisor separate; do not retrofit guessed cache/cursor/cooldown behavior.
+3. Keep the standard resolver-selected UDP path on one primary socket, matching the verified disable bit. Audit any separate startup entrypoint before considering the dormant fallback helper.
+4. Complete the exact resolver-IP admission predicate and hostname A/AAAA method/answer selection before broadening resolver inputs.
 5. Keep the six legacy carrier wire formats unchanged. Keep the private Short-TXT/FF10 codec blocked until an independent response vector or compatible server exists.
 
 The latest harness-only correction is [commit c89e2bfd](https://github.com/winpotatoaja/slowdnsC/commit/c89e2bfd4f598457b3d6d9e5f6fe74a3b566ca9c). It makes the KCP loopback responder expect the caller's explicit EDNS profile (1232 for the UDP-profile test, 4096 for the default KCP wrapper). It changes no production protocol code and is not an APK compatibility result. Its push-triggered CI run [#53289633004](https://github.com/winpotatoaja/slowdnsC/actions/runs/53289633004) was cancelled by the following documentation push; the latest run must be checked separately. No test outcome is claimed.
