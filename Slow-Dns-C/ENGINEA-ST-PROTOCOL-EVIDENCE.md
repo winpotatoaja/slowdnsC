@@ -946,3 +946,17 @@ The observed behavior is therefore **one primary UDP endpoint plus at most one p
 
 Function/body references from the inspected binary: `resolvePublicUDPResolver` body **0x1c99b10**; `isPublicResolverIP` body **0x1c99c30**; `fallbackIPv4ResolverAddr` body **0x1c99630**; `fallbackIPv4ResolverIP` body **0x1c99790**; `resolverTransport.newObservedUDPPacketConn` body **0x1c86fa0**; `switchingPacketConn.WriteTo` body **0x1c86060**; `ReadFrom` body **0x1c85f40**; `armFallbackTimer` body **0x1c86960**; `markResponseSeen` body **0x1c86b10**; and `switchToFallback` body **0x1c86c40**.
 
+
+### 3.43 Resolver transport scheme dispatch (8.1.22 build 955)
+
+The body of `resolverTransport.openObservedResolverPacketConn` contains explicit byte-prefix comparisons for these transport strings:
+
+- **`https://`**: a separate prefix guard checks at least eight bytes and takes an error-return path. This is consistent with the resolver-selected wrapper's independent HTTPS-prefix rejection. Do not implement this as a DoH transport.
+- **`tls://`** and **`dot://`**: both six-byte prefixes are tested in the scheme-selection body and converge on the branch that calls `resolverSelection.dotDialer` (direct call at PC **0x1c85640**). The exact TLS configuration, handshake, and fallback behavior inside this branch remain under audit; the symbol name and dispatch target are not enough to copy a presumed DoT configuration.
+- **`udp://`**: the six-byte prefix has a separate branch. That branch calls `resolvePublicUDPResolver` (PC **0x1c857b0**) and then opens the observed UDP packet connection. The IPv6-to-IPv4 fallback described in §3.42 belongs to this UDP branch.
+- `resolverSelection.dialAddress` is called by the configured-options setup path before `resolveUDPContext`; it parses a host-and-port pair with `net.SplitHostPort` and canonicalizes IP literals with `netip.ParseAddr`. `resolveUDPContext` again splits host and port, parses the port numerically and validates its range. A literal IP follows the local address-construction branch; a hostname goes through a dynamic resolver-interface call at receiver offset **+0x28**. The interface method identity and address-selection policy for multiple DNS answers are not yet established.
+
+The dispatch proves distinct UDP and TLS/DoT setup branches, and an explicit HTTPS rejection. It does **not** yet prove the full option semantics or that every string accepted by one helper is accepted by every public entrypoint. Keep UDP fallback behavior isolated from the TLS/DoT dialer until the latter's own call graph is decoded.
+
+Relevant bodies/call sites: `openObservedResolverPacketConn` **0x1c84fb0**; `resolverSelection.dialAddress` **0x1c99080**; `resolverSelection.dotDialer` **0x1c992f0**; `resolveUDPContext` **0x1c99d90**; UDP branch to `resolvePublicUDPResolver` at PC **0x1c857b0**; TLS/DoT branch to `dotDialer` at PC **0x1c85640**.
+

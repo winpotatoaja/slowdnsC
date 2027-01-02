@@ -224,14 +224,15 @@ What the original HTTP Custom 8.1.22 (955) APK actually shows:
 - `resolvePublicUDPResolver` resolves a UDP address and applies `isPublicResolverIP`. The predicate references the initialized prefix `64:ff9b::/96` and Go `netip` global-unicast/private classification helpers. The exact predicate must be retained; do not replace it with a broad “public IP” heuristic.
 - The observed UDP transport can create one primary connection and at most one mapped IPv4 fallback. The fallback mapping is limited to six exact IPv6 literals, preserves the original port (or uses 53 when zero), and can be disabled by a mode bit.
 - When both connections exist, `switchingPacketConn` uses a one-time **1.2 s** timer after the first successful write. A received response cancels it. A timer expiry or UDP timeout switches to the fallback, closes the primary, and clears the fallback slot. This is not resolver ranking, cache rotation, or a list of interchangeable candidates.
-- See [ENGINEA-ST-PROTOCOL-EVIDENCE.md](ENGINEA-ST-PROTOCOL-EVIDENCE.md), §§3.20–3.21 and §3.42 for the call chain, admission, exact fallback table and switch state.
+- See [ENGINEA-ST-PROTOCOL-EVIDENCE.md](ENGINEA-ST-PROTOCOL-EVIDENCE.md), §§3.20–3.21 and §§3.42–3.43 for the call chain, address admission, exact fallback table, switch state and transport-scheme dispatch.
 
 Required work before further EA-5 implementation:
 
 1. Finish the resolver-selected wrapper's full argument mapping and the exact conditions around its bare-IP admission check.
-2. Trace `resolverSelection.dialAddress`, `resolveUDPContext` and the scheme-specific dialer path; establish how resolver input becomes the UDP remote address and which path uses the one-time fallback wrapper.
-3. Compare the exact primary/fallback semantics with the C network path. The existing C ranked-cache supervisor is a separate prototype; do not retrofit guessed cache/cursor/cooldown behavior into the APK path.
-4. Only then change C code and derive integration tests from the observed APK behavior. Keep the six legacy carrier wire formats unchanged. Keep the private Short-TXT/FF10 codec blocked until an independent response vector or compatible server exists.
+2. Complete the `resolveUDPContext` resolver-interface audit, including the identity of the dynamic method and how multiple A/AAAA answers are selected.
+3. Decode the TLS/DoT branch through `resolverSelection.dotDialer`, including TLS configuration, handshake and timeout/fallback behavior. Keep it distinct from the proven UDP fallback branch.
+4. Compare the exact primary/fallback semantics with the C network path. The existing C ranked-cache supervisor is a separate prototype; do not retrofit guessed cache/cursor/cooldown behavior into the APK path.
+5. Only then change C code and derive integration tests from the observed APK behavior. Keep the six legacy carrier wire formats unchanged. Keep the private Short-TXT/FF10 codec blocked until an independent response vector or compatible server exists.
 
 The latest harness-only correction is [commit c89e2bfd](https://github.com/winpotatoaja/slowdnsC/commit/c89e2bfd4f598457b3d6d9e5f6fe74a3b566ca9c). It makes the KCP loopback responder expect the caller's explicit EDNS profile (1232 for the UDP-profile test, 4096 for the default KCP wrapper). It changes no production protocol code and is not an APK compatibility result. Its push-triggered CI run [#53289633004](https://github.com/winpotatoaja/slowdnsC/actions/runs/53289633004) was cancelled by the following documentation push; the latest run must be checked separately. No test outcome is claimed.
 
