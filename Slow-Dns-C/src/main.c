@@ -149,8 +149,11 @@ static void usage(FILE *out, const char *program) {
         "locks to the carrier that returns a matching KCP PUSH.\n"
         "Fixed DNS profile defaults: -edns-size 4096, -qname-budget 255.\n"
         "QNAME budget includes label-length octets and the root terminator.\n"
-        "Use -adaptive-cache FILE with -qtype auto to lock a measured Noise-compatible profile.\n"
-        "A missing, stale or ineligible cache falls back to legacy AUTO and configured defaults.\n"
+        "Use -adaptive-cache FILE with one -udp endpoint to lock a measured profile.\n"
+        "For failover, repeat -resolver-cache ENDPOINT CACHE at least twice; use caches from equivalent enginea-calibrate runs.\n"
+        "Each reconnect preflights Noise NK plus matching KCP PUSH before opening a new session.\n"
+        "A live session is never rotated; failover happens only after it closes.\n"
+        "Resolver-cache mode selects EDNS/QNAME from the calibration cache.\n"
         "Cache matching also requires the same -noise-timeout used during calibration.\n"
         "A selected profile stays fixed across reconnects; there is no timer-based rotation.\n"
         "Service-compatible defaults: -kcp-window 512, -noise-timeout 60s.\n"
@@ -501,6 +504,7 @@ static int parse_options(int argc, char **argv, const char **resolver,
                          uint16_t *edns_udp_size,
                          uint16_t *qname_wire_budget) {
     int i;
+    int edns_option_set = 0, qname_option_set = 0;
     *resolver = NULL;
     if (!resolver_inputs || !resolver_count || resolver_capacity == 0u)
         return -1;
@@ -560,6 +564,7 @@ static int parse_options(int argc, char **argv, const char **resolver,
                 fprintf(stderr, "invalid -edns-size: use 0 or 512..4096\n");
                 return -1;
             }
+            edns_option_set = 1;
         } else if (!strcmp(arg, "-qname-budget") ||
                    !strcmp(arg, "--qname-budget")) {
             if (++i >= argc ||
@@ -567,6 +572,7 @@ static int parse_options(int argc, char **argv, const char **resolver,
                 fprintf(stderr, "invalid -qname-budget: expected 128..255\n");
                 return -1;
             }
+            qname_option_set = 1;
         } else if (!strcmp(arg, "-kcp-window") ||
                    !strcmp(arg, "--kcp-window")) {
             if (++i >= argc || parse_kcp_window(argv[i], kcp_window)) {
@@ -619,6 +625,11 @@ static int parse_options(int argc, char **argv, const char **resolver,
         }
         if (*resolver_count && parsed_qtype != HC_QTYPE_AUTO) {
             fprintf(stderr, "-resolver-cache requires -qtype auto\n");
+            return -1;
+        }
+        if (*resolver_count && (edns_option_set || qname_option_set)) {
+            fprintf(stderr,
+                    "-edns-size and -qname-budget are selected by resolver caches; do not set them in -resolver-cache mode\n");
             return -1;
         }
         if (*resolver_count && *adaptive_cache_file) {
