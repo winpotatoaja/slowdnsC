@@ -624,6 +624,26 @@ A whole-`.text` direct-branch scan found these internal call sites. This closes 
 The only direct internal `attemptRecord` call sites that explicitly set the evidence flag are the two measurement helpers. In the configured FF10 path, the dedicated selector and its compatibility/final-attempt branches preserve the original zero flag. This table is specific to the recovered v955 `.text` call graph.
 
 **Conclusion (build 955):** the standard configured FF10 path performs temporary measurements with `+0x62=1`, but the subsequent selected-session attempt still receives `+0x62=0`. Thus the calibration probe's evidence-object override does not carry over to the live selected session. Combined with §3.30, this explains why a calibration measurement can exercise nonzero EDNS while the standard configured session starts with a zero EDNS deadline and nil evidence pointer. It establishes an option-propagation split; whether the product intended the persistent session to use a different bootstrap mechanism remains unproven.
+### 3.32 `+0x63` and the automatic verification-trial copy (8.1.22 build)
+
+This pass follows the byte written by `findUsableAutomaticSession` through the verification callback and compares that object with the later selected-session arguments.
+
+- `findUsableAutomaticSession` (`0x1c81840–0x1c81ff0`) allocates a fresh options object and copies the caller's 0x68-byte `automaticOptions` value into it. At PC `0x1c8190c`, it writes byte `1` at offset `+0x63` of that fresh copy. The pointer to this copied object is then stored in the function-value environment for `findUsableAutomaticSession.automaticVerificationTrial.func2` (entry `0x1c824c0`); it is not the original caller-options pointer.
+
+- The callback at `0x1c824c0` retrieves that captured options pointer, copies the 0x68-byte object to its own stack argument area, and first calls `automaticUsable`. When the candidate is `0xFF10`, the callback calls `measureSTCalibration` at PC `0x1c82594`; for other candidates the alternate branch calls `measureCalibrationRecord` at PC `0x1c82624`. This is the automatic verification/measurement callback, not the selected live-session connection call.
+
+- `measureSTCalibration` makes another local 0x70-byte options copy and explicitly writes `+0x62=1` at PC `0x1c8db30` before calling `attemptRecord` at `0x1c8dbd4`. The generic measurement helper independently writes `+0x62=1` in its own temporary copy. The temporary FF10 verification trial can therefore carry both the copied `+0x63=1` marker and the measurement-only `+0x62=1` evidence flag. The meaning of byte `+0x63` is not established by its name or by the store alone.
+
+- The successful selected-session path is separate. In `findUsableAutomaticSession`, the call to `connectAutomaticChoice` at PC `0x1c81ee4` is preceded by a fresh 0x68-byte copy from the original incoming options area at `sp+0x4c8` to the outgoing stack area at `sp+0x8`. It does not pass the modified heap copy saved at `sp+0x4a0` for the verification closure.
+
+- The dedicated FF10 selector also separates measurement and final attempt. In `selectCalibratedShortTXT` (`0x1c8ca40–0x1c8d2e0`), the final-attempt branch copies the original incoming options at `sp+0x4e8` into a fresh temporary at `sp+0x258` (copy begins at PC `0x1c8cda8`), then copies that value into its outgoing `attemptRecord` argument area (PCs `0x1c8ce74–0x1c8ceac`) before calling `attemptRecord` at PC `0x1c8cec0`. The verification callback's `+0x63=1` object is not used as the final-attempt source.
+
+- `attemptRecord` itself reads the evidence byte `+0x62` (local stack byte `sp+0x1f2`, PC `0x1c839ac`) and the separate retry/control byte `+0x64` (local byte `sp+0x1f4`, PC `0x1c83a48`). It does not read byte `+0x63` as a byte field. A scan of direct byte-offset accesses in the SlowDNS code region identifies another `+0x63` **store** in `authenticateSessionPool` at PC `0x1c9a9fc`; that routine first allocates/copies its own 0x68-byte options object and has already called `connectAutomaticChoice` at PC `0x1c9a8d8` before this later pool-state write. It is a separate `runSessionPool` path, not a write-back into the configured profile's original options.
+
+- No direct byte load from the `automaticOptions` object at offset `+0x63` was recovered in the inspected `findUsableAutomaticSession` → `automaticVerificationTrial` → measurement → `attemptRecord` path. Do not assign it a semantic name yet; its observable role here is that it is set on a verification-only copy and retained in that callback's temporary options. The `+0x62` evidence bit is a different byte and must not be conflated with it.
+
+**Conclusion (build 955):** the verification process does not mutate the original configured options object. It works from a copy with `+0x63=1`; FF10 measurement then creates a further copy with `+0x62=1`. The selected FF10 `attemptRecord` is built from the original configured options copy, retaining `+0x62=0` and not inheriting the verification copy's `+0x63=1`. The EDNS bootstrap conclusion in §3.30 is therefore unchanged. The opaque semantic purpose of `+0x63` remains open.
+
 ## 3. Conventional DNSTT baseline — known separately from Engine A extensions
 
 The public DNSTT protocol description documents a conventional carrier with these properties:
