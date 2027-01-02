@@ -2,8 +2,8 @@ package main
 
 import (
 	"encoding/base32"
-	"flag"
 	"encoding/binary"
+	"flag"
 	"errors"
 	"fmt"
 	"io"
