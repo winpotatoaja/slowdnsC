@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=slowdns
 PKG_VERSION:=0.1.0
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 
 include $(INCLUDE_DIR)/package.mk
 
@@ -30,6 +30,10 @@ define Build/Compile
 		-std=c11 -Wall -Wextra -Wpedantic -Wno-unused-parameter -Werror \
 		-I$(PKG_BUILD_DIR)/include -I$(PKG_BUILD_DIR)/vendor/kcp \
 		$(PKG_BUILD_DIR)/src/main.c \
+		$(PKG_BUILD_DIR)/src/enginea_selector.c \
+		$(PKG_BUILD_DIR)/src/enginea_resolver.c \
+		$(PKG_BUILD_DIR)/src/enginea_cache.c \
+		$(PKG_BUILD_DIR)/src/enginea_calibration.c \
 		$(PKG_BUILD_DIR)/src/httpcustom.c \
 		$(PKG_BUILD_DIR)/src/carrier_registry.c \
 		$(PKG_BUILD_DIR)/src/httpcustom_udp.c \
