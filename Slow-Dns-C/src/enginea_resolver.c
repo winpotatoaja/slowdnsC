@@ -246,6 +246,7 @@ int ea_resolver_rank(const ea_resolver_batch *batches,
         uint64_t dns_valid;
         uint32_t goodput_score, latency, reachability, dns_quality;
         uint32_t reliability, query_efficiency;
+        long double latency_score;
         uint64_t weighted;
 
         /* A DNS-only endpoint is not a usable tunnel resolver. */
@@ -278,10 +279,11 @@ int ea_resolver_rank(const ea_resolver_batch *batches,
         reliability = ratio_permille(t->matched, t->attempts);
         goodput_score = ratio_permille(row.goodput_bytes_per_sec,
                                        max_goodput);
-        latency = (uint32_t)(((long double)policy->target_p95_ms * 1000.0L) /
+        latency_score = ((long double)policy->target_p95_ms * 1000.0L) /
             ((long double)policy->target_p95_ms +
-             (long double)row.p95_latency_ms));
-        latency = latency_score > 1000u ? 1000u : (uint32_t)latency_score;
+             (long double)row.p95_latency_ms);
+        latency = latency_score > 1000.0L ? 1000u :
+            (uint32_t)latency_score;
         query_efficiency = ratio_permille(
             t->queries - t->retransmissions, t->queries);
 
