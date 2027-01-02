@@ -11,7 +11,7 @@ grep -Fq 'define Package/slowdns' "$OPENWRT_PACKAGE"
 grep -Fq '$(PKG_BUILD_DIR)/slowdns' "$OPENWRT_PACKAGE"
 grep -Fq '$(INSTALL_BIN) $(PKG_BUILD_DIR)/slowdns $(1)/usr/bin/slowdns' "$OPENWRT_PACKAGE"
 for source in enginea_selector enginea_resolver enginea_cache enginea_calibration; do
-    grep -Fq "\$(PKG_BUILD_DIR)/src/\$source.c" "$OPENWRT_PACKAGE"
+    grep -Fq "\$(PKG_BUILD_DIR)/src/$source.c" "$OPENWRT_PACKAGE"
 done
 grep -Fq 'PKG_RELEASE:=3' "$OPENWRT_PACKAGE"
 ! grep -Fq 'slowdns-c' "$OPENWRT_PACKAGE"
