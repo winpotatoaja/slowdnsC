@@ -215,8 +215,8 @@ Status: **EA-5 foundation implemented; runtime resolver failover remains active 
 - Calibrate each explicitly configured UDP endpoint with `enginea-calibrate`, using the exact same domain, server public key, QTYPE/EDNS/QNAME matrix, attempts, KCP window and Noise handshake timeout. Save each run to its own cache file.
 - Compare those caches with `make enginea-resolver-rank` / `build/slowdns-enginea-resolver-rank`. Example:
   ```sh
-  ./build/slowdns-enginea-resolver-rank -domain ns.example.test -pubkey HEX_PUBLIC_KEY \\
-    -resolver 1.1.1.1:53 /tmp/enginea-1.cache \\
+  ./build/slowdns-enginea-resolver-rank -domain ns.example.test -pubkey HEX_PUBLIC_KEY \
+    -resolver 1.1.1.1:53 /tmp/enginea-1.cache \
     -resolver 8.8.8.8:53 /tmp/enginea-2.cache
   ```
 - The comparator verifies the cache exact key (resolver, domain, public key, client profile version, KCP window and timeout), identical candidate-profile sets, equal attempts for every profile, at least three samples per profile by default, and cache creation timestamps within one hour by default. An incomparable or stale/mismatched cache set is rejected rather than partially ranked.
