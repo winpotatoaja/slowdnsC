@@ -30,7 +30,7 @@ jobs:
             Slow-Dns-C/tests/go.sum
       - name: Run C protocol tests
         run: make -C Slow-Dns-C clean test
-      - name: Build and test Engine A runtime, calibrator and resolver ranking
+      - name: Build and exercise Engine A runtime, ranking and resolver failover
         shell: bash
         run: |
           set -euo pipefail
