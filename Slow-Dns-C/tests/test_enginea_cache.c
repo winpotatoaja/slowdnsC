@@ -50,23 +50,39 @@ static int seed_cache_file(const char *path) {
 }
 
 
+static int seed_hex_value(char ch) {
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+    if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+    return -1;
+}
+
+static int decode_seed_pubkey(const char *text, uint8_t out[32]) {
+    size_t i;
+    if (!text || strlen(text) != 64u || !out) return -1;
+    for (i = 0u; i < 32u; ++i) {
+        int hi = seed_hex_value(text[i * 2u]);
+        int lo = seed_hex_value(text[i * 2u + 1u]);
+        if (hi < 0 || lo < 0) return -1;
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return 0;
+}
+
 static int seed_resolver_cache(const char *path, const char *resolver,
-                               uint64_t handshake_timeout_ms) {
-    uint8_t pubkey[32];
+                               uint64_t handshake_timeout_ms,
+                               const uint8_t server_pubkey[32]) {
     ea_cache_key key;
     ea_probe_spec spec;
     ea_candidate_stats stats;
     time_t now;
-    size_t i;
 
-    if (!path || !*path || !resolver || !*resolver ||
+    if (!path || !*path || !resolver || !*resolver || !server_pubkey ||
         handshake_timeout_ms < 100u || handshake_timeout_ms > 120000u)
         return -1;
-    for (i = 0; i < sizeof(pubkey); ++i)
-        pubkey[i] = (uint8_t)(i + 1u);
     key.resolver = resolver;
     key.domain = "ns.test.example.com";
-    key.server_pubkey = pubkey;
+    key.server_pubkey = server_pubkey;
     key.client_profile_version = EA_CACHE_PROFILE_VERSION;
     key.kcp_window = 512u;
     key.handshake_timeout_ms = handshake_timeout_ms;
@@ -85,14 +101,20 @@ static int seed_resolver_cache(const char *path, const char *resolver,
 }
 
 static int seed_resolver_cache_args(const char *path, const char *resolver,
-                                    const char *timeout_text) {
+                                    const char *timeout_text,
+                                    const char *pubkey_text) {
     char *end = NULL;
     unsigned long long timeout_ms;
-    if (!timeout_text || !*timeout_text) return -1;
+    uint8_t server_pubkey[32];
+
+    if (!timeout_text || !*timeout_text ||
+        decode_seed_pubkey(pubkey_text, server_pubkey) != 0)
+        return -1;
     errno = 0;
     timeout_ms = strtoull(timeout_text, &end, 10);
     if (errno != 0 || end == timeout_text || *end != '\0') return -1;
-    return seed_resolver_cache(path, resolver, (uint64_t)timeout_ms);
+    return seed_resolver_cache(path, resolver, (uint64_t)timeout_ms,
+                               server_pubkey);
 }
 
 static int seed_main_cache_file(const char *path) {
@@ -144,8 +166,8 @@ int main(int argc, char **argv) {
         return seed_cache_file(argv[2]) == 0 ? 0 : 1;
     if (argc == 3 && strcmp(argv[1], "--seed-main") == 0)
         return seed_main_cache_file(argv[2]) == 0 ? 0 : 1;
-    if (argc == 5 && strcmp(argv[1], "--seed-resolver") == 0)
-        return seed_resolver_cache_args(argv[2], argv[3], argv[4]) == 0 ? 0 : 1;
+    if (argc == 6 && strcmp(argv[1], "--seed-resolver") == 0)
+        return seed_resolver_cache_args(argv[2], argv[3], argv[4], argv[5]) == 0 ? 0 : 1;
     assert(argc == 1);
     assert(mkdtemp(directory) != NULL);
     assert(snprintf(path, sizeof(path), "%s/profile.cache", directory) > 0);
