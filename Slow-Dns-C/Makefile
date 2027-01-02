@@ -1,7 +1,7 @@
 CC ?= cc
 CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Wpedantic
 CPPFLAGS += -Ivendor/kcp
-.PHONY: test clean enginea-test enginea-calibrate engineb-xq-runtime test-engineb-xq-integration
+.PHONY: test clean enginea-test enginea-calibrate engineb-xq-runtime test-engineb-xq-integration enginea-resolver-test enginea-resolver-rank
 all: build/test_blake2s build/slowdns build/test_httpcustom build/test_autosc_carriers build/test_autosc_dns build/test_autosc_udp_interop build/test_autosc_go_udp_client build/autosc_reference_server build/test_autosc_calibration build/test_xq_packet build/test_xq_receiver build/test_xq_sender build/test_xq_endpoint build/test_xq_paths build/test_xq_upload_window build/test_xq_record_type build/test_xq_carrier build/test_xq_qname build/test_xq_dns_query build/test_xq_dns_response build/test_xq_runtime_stress build/test_httpcustom_udp build/test_kcp build/test_kcp_interop build/test_kcp_tunnel build/test_noise_kcp build/test_noise build/test_noise_kk build/test_smux build/test_smux_session build/test_smux_keepalive
 
 test: all
@@ -53,6 +53,19 @@ enginea-test: build/test_enginea_calibration build/test_enginea_cache build/test
 	./build/test_enginea_calibration
 	./build/test_enginea_cache
 	./build/test_enginea_selector
+
+# Deterministic resolver comparison; only identical per-resolver probe matrices qualify.
+enginea-resolver-test: build/test_enginea_resolver
+	./build/test_enginea_resolver
+
+build/test_enginea_resolver: src/enginea_resolver.c src/enginea_calibration.c src/httpcustom.c src/carrier_registry.c tests/test_enginea_resolver.c include/enginea_resolver.h include/enginea_calibration.h include/httpcustom.h include/carrier_registry.h | build
+	$(CC) -Iinclude $(CFLAGS) -Werror src/enginea_resolver.c src/enginea_calibration.c src/httpcustom.c src/carrier_registry.c tests/test_enginea_resolver.c -o $@
+
+enginea-resolver-rank: build/slowdns-enginea-resolver-rank
+
+build/slowdns-enginea-resolver-rank: src/enginea_resolver_rank_main.c src/enginea_resolver.c src/enginea_cache.c src/enginea_calibration.c src/httpcustom.c src/carrier_registry.c include/enginea_resolver.h include/enginea_cache.h include/enginea_calibration.h include/httpcustom.h include/carrier_registry.h | build
+	$(CC) -Iinclude $(CFLAGS) -Werror src/enginea_resolver_rank_main.c src/enginea_resolver.c src/enginea_cache.c src/enginea_calibration.c src/httpcustom.c src/carrier_registry.c -lcrypto -o $@
+
 
 build/test_enginea_calibration: src/enginea_calibration.c src/httpcustom.c src/carrier_registry.c tests/test_enginea_calibration.c include/enginea_calibration.h include/httpcustom.h include/carrier_registry.h | build
 	$(CC) -Iinclude $(CFLAGS) -Werror src/enginea_calibration.c src/httpcustom.c src/carrier_registry.c tests/test_enginea_calibration.c -o $@
