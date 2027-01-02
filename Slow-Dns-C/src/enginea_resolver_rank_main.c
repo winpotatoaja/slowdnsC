@@ -16,8 +16,8 @@ typedef struct resolver_arg {
 static void usage(FILE *out, const char *program) {
     fprintf(out,
         "Usage:\n"
-        "  %s -domain DOMAIN (-pubkey HEX|-pubkey-file FILE)\\n"
-        "     -resolver ENDPOINT CACHE_FILE -resolver ENDPOINT CACHE_FILE [OPTIONS]\\n\\n"
+        "  %s -domain DOMAIN (-pubkey HEX|-pubkey-file FILE)\n"
+        "     -resolver ENDPOINT CACHE_FILE -resolver ENDPOINT CACHE_FILE [OPTIONS]\n\n"
         "Options:\n"
         "  -kcp-window N           Must match each calibration run (default: 512)\n"
         "  -timeout-ms N            Must match each calibration run (default: 5000)\n"
