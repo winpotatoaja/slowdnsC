@@ -481,6 +481,42 @@ The timestamp at `shortTXTWindow+0x38` is now mapped from its writers and consum
 - Therefore `+0x38` is a **temporary EDNS-eligibility deadline** after a matched response. It is not the 56-byte map entry's separate expiry at offset 24, not the first-response watchdog at config `+0x28`, and not the 300 ms `time.Now().Add` value spilled in the auth-channel select case. The 300 ms lower bound in the `clamp` formula is a separate, real use.
 
 These observations resolve the inline method's body and the EDNS gating state machine for 8.1.22 (955). They do **not** prove a complete server-side ST contract, the semantic meaning of every auth/evidence field, or that the same inlining/call behavior exists in 8.0.22 (934). The latter requires its exact native library or a comparable captured exchange.
+
+### 3.25 Combined polling, authentication, response and calibration state map
+
+This section combines the already mapped call paths to keep similarly named signals separate. It does not add a new wire-format claim.
+
+| Mechanism | Storage / producer | Consumer and effect | What it does not prove |
+|---|---|---|---|
+| Poll-loop lifetime | `newLimitedDNSPacketConn.func2` starts `sendShortTXTLoop` when the short-TXT config pointer exists. | The loop selects among its timer, reply-event channel, packet send queue, optional auth channel and connection shutdown. Timer expiry calls `pollShortTXT`. | Authentication does not create or launch this loop. |
+| Post-Noise authenticated state | In 8.1.22 (955), the inlined body in `authenticateAutomatic` sets config `authenticated=true`. If the optional `shortTXTProbeEvidence` object exists, the body closes its first-field channel at object offset `+0x00`. | `pollShortTXT` uses the atomic flag in its nonzero-EDNS permission expression. The loop also selects on the optional channel. | The channel is not the reply-event channel and not the first-response watchdog. The loop's receive case computes `Now()+300 ms`, but the returned `time.Time` is not reused in that case; no timer reset/deadline effect is proven. |
+| Pending EDNS poll correlation | `pollShortTXT` registers a three-u16 key plus selected EDNS size in `shortTXTWindow.sentPoll`. Nonzero-tier receive branches can send structured events through the config channel at `+0x08`. | `sendShortTXTLoop` dispatches those events to `handleShortTXTReply`; the handler expires entries, verifies the three-u16 key and EDNS size, then on a match queues packet bodies and calls `shortTXTWindow.receive` / `shortTXTEDNS.observe`. | This is correlation/scheduling state, not Noise authentication or a cryptographic authenticator. |
+| First qualifying ordinary response watchdog | `attemptRecord` supplies an unbuffered channel stored at short-TXT config `+0x28`; `observeSTQueryReply` closes it only when its two observed status conditions pass. | `stopUnansweredExtendedST` installs a timer whose callback performs a non-blocking receive. If the channel is still open, it cancels the attempt context. The delay is positive timeout / 3, capped at 2 s; the default 6 s also produces 2 s. The stop closure is called immediately after `authenticateAutomatic` returns. | It does not call `sendShortTXTLoop`, launch a worker, or represent the post-Noise auth notification. |
+| Calibration query/answer evidence | When caller-options byte `+0x62=1`, `attemptRecord` attaches `shortTXTProbeEvidence`. Its sent ring begins at `+0x10), with summary fields at `+0x410) and `+0x418). | `writeSTWire.sent` records query tuple/size; `observeSTQueryReply` can acknowledge a matching record. `shortTXTCalibrationProof` reads the maximum matched size and stored EDNS-related setting. | This ring is measurement evidence, not proof of Noise authentication. The optional auth channel is another field in the same object, not the ring itself. |
+| Optional response-body observer | `calibrationResponseEvidence` is separately allocated at `DNSPacketConn+0x48) when the connection-local short-TXT mode flag is enabled. | `queueShortTXTPackets` invokes its `0x51)/24-byte observer on each extracted body before queuing the body unchanged to KCP. | Its bounded accepted count has no recovered consumer in `shortTXTCalibrationProof` or `calibrationQuality`; it is not the packet framer. |
+| Attempt-context watchdog | `attemptRecord` creates a separate context timer; the closure at `DNSPacketConn+0x80) resets it to 6 s after `openNoise` returns. | Expiry cancels the context; the context cancellation hook closes the `QueuePacketConn` and invokes cleanup. | It is distinct from the first-response timer at config `+0x28` and from the 300 ms arithmetic in the auth-channel select case. |
+
+#### Option-path consequences (8.1.22 evidence unless stated otherwise)
+
+- **Standard configured FF10 pool path, caller-options `+0x62=0`:** the optional `shortTXTProbeEvidence` object/channel is nil. The Noise constructor is `NewShortTXTCalibrationClient`; the successful bit-clear post-Noise branch creates `smux.Client`. The config is marked authenticated, but the persistent evidence-object override is absent. The documented EDNS gate therefore depends on the temporary `shortTXTWindow+0x38` condition.
+- **Calibration measurement path, caller-options `+0x62=1`:** the evidence object and auth channel exist. The Noise constructor is `NewShortTXTClient`; the bit-set post-Noise branch skips `newClientMultiplexer` inside `authenticateAutomatic`. After authentication, the non-nil evidence pointer satisfies the second EDNS-gate condition for the attempt lifetime. The measurement helper reads `shortTXTCalibrationProof` and then closes the temporary session.
+
+These are different measurement/session paths; the bit-set calibration branch must not be used as evidence that the ordinary configured long-lived path skips smux.
+
+#### Receive-path split and an unresolved EDNS bootstrap edge
+
+The receive dispatcher currently has three documented outcomes:
+
+1. **Successful tier-0 ordinary TXT answer:** `dns.DecodeAnswers` succeeds, then the path calls `observeSTQueryReply` and directly queues the decoded packet bodies.
+2. **Successful nonzero-tier ordinary TXT answer:** the decoded stream is checked as consecutive two-byte BigEndian segments (each body at least 24 bytes), then a structured event is sent to config channel `+0x08`. The loop routes it through `handleShortTXTReply`; only a matched pending-poll tuple reaches packet delivery and `shortTXTWindow.receive`.
+3. **Decode error at a nonzero tier:** a structured error event is sent to config channel `+0x08`, without using the successful-decode segment validator. A tier-0 decode error does not take this event route.
+
+The temporary nonzero-EDNS deadline at `shortTXTWindow+0x38` is written by `shortTXTWindow.receive`. The confirmed event-mediated caller path reaches that method through `handleShortTXTReply`. The tier-0 success path, however, is documented as direct `observeSTQueryReply` → packet queue delivery, not as an event through `handleShortTXTReply`. The current call-site record does **not** establish whether another call path updates `shortTXTWindow.receive` or writes `+0x38` for a successful tier-0 answer.
+
+This leaves a specific unresolved edge for the standard `+0x62=0` path: after authentication, `pollShortTXT` can send tier-0 polls, but the available evidence does not yet show exactly how a tier-0 exchange first makes `now < shortTXTWindow+0x38` true and thereby permits a nonzero tier. Do not assert that tier-0 replies refresh this deadline until the exact 8.1.22 call site is located. This is a static-analysis gap, not evidence that the runtime is broken.
+
+Version boundary: this combined auth/EDNS state map comes from HTTP Custom 8.1.22 (955). The 8.0.22 Patch 2 (934) native library is still needed to verify whether the same inline auth transition and gate expression exist there.
+
 ## 3. Conventional DNSTT baseline — known separately from Engine A extensions
 
 The public DNSTT protocol description documents a conventional carrier with these properties:
