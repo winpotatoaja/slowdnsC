@@ -3,8 +3,8 @@ package main
 import (
 	"encoding/base32"
 	"encoding/binary"
-	"flag"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net"
