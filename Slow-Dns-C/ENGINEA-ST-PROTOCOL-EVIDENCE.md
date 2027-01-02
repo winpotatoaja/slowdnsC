@@ -1036,3 +1036,37 @@ The resolver-selected wrapper is exposed through JNI, but its application-side c
 - This absence does **not** prove the native entrypoint is dead or never called. Reflection, dynamically loaded code, an external module, or a caller outside the supplied base APK could still invoke it. No such caller has yet been demonstrated.
 
 **Current evidence boundary:** the native argument positions and resolver behavior are decoded, but the app-side source of String #4 and String #18 remains unknown. Do not infer a user-facing setting, default value, or C CLI mapping from the existence of the JNI method alone.
+
+### 3.49 Static DEX/JNI and dynamic-class-loader audit of the resolver-selected wrapper (8.1.22 build 955)
+
+This follow-up checked whether the resolver-selected native entrypoint is reached indirectly from the supplied application package rather than by a direct DEX invocation.
+
+**Reproducible input set**
+
+- APKM: `Engine-A.apkm`, SHA-256 **564ac41154414a0124e4add25b3236baac57c9aadc3d123379f3afeeb19db9ad**.
+- Extracted `base.apk`, SHA-256 **7b5e6f3d579d9e73507c3b68e6c366ae03aad4fa5b083a4a198ee48c6bad2ba0**.
+- The base APK contains five DEX files: `classes.dex`, `classes2.dex`, `classes3.dex`, `classes4.dex`, and `classes5.dex`. Their SHA-256 values, in that order, are **1df4da13925f515e1d83d8ee1b3358e0c6c4976aefd188335f522b1d154da722**, **70c2941108691e78335eed2b7271e9a5751816ebe926a59f4e3dfa5228b6a8c6**, **8bd4225935f8f40e23a6df1f4144a48e5dbd78f69740d80b089840d57ae9cc98**, **6b7f62e4989ac99fc279b8cb61bd2cf7fb5efc47ecbb7b3e200e6062c2e7bc37**, and **b13e2fdaf6af189545be64410538f3b862073f1b15921325cc317a838d435d6f**.
+- Arm64 `libaio.so`, SHA-256 **83755753ad69c4c2bebef9c8daf532aa9060e0b69523cfd8d771a3a95d49012a**.
+
+**DEX call-site results**
+
+- `Slowdns.startResolverSelectedSessionsWithSocketProtector` is a static native declaration in `classes4.dex` (method-id index **4016**). It has no DEX code body.
+- Scanning code items in all five DEX files found **zero** `invoke-virtual`, `invoke-static`, `invoke-direct`, `invoke-interface`, or range-invoke instructions whose method reference targets this native declaration.
+- The same scan found **zero** `const-class`/type-use code references to `Ldev/epro/slowdns/Slowdns;` outside the declaration's own class metadata, and no code `const-string` containing either the dotted class name `dev.epro.slowdns.Slowdns` or the exact method name `startResolverSelectedSessionsWithSocketProtector`.
+- Reflection APIs are present elsewhere in the APK. The reviewed `Class.forName`, `Class.getMethod`, `Class.getDeclaredMethod`, `Method.invoke`, and `ClassLoader.loadClass` call sites do not contain a target class/method string or a DEX type reference to this wrapper. This rules out a directly visible constant-name reflection call in the supplied DEX; it cannot rule out a name assembled at runtime from fragments, native code, or code delivered from outside the package.
+
+**JNI export and registration**
+
+- The arm64 library exports `Java_dev_epro_slowdns_Slowdns_startResolverSelectedSessionsWithSocketProtector` at **0x22b0c68**. That JNI trampoline converts the supplied Java arguments and calls `proxyslowdns__StartResolverSelectedSessionsWithSocketProtector` at **0x22aa14c**, consistent with the Go wrapper mapping recorded in §§3.41 and 3.46–3.47.
+- `JNI_OnLoad` at **0x22b7ee0** obtains the JNI environment through the JavaVM function-table entry at offset **0x30**, passing version **0x00010006** (JNI 1.6). It returns that version on success or **-1** on failure. Its 104-byte body contains no `RegisterNatives` call; the inspected wrapper is exported under its ordinary `Java_...` JNI symbol.
+- The DEX declaration is therefore available as a conventional native method, but the supplied DEX does not demonstrate an application-side call to it.
+
+**Dynamic code and split inventory**
+
+- The APKM contains `base.apk` plus density and ABI configuration splits. It does not contain a separate feature split with additional DEX files or a packaged secondary application JAR.
+- The DEX contains dynamic class-loader code, but the concrete `DexClassLoader` sites are in `ads_mobile_sdk` classes (one formats a temporary `.dex` path; another names `com.google.ccc.abuse.droidguard.DroidGuard`). A `PathClassLoader` site names the Google Play Services Cronet module `com.google.android.gms.cronet_dynamite`. A generic `DelegateLastClassLoader` helper also exists under an obfuscated `dev/epro/r0` class, but no DEX reference from that helper to `dev/epro/slowdns/Slowdns` was found. None of these call sites establishes that an external module invokes the resolver-selected wrapper.
+- `assets/mcodes.json` is a mobile-operator MCC/MNC data file (top-level `operators` array), not an application DEX/JAR payload.
+
+**Conclusion and limit**
+
+No static caller was recovered in the supplied 8.1.22 (955) base APK. The JNI export makes the native method callable through JNI, but the base package does not show which app component, external module, or runtime-reflection path (if any) invokes it. Do not assign String #4 or String #18 to a user-visible field, do not add a second C CLI argument, and do not claim the resolver-selected wrapper is used during the observed app flow without a runtime trace or another package containing its caller.
