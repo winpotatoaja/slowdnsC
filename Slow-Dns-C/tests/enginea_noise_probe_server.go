@@ -13,6 +13,7 @@ import (
 	"time"
 
 	kcp "github.com/xtaci/kcp-go/v5"
+	"github.com/xtaci/smux"
 	dnsttdns "www.bamsoftware.com/git/dnstt.git/dns"
 	dnoise "www.bamsoftware.com/git/dnstt.git/noise"
 )
@@ -299,48 +300,118 @@ func newDNSKCPPacketConn(conn *net.UDPConn) *dnsKCPPacketConn {
 	return packetConn
 }
 
+func serveSMUXEcho(rw io.ReadWriteCloser, streamTimeout time.Duration) error {
+    config := smux.DefaultConfig()
+    config.Version = 2
+    config.MaxStreamBuffer = 1 << 20
+    multiplexer, err := smux.Server(rw, config)
+    if err != nil {
+        return fmt.Errorf("start smux v2 server: %w", err)
+    }
+    defer multiplexer.Close()
+
+    var timer *time.Timer
+    if streamTimeout > 0 {
+        timer = time.AfterFunc(streamTimeout, func() {
+            _ = multiplexer.Close()
+        })
+        defer timer.Stop()
+    }
+    stream, err := multiplexer.AcceptStream()
+    if err != nil {
+        return fmt.Errorf("wait for client smux stream: %w", err)
+    }
+    if timer != nil && !timer.Stop() {
+        return errors.New("smux stream accept timed out")
+    }
+    defer stream.Close()
+
+    request, err := io.ReadAll(stream)
+    if err != nil {
+        return fmt.Errorf("read client smux stream: %w", err)
+    }
+    response := append([]byte("ENGINEA-ECHO:"), request...)
+    for offset := 0; offset < len(response); {
+        n, writeErr := stream.Write(response[offset:])
+        if writeErr != nil {
+            return fmt.Errorf("write smux echo: %w", writeErr)
+        }
+        if n <= 0 {
+            return io.ErrShortWrite
+        }
+        offset += n
+    }
+    if err := stream.CloseWrite(); err != nil {
+        return fmt.Errorf("close smux echo write side: %w", err)
+    }
+    if _, err := io.Copy(io.Discard, stream); err != nil {
+        return fmt.Errorf("wait for client smux FIN: %w", err)
+    }
+    time.Sleep(150 * time.Millisecond)
+    fmt.Printf("SMUX_ECHO_OK request_bytes=%d response_bytes=%d\n",
+        len(request), len(response))
+    return nil
+}
+
 func main() {
-	privateKey := make([]byte, dnoise.KeyLen)
-	for i := range privateKey {
-		privateKey[i] = byte(i + 1)
-	}
-	publicKey := dnoise.PubkeyFromPrivkey(privateKey)
+    privateKey := make([]byte, dnoise.KeyLen)
+    for i := range privateKey {
+        privateKey[i] = byte(i + 1)
+    }
+    publicKey := dnoise.PubkeyFromPrivkey(privateKey)
 
-	listenAddress := flag.String("listen", "127.0.0.1:0", "UDP address for the DNS/KCP test responder")
-	flag.Parse()
+    listenAddress := flag.String("listen", "127.0.0.1:0", "UDP address for the DNS/KCP test responder")
+    mode := flag.String("mode", "probe", "probe, exit-after-handshake, or smux-echo")
+    streamTimeout := flag.Duration("stream-timeout", 2*time.Second, "maximum wait for an incoming smux stream")
+    flag.Parse()
 
-	addr, err := net.ResolveUDPAddr("udp4", *listenAddress)
-	if err != nil {
-		panic(err)
-	}
-	udp, err := net.ListenUDP("udp4", addr)
-	if err != nil {
-		panic(err)
-	}
-	packetConn := newDNSKCPPacketConn(udp)
-	defer packetConn.Close()
+    addr, err := net.ResolveUDPAddr("udp4", *listenAddress)
+    if err != nil {
+        panic(err)
+    }
+    udp, err := net.ListenUDP("udp4", addr)
+    if err != nil {
+        panic(err)
+    }
+    packetConn := newDNSKCPPacketConn(udp)
+    defer packetConn.Close()
 
-	fmt.Printf("READY %s %x\n", udp.LocalAddr().String(), publicKey)
-	first := <-packetConn.firstPeer
-	session, err := kcp.NewConn3(first.conv, first.peer, nil, 0, 0, packetConn)
-	if err != nil {
-		panic(err)
-	}
-	defer session.Close()
-	session.SetStreamMode(true)
-	session.SetNoDelay(1, 20, 2, 1)
-	session.SetACKNoDelay(true)
-	session.SetWriteDelay(false)
-	session.SetWindowSize(512, 512)
-	if !session.SetMtu(130) {
-		panic("KCP MTU 130 rejected")
-	}
+    fmt.Printf("READY %s %x\n", udp.LocalAddr().String(), publicKey)
+    first := <-packetConn.firstPeer
+    session, err := kcp.NewConn3(first.conv, first.peer, nil, 0, 0, packetConn)
+    if err != nil {
+        panic(err)
+    }
+    defer session.Close()
+    session.SetStreamMode(true)
+    session.SetNoDelay(1, 20, 2, 1)
+    session.SetACKNoDelay(true)
+    session.SetWriteDelay(false)
+    session.SetWindowSize(512, 512)
+    if !session.SetMtu(130) {
+        panic("KCP MTU 130 rejected")
+    }
 
-	_, err = dnoise.NewServer(session, privateKey)
-	if err != nil {
-		panic(fmt.Errorf("Noise NK responder handshake: %w", err))
-	}
-	fmt.Println("PROBE_HANDSHAKE_OK")
-	/* Keep the reference session open until the shell test terminates it. */
-	select {}
+    rw, err := dnoise.NewServer(session, privateKey)
+    if err != nil {
+        panic(fmt.Errorf("Noise NK responder handshake: %w", err))
+    }
+    fmt.Println("PROBE_HANDSHAKE_OK")
+    switch *mode {
+    case "probe":
+        /* Keep the reference session open until the shell test terminates it. */
+        select {}
+    case "exit-after-handshake":
+        fmt.Println("EXIT_AFTER_HANDSHAKE")
+        _ = rw.Close()
+        return
+    case "smux-echo":
+        fmt.Println("SMUX_WAITING_FOR_STREAM")
+        if err := serveSMUXEcho(rw, *streamTimeout); err != nil {
+            fmt.Printf("SMUX_ECHO_ERROR: %v\n", err)
+        }
+        return
+    default:
+        panic(fmt.Errorf("unknown server mode %q", *mode))
+    }
 }
