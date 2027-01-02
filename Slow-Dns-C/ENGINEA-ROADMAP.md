@@ -237,7 +237,7 @@ UDP-only implementation scope for the first slice:
 
 Remaining APK-alignment work before EA-5 can pass:
 
-1. Finish the resolver-selected wrapper's full argument mapping and the relationship between its bare-IP validation argument and the later configured `host:port` resolver address.
+1. Complete the parameter-to-field map from `StartResolverSelectedSessionsWithSocketProtector` through configured records into `resolverSelection.dialAddress`. Evidence §3.46 now distinguishes the wrapper's bare-IP admission string from its separate HTTPS-prefix string and the later `host:port` transport input; the exact forwarding identities remain unresolved.
 2. Compare the APK's first result from its Android Go resolver with the first `getaddrinfo(AF_UNSPEC)` result on supported C targets; the broad dual-stack/first-answer shape is now mapped, but platform-specific ordering is not claimed equivalent.
 3. Keep the standard resolver-selected UDP path on one primary socket, matching the verified fallback-disable bit. Audit any separate startup entrypoint before considering the dormant fallback helper.
 4. Preserve the exact public-resolver predicate: NAT64 `64:ff9b::/96` extraction followed by `IsGlobalUnicast() && !IsPrivate()`.
