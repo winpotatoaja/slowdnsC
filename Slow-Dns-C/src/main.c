@@ -432,8 +432,9 @@ static int load_resolver_choices(
                 (unsigned)selected.spec.qname_wire_budget);
         ++produced;
     }
-    if (produced == 0u) {
-        fprintf(stderr, "no resolver has a cache-qualified tunnel profile\n");
+    if (produced < 2u) {
+        fprintf(stderr,
+                "resolver failover requires at least two endpoints with cache-qualified tunnel profiles; refusing single-endpoint downgrade\n");
         goto done;
     }
     *choice_count = produced;
