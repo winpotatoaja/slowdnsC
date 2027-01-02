@@ -92,7 +92,7 @@ static int seed_resolver_cache(const char *path, const char *resolver,
     key.handshake_timeout_ms = handshake_timeout_ms;
     spec.qtype = HC_QTYPE_NS;
     spec.edns_udp_size = 1232u;
-    spec.qname_wire_budget = 128u;
+    spec.qname_wire_budget = HC_QNAME_DEFAULT_WIRE_BUDGET;
     if (ea_candidate_init(&stats, &spec) != 0) return -1;
     record_match(&stats, 100u, matched_payload_bytes);
     record_match(&stats, 110u, matched_payload_bytes);

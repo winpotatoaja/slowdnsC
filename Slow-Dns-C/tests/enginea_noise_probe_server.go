@@ -23,7 +23,7 @@ const (
 	testQtypeNS     = 2
 	testClassIN     = 1
 	testEDNSSize    = 1232
-	testQnameBudget = 128
+	testQnameBudget = 255
 )
 
 type dnsToken struct {
