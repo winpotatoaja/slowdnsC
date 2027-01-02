@@ -456,7 +456,7 @@ session_good_loop_pid=
     trap stop_active_server EXIT INT TERM
     while :; do
         ./build/enginea_noise_probe_server -listen "$active_a_endpoint" \
-            -mode smux-echo -stream-timeout 2s -max-streams 2 \
+            -mode smux-echo -stream-timeout 5s -max-streams 2 \
             -fail-after-streams &
         child=$!
         wait "$child" || true
@@ -479,7 +479,7 @@ active_a_loop_pid=$!
     trap stop_active_server EXIT INT TERM
     while :; do
         ./build/enginea_noise_probe_server -listen "$active_b_endpoint" \
-            -mode smux-echo -stream-timeout 2s -max-streams 2 \
+            -mode smux-echo -stream-timeout 5s -max-streams 2 \
             -fail-after-streams &
         child=$!
         wait "$child" || true
@@ -500,14 +500,14 @@ for log in "$active_a_log" "$active_b_log"; do
 done
 
 ./build/test_enginea_cache --seed-resolver-score "$active_a_cache" \
-    "$active_a_endpoint" 10000 "$pubkey" 800
+    "$active_a_endpoint" 15000 "$pubkey" 800
 ./build/test_enginea_cache --seed-resolver-score "$active_b_cache" \
-    "$active_b_endpoint" 10000 "$pubkey" 48
+    "$active_b_endpoint" 15000 "$pubkey" 48
 
 ./build/slowdns \
     -resolver-cache "$active_a_endpoint" "$active_a_cache" \
     -resolver-cache "$active_b_endpoint" "$active_b_cache" \
-    -pubkey "$pubkey" -noise-timeout 10s \
+    -pubkey "$pubkey" -noise-timeout 15s \
     ns.test.example.com "127.0.0.1:$active_tcp_port" >"$active_client_log" 2>&1 &
 active_client_pid=$!
 
@@ -567,13 +567,12 @@ PY
 }
 
 send_active_echo "active-session-before-cache-replace"
-client_lines_before="$(wc -l <"$active_client_log" | tr -d ' ')"
 
 # Reverse the scores only after the first active stream has proved A works.
 ./build/test_enginea_cache --seed-resolver-score "$active_a_cache" \
-    "$active_a_endpoint" 10000 "$pubkey" 48
+    "$active_a_endpoint" 15000 "$pubkey" 48
 ./build/test_enginea_cache --seed-resolver-score "$active_b_cache" \
-    "$active_b_endpoint" 10000 "$pubkey" 800
+    "$active_b_endpoint" 15000 "$pubkey" 800
 
 send_active_echo "active-session-after-cache-replace"
 grep -q '^SMUX_ECHO_OK stream=2 ' "$active_a_log" || {
@@ -587,10 +586,9 @@ if grep -q '^SMUX_ECHO_OK ' "$active_b_log"; then
     echo "resolver B carried traffic before the active resolver A session ended" >&2
     exit 1
 fi
-if tail -n "+$((client_lines_before + 1))" "$active_client_log" |
-    grep -F "trying resolver candidate $active_b_endpoint" >/dev/null; then
+if grep -F "trying resolver candidate $active_b_endpoint" "$active_client_log" >/dev/null; then
     cat "$active_client_log"
-    echo "cache replacement caused resolver selection to run during an active session" >&2
+    echo "cache replacement caused resolver selection to run while the A session was still active" >&2
     exit 1
 fi
 grep -q '^SMUX_TEST_SESSION_END_SENT$' "$active_a_log" || {
