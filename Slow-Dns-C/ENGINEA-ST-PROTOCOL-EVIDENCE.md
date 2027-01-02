@@ -906,3 +906,43 @@ This section records the direct-call audit that corrects the earlier session-poo
 - Separate pool functions: `authenticateSessionPool` **0x1c9a6b0–0x1c9ad40** and `runSessionPool` **0x1c9b0e0–0x1c9b3c0**. `runSessionPool` calls `authenticateSessionPool` and `sessionPool.accept`; no direct call from the resolver-selected automatic chain into this pool path was identified.
 
 The implementation implication is strict: a C resolver/cache supervisor must not be called APK-equivalent merely because both involve multiple DNS resolvers or because the APK also contains session-pool functions. Before changing the C runtime, decode the resolver-selected method's full inputs, address policy, resolver lifecycle, and its relationship to `selectAuthenticatedRecord`. The APKM contains client code only; no external server contract or interoperability result is established by this call graph.
+
+### 3.42 Resolver UDP admission and the one-time IPv4 fallback (8.1.22 build 955)
+
+The resolver transport helpers were followed separately from the top-level resolver-selected wrapper. The following facts are directly visible in the original arm64 binary:
+
+**Address admission**
+
+- `resolvePublicUDPResolver` calls Go's `net.ResolveUDPAddr("udp", address)`, converts the resulting 4-byte or 16-byte IP representation to `netip.Addr`, and passes it to `isPublicResolverIP`. Unsupported IP lengths and a failed public-address check return no resolver address.
+- `isPublicResolverIP` reads a package-initialized `netip.Prefix`. The initialization code stores the literal **`64:ff9b::/96`**. The predicate calls the prefix containment check and Go `netip.Addr` classification helpers, including the global-unicast and private-address checks. Do not simplify this to “accept every public IP” or infer a generic NAT64 conversion; the exact branch semantics must be retained when implementing the predicate.
+- The resolver-selected public wrapper separately parses one bare IP argument with `netip.ParseAddr` and calls `isPublicResolverIP`. This is distinct from the transport address processed later by `resolverSelection.dialAddress`, which uses `net.SplitHostPort`. Do not pass a `host:port` string into the bare-IP parser.
+
+**Bounded IPv6 to IPv4 fallback table**
+
+- `fallbackIPv4ResolverAddr` returns no alternate address when its mode byte's bit 0 is set, the UDP address is nil, or the UDP address already contains a 4-byte IPv4 address.
+- For a 16-byte IPv6 address, `fallbackIPv4ResolverIP` performs exact string/length comparisons against six entries. It does not extract arbitrary IPv4-embedded IPv6 values and does not implement a general prefix translation:
+
+  | IPv6 input | IPv4 fallback |
+  |---|---|
+  | `2620:fe::9` | `9.9.9.10` |
+  | `2620:fe::fe` | `9.9.9.9` |
+  | `2001:4860:4860::8844` | `8.8.4.4` |
+  | `2001:4860:4860::8888` | `8.8.8.8` |
+  | `2606:4700:4700::1001` | `1.0.0.1` |
+  | `2606:4700:4700::1111` | `1.1.1.1` |
+
+- The constructed IPv4 UDP address retains the original port. If the original port is zero, the helper supplies **53**. An unmatched IPv6 address produces no fallback.
+
+**Opening and switching the UDP connection**
+
+- `resolverTransport.newObservedUDPPacketConn` first opens the primary UDP packet connection. It then calls `fallbackIPv4ResolverAddr`; if a mapped alternate exists, it tries to open a second UDP connection to that alternate. If no alternate exists or opening it fails, the function returns the ordinary primary connection. It wraps the two connections in `switchingPacketConn` only when both are available.
+- `switchingPacketConn.WriteTo` writes through the active primary connection. After a write returns without an error, it calls `armFallbackTimer`. The timer is armed only when a fallback connection exists, no response has been marked seen, and no timer is already pending.
+- The timer duration is exactly **1,200,000,000 ns (1.2 s)**. Its callback calls `switchToFallback`. This is a one-shot grace period measured from the first successful write; later writes do not keep extending an already armed timer.
+- A successful `ReadFrom` calls `markResponseSeen`, which sets the response-seen state and stops/clears the pending fallback timer. Thus any successfully received response prevents the timer-triggered switch.
+- The `ReadFrom` and `WriteTo` timeout-error paths can also call `switchToFallback` before returning to their retry path.
+- `switchToFallback` closes the current primary connection, moves the fallback connection and destination into the active slots, clears the fallback slots and stops/clears the timer. No reverse switch or second fallback slot is present in this wrapper.
+
+The observed behavior is therefore **one primary UDP endpoint plus at most one pre-opened mapped IPv4 fallback, with a one-time switch after 1.2 s without a response or on a UDP timeout**. It is not a ranked list of DNS resolvers, a per-resolver cache, a rotating candidate cursor, or a reconnect-time ranking policy.
+
+Function/body references from the inspected binary: `resolvePublicUDPResolver` body **0x1c99b10**; `isPublicResolverIP` body **0x1c99c30**; `fallbackIPv4ResolverAddr` body **0x1c99630**; `fallbackIPv4ResolverIP` body **0x1c99790**; `resolverTransport.newObservedUDPPacketConn` body **0x1c86fa0**; `switchingPacketConn.WriteTo` body **0x1c86060**; `ReadFrom` body **0x1c85f40**; `armFallbackTimer` body **0x1c86960**; `markResponseSeen` body **0x1c86b10**; and `switchToFallback` body **0x1c86c40**.
+
