@@ -33,6 +33,11 @@ jobs:
         run: |
           set -euo pipefail
           make -C Slow-Dns-C enginea-test enginea-calibrate enginea-resolver-rank
+      - name: Verify Engine A Noise NK preflight against independent Go responder
+        shell: bash
+        run: |
+          set -euo pipefail
+          sh Slow-Dns-C/tests/run_enginea_noise_positive.sh
       - name: Run C tests with ASan and UBSan
         run: make -C Slow-Dns-C clean test CFLAGS="-O1 -g -std=c11 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer"
 
