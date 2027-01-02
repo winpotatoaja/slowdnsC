@@ -2,7 +2,10 @@
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p build
-(cd ../Slow-Dns && go build -o ../Slow-Dns-C/build/kcp_server ../Slow-Dns-C/tests/kcp_server.go)
+(
+  cd tests
+  go build -mod=mod -trimpath -o ../build/kcp_server ./kcp_server.go
+)
 ./build/kcp_server > build/kcp_server.log 2>&1 &
 server_pid=$!
 cleanup() { kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; }

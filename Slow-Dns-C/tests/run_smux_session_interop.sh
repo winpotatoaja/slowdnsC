@@ -2,7 +2,10 @@
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p build
-(cd ../Slow-Dns && go build -o ../Slow-Dns-C/build/smux_noise_server ../Slow-Dns-C/tests/httpcustom_smux_server.go)
+(
+  cd tests
+  go build -mod=mod -trimpath -o ../build/smux_noise_server ./httpcustom_smux_server.go
+)
 ./build/smux_noise_server > build/smux_noise_server.log 2>&1 &
 server_pid=$!
 cleanup() {

@@ -3,7 +3,10 @@ set -eu
 cd "$(dirname "$0")/.."
 mkdir -p build
 
-(cd ../Slow-Dns && go build -o ../Slow-Dns-C/build/slowdns_tcp_echo_server ../Slow-Dns-C/tests/httpcustom_tcp_echo_server.go)
+(
+  cd tests
+  go build -mod=mod -trimpath -o ../build/slowdns_tcp_echo_server ./httpcustom_tcp_echo_server.go
+)
 ./build/slowdns_tcp_echo_server > build/slowdns_tcp_echo_server.log 2>&1 &
 server_pid=$!
 client_pid=
