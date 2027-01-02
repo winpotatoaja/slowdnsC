@@ -208,38 +208,34 @@ Next evidence required:
 - Document each field, bound, endianness, fragmentation and authentication coverage, then build independent golden vectors and a clean-room server before any C codec implementation.
 
 Acceptance: a byte-level request **and response** specification, independent golden vectors, malformed/duplicate/reordered/truncated tests, and a successful authenticated bidirectional exchange against an independently implemented compatible reference server.
-### EA-5 — Resolver selection
+### EA-5 — Resolver selection (APK call-path alignment)
 
-Status: **EA-5 runtime failover implementation landed; verification and failure-isolation acceptance remain active.** The deterministic offline comparator is in `src/enginea_resolver.c` and `src/enginea_resolver_rank_main.c`. The production supervisor now has an opt-in multi-resolver mode in `src/main.c`; it does not affect the legacy single-`-udp` path unless repeated `-resolver-cache` arguments are supplied.
+Status: **BLOCKED for APK alignment. A legacy multi-resolver/cache prototype exists in C, but the current branch has not established that its behavior matches the APK's resolver-selected entrypoint. Do not mark EA-5 PASS from the existing C-only reference tests.**
 
-- Calibrate each explicitly configured UDP endpoint with `enginea-calibrate`, using the same domain, server public key, QTYPE/EDNS/QNAME matrix, attempt count, KCP window and Noise handshake timeout. Save each resolver's result to its own cache file. The default calibration matrix uses all six legacy carriers, EDNS 0/1232/4096, QNAME budgets 128/192/255 and three attempts per candidate.
-- Compare caches offline with `make enginea-resolver-rank` / `build/slowdns-enginea-resolver-rank`. This ranks equivalent exact-key matrices and rejects different candidate sets, unequal attempts, or cache timestamps more than one hour apart.
-- Runtime failover is enabled by repeating `-resolver-cache ENDPOINT CACHE_FILE` at least twice, and requires `-qtype auto`. Example (calibration CLI default timeout is 5 s, so the runtime timeout is explicitly matched):
-  ```sh
-  ./build/slowdns-enginea-calibrate -udp 1.1.1.1:53 -pubkey-file server.pub -timeout-ms 5000 -cache /etc/slowdns/r1.cache DOMAIN
-  ./build/slowdns-enginea-calibrate -udp 8.8.8.8:53 -pubkey-file server.pub -timeout-ms 5000 -cache /etc/slowdns/r2.cache DOMAIN
+What is currently implemented in C:
 
-  ./build/slowdns -resolver-cache 1.1.1.1:53 /etc/slowdns/r1.cache \
-    -resolver-cache 8.8.8.8:53 /etc/slowdns/r2.cache \
-    -pubkey-file server.pub -noise-timeout 5s DOMAIN 127.0.0.1:7000
-  ```
-- At startup and before each reconnect, the supervisor loads fresh exact-key caches. A cache is valid only for its own resolver, domain, server public key, client profile version, KCP window and Noise timeout. A stale/missing endpoint cache is excluded; fewer than two valid caches, fewer than two cache-qualified ranked endpoints, or incomparable matrices prevent a new resolver session from starting. The runtime does not silently downgrade multi-resolver mode to one endpoint.
-- The offline resolver score includes UDP response reachability (12%), valid DNS-response quality (15%), authenticated Noise NK plus matching KCP PUSH reliability (40%), matched-payload goodput (25%), p95 latency (5%), and query efficiency after KCP retransmissions (3%). DNS-only and ACK-only endpoints are excluded.
-- Each ranked resolver gets its own best eligible legacy profile from its cache. On each reconnect, a fresh Noise NK/KCP probe must report successful NK, at least one matching KCP PUSH and nonzero decoded payload before the supervisor opens the real smux session on that resolver/profile. If the real session open then fails, the next ranked endpoint is tried.
-- An already-open session is never migrated or rotated. When it closes early, the next reconnect starts from the following ranked resolver; after a session remains stable for at least 30 seconds, the next reconnect restarts from the highest-ranked resolver. The existing global reconnect backoff remains 1–30 seconds. There is not yet a per-resolver cooldown policy.
-- The runtime options `-edns-size` and `-qname-budget` are rejected in resolver-cache mode because those values are selected from each endpoint's calibration. `-kcp-window` and `-noise-timeout` must match every cache's exact key.
-- DNS-over-TLS and DNS-over-HTTPS remain deferred until transport requirements, dependencies and equivalent fixtures are established.
+- `src/enginea_resolver.c` and `src/enginea_resolver_rank_main.c` compare calibration caches generated from the six existing legacy carriers.
+- `src/main.c` has an opt-in `-resolver-cache ENDPOINT CACHE_FILE` mode that ranks cached endpoints, performs a Noise NK/KCP preflight, and retries a later resolver on a new connection.
+- The production failover fixture exercises this C supervisor against a locally implemented Go DNS/KCP/Noise/smux responder. That validates the C prototype's own contract only; it does not prove that the APK uses the same cache model, ranking weights, reconnect cursor, expiry policy, or session ownership.
 
-Still required before EA-5 PASS:
-- The OpenWrt package link list now includes `enginea_selector.c`, `enginea_resolver.c`, `enginea_cache.c` and `enginea_calibration.c`; package release is bumped to 3 so the resolver-enabled binary is not shipped under the previous release identifier.
-- The `.github/workflows/slowdns-core-openwrt.yml` job builds/runs `enginea-test`, `enginea-calibrate` and `enginea-resolver-rank`, in addition to the production failover fixture. This is validation infrastructure only; EA-5 remains unverified until the workflow completes and controlled evidence is reviewed.
-- The same manual workflow runs `tests/run_enginea_noise_positive.sh` to check authenticated Noise NK through the real DNS/KCP path against the independent Go responder.
-- The production-supervisor integration fixture at `tests/run_enginea_resolver_failover.sh` / `make enginea-resolver-failover-test` exercises the full resolver lifecycle: a highest-ranked blackhole fails preflight and the next resolver passes authenticated NK + matching KCP PUSH; a one-shot resolver passes preflight but disappears before the real session open; the supervisor falls through to the next resolver, establishes a real smux v2 session, and carries a local TCP payload through the independent Go DNS/KCP/Noise/smux echo peer and back. It then starts a two-stream session on resolver A, atomically replaces both caches with reversed scores while that session is active, verifies the second stream remains on A and no mid-session resolver selection occurs, closes the fixture session deliberately, and verifies a fresh cache reload ranks B first, rejects offline A, and establishes the next smux session on B. The fixture additionally exercises runtime cache expiry: A's cache expires while its smux session is active, a second stream must still complete on A, the next reconnect must refuse to downgrade to only fresh B, and refreshing A with a lower score must recover the still-running supervisor onto B with a real TCP echo. All-endpoints-failed and SIGTERM-during-preflight remain covered. TCP echo is the application-level acceptance check; a constructed session object alone is not proof of peer readiness.
-- The workflow remains manually dispatchable and also runs automatically for pushes to `enginea/**` affecting `Slow-Dns-C/**` or the workflow itself. Its Go toolchain is pinned to `go 1.26.2`, matching `tests/go.mod`. Execution remains pending until the push-triggered run completes; no PASS is claimed here.
-- Still required: longer-lived multi-session smux behavior beyond the bounded two-stream lifecycle fixture, and resolver health/cooldown policy. Runtime cache replacement and expiry are now represented in the integration fixture, but remain unverified until CI executes the full supervisor scenario. Cache refresh does not mutate an active session; stale-cache enforcement happens only at the next reconnect, and fewer than two fresh equivalent cache sets must not trigger a one-resolver downgrade. Timeout/cancellation and all-endpoints-failed remain covered too.
-- Add explicit per-resolver cooldown/health state only after failure-isolation tests establish the correct policy.
+What the original HTTP Custom 8.1.22 (955) APK actually shows:
 
-Acceptance: deterministic ranking of equivalent fresh batches; no DNS-only/ACK-only resolver qualifies; runtime preflights the best endpoint with authenticated Noise NK plus matching KCP PUSH, falls back deterministically when it fails, refreshes caches between sessions and never changes an active session.
+- `StartResolverSelectedSessionsWithSocketProtector` parses and validates an address, then calls `startConfiguredSessionsOptions`.
+- That path configures a record and starts `startAutomaticInstance`; its worker calls `runAutomatic`.
+- `runAutomatic` calls `selectAuthenticatedRecord`, followed by `acceptLocalStreams`.
+- The directly recovered resolver-selected chain does **not** enter `runSessionPool`. The APK's `runSessionPool` / `authenticateSessionPool` routines are a distinct path and must not be used as evidence for resolver-selected behavior.
+- The precise meaning of all resolver-selected arguments, the public-address gate, endpoint selection/retry rules, resolver transport lifecycle and relationship to the selected record still need to be decoded. See [ENGINEA-ST-PROTOCOL-EVIDENCE.md](ENGINEA-ST-PROTOCOL-EVIDENCE.md), §§3.20–3.21 and §3.41.
+
+Required work before further EA-5 implementation:
+
+1. Finish the APK-side argument and state audit for `StartResolverSelectedSessionsWithSocketProtector`; identify which argument is the resolver address, what `isPublicResolverIP` admits, and how resolver transport is passed into `startConfiguredSessionsOptions`.
+2. Trace resolver connection creation/use/close through `runAutomatic` and `selectAuthenticatedRecord`, including candidate ordering, retry boundaries and whether a selected active connection is ever replaced.
+3. Compare each proven APK behavior to the C implementation line by line. Keep a mismatch list; do not invent cache keys, score weights, per-resolver cooldowns or cursor behavior from function names.
+4. Only then change C code and derive integration tests from the observed APK behavior. Keep the six legacy carrier wire formats unchanged. Keep the private Short-TXT/FF10 codec blocked until an independent response vector or compatible server exists.
+
+The latest harness-only correction is [commit c89e2bfd](https://github.com/winpotatoaja/slowdnsC/commit/c89e2bfd4f598457b3d6d9e5f6fe74a3b566ca9c). It makes the KCP loopback responder expect the caller's explicit EDNS profile (1232 for the UDP-profile test, 4096 for the default KCP wrapper). It changes no production protocol code and is not an APK compatibility result. Its push-triggered CI run [#53289633004](https://github.com/winpotatoaja/slowdnsC/actions/runs/53289633004) was pending at the last status check; no outcome is claimed.
+
+Acceptance: a source-backed mapping from the APK resolver-selected entrypoint to C runtime behavior; tests for the exact observed address validation, resolver selection/retry and active-session lifecycle; and a successful authenticated bidirectional exchange against an independently implemented compatible server. Until those gates are met, EA-5 remains BLOCKED for APK alignment.
 
 ### EA-6 — Limited and bonded sessions
 
