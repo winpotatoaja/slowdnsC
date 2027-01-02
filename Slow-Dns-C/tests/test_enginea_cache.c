@@ -72,7 +72,8 @@ static int decode_seed_pubkey(const char *text, uint8_t out[32]) {
 static int seed_resolver_cache(const char *path, const char *resolver,
                                uint64_t handshake_timeout_ms,
                                const uint8_t server_pubkey[32],
-                               uint64_t matched_payload_bytes) {
+                               uint64_t matched_payload_bytes,
+                               uint32_t ttl_seconds) {
     ea_cache_key key;
     ea_probe_spec spec;
     ea_candidate_stats stats;
@@ -80,7 +81,8 @@ static int seed_resolver_cache(const char *path, const char *resolver,
 
     if (!path || !*path || !resolver || !*resolver || !server_pubkey ||
         handshake_timeout_ms < 100u || handshake_timeout_ms > 120000u ||
-        matched_payload_bytes == 0u || matched_payload_bytes > 900u)
+        matched_payload_bytes == 0u || matched_payload_bytes > 900u ||
+        ttl_seconds == 0u || ttl_seconds > EA_CACHE_MAX_TTL_SECONDS)
         return -1;
     key.resolver = resolver;
     key.domain = "ns.test.example.com";
@@ -98,17 +100,18 @@ static int seed_resolver_cache(const char *path, const char *resolver,
     now = time(NULL);
     if (now < 1) return -1;
     return ea_calibration_cache_save(path, &key, (uint64_t)now,
-                                     EA_CACHE_DEFAULT_TTL_SECONDS,
-                                     &stats, 1u);
+                                     ttl_seconds, &stats, 1u);
 }
 
 static int seed_resolver_cache_args(const char *path, const char *resolver,
                                     const char *timeout_text,
                                     const char *pubkey_text,
-                                    const char *payload_text) {
+                                    const char *payload_text,
+                                    const char *ttl_text) {
     char *end = NULL;
     unsigned long long timeout_ms;
     unsigned long long payload_bytes = 48u;
+    unsigned long long ttl_seconds = EA_CACHE_DEFAULT_TTL_SECONDS;
     uint8_t server_pubkey[32];
 
     if (!timeout_text || !*timeout_text ||
@@ -124,8 +127,16 @@ static int seed_resolver_cache_args(const char *path, const char *resolver,
             payload_bytes == 0u || payload_bytes > 900u)
             return -1;
     }
+    if (ttl_text) {
+        errno = 0;
+        ttl_seconds = strtoull(ttl_text, &end, 10);
+        if (errno != 0 || end == ttl_text || *end != '\0' ||
+            ttl_seconds == 0u || ttl_seconds > EA_CACHE_MAX_TTL_SECONDS)
+            return -1;
+    }
     return seed_resolver_cache(path, resolver, (uint64_t)timeout_ms,
-                               server_pubkey, (uint64_t)payload_bytes);
+                               server_pubkey, (uint64_t)payload_bytes,
+                               (uint32_t)ttl_seconds);
 }
 
 static int seed_main_cache_file(const char *path) {
@@ -179,10 +190,13 @@ int main(int argc, char **argv) {
         return seed_main_cache_file(argv[2]) == 0 ? 0 : 1;
     if (argc == 6 && strcmp(argv[1], "--seed-resolver") == 0)
         return seed_resolver_cache_args(argv[2], argv[3], argv[4], argv[5],
-                                        NULL) == 0 ? 0 : 1;
+                                        NULL, NULL) == 0 ? 0 : 1;
     if (argc == 7 && strcmp(argv[1], "--seed-resolver-score") == 0)
         return seed_resolver_cache_args(argv[2], argv[3], argv[4], argv[5],
-                                        argv[6]) == 0 ? 0 : 1;
+                                        argv[6], NULL) == 0 ? 0 : 1;
+    if (argc == 8 && strcmp(argv[1], "--seed-resolver-score-ttl") == 0)
+        return seed_resolver_cache_args(argv[2], argv[3], argv[4], argv[5],
+                                        argv[6], argv[7]) == 0 ? 0 : 1;
     assert(argc == 1);
     assert(mkdtemp(directory) != NULL);
     assert(snprintf(path, sizeof(path), "%s/profile.cache", directory) > 0);

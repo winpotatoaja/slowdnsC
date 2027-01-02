@@ -12,6 +12,8 @@ session_fail_cache="$(mktemp /tmp/enginea-failover-session-fail.XXXXXX)"
 session_good_cache="$(mktemp /tmp/enginea-failover-session-good.XXXXXX)"
 active_a_cache="$(mktemp /tmp/enginea-cache-active-a.XXXXXX)"
 active_b_cache="$(mktemp /tmp/enginea-cache-active-b.XXXXXX)"
+expiry_a_cache="$(mktemp /tmp/enginea-cache-expiry-a.XXXXXX)"
+expiry_b_cache="$(mktemp /tmp/enginea-cache-expiry-b.XXXXXX)"
 bad_log=build/enginea-failover-blackhole.log
 bad2_log=build/enginea-failover-blackhole2.log
 good_log=build/enginea-failover-responder.log
@@ -24,6 +26,9 @@ session_client_log=build/enginea-failover-session-client.log
 active_a_log=build/enginea-cache-active-a.log
 active_b_log=build/enginea-cache-active-b.log
 active_client_log=build/enginea-cache-active-client.log
+expiry_a_log=build/enginea-cache-expiry-a.log
+expiry_b_log=build/enginea-cache-expiry-b.log
+expiry_client_log=build/enginea-cache-expiry-client.log
 bad_pid=
 bad2_pid=
 good_pid=
@@ -36,9 +41,12 @@ session_client_pid=
 active_a_loop_pid=
 active_b_loop_pid=
 active_client_pid=
+expiry_a_loop_pid=
+expiry_b_loop_pid=
+expiry_client_pid=
 
 cleanup() {
-    for pid in "$active_client_pid" "$active_a_loop_pid" "$active_b_loop_pid" "$session_client_pid" "$session_good_loop_pid" "$session_fail_pid" "$client_pid" "$all_failed_pid" "$cancel_pid" "$good_pid" "$bad2_pid" "$bad_pid"; do
+    for pid in "$expiry_client_pid" "$expiry_a_loop_pid" "$expiry_b_loop_pid" "$active_client_pid" "$active_a_loop_pid" "$active_b_loop_pid" "$session_client_pid" "$session_good_loop_pid" "$session_fail_pid" "$client_pid" "$all_failed_pid" "$cancel_pid" "$good_pid" "$bad2_pid" "$bad_pid"; do
         if [ -n "$pid" ]; then
             kill -TERM "$pid" 2>/dev/null || true
             wait "$pid" 2>/dev/null || true
@@ -47,7 +55,8 @@ cleanup() {
     rm -f "$bad_cache" "$bad2_cache" "$good_cache" \
         "$bad_short_cache" "$bad2_short_cache" \
         "$session_fail_cache" "$session_good_cache" \
-        "$active_a_cache" "$active_b_cache"
+        "$active_a_cache" "$active_b_cache" \
+        "$expiry_a_cache" "$expiry_b_cache"
 }
 trap cleanup EXIT INT TERM
 
@@ -664,6 +673,225 @@ active_a_loop_pid=
 kill -TERM "$active_b_loop_pid" 2>/dev/null || true
 wait "$active_b_loop_pid" 2>/dev/null || true
 active_b_loop_pid=
+
+# Runtime cache expiry while the daemon is alive:
+# 1) A starts as best resolver with a short TTL; B remains fresh.
+# 2) The active A smux session carries a second stream after A's cache expires.
+# 3) Once the fixture closes A, the supervisor must refuse to downgrade to
+#    the single remaining fresh cache (B), without probing or opening B.
+# 4) Refresh A with a lower score; the same supervisor must reload both caches,
+#    reject the now-offline A, and establish a new real session on B.
+(
+    child=
+    stop_active_server() {
+        trap - EXIT INT TERM
+        if [ -n "$child" ]; then
+            kill -TERM "$child" 2>/dev/null || true
+            wait "$child" 2>/dev/null || true
+        fi
+        exit 0
+    }
+    trap stop_active_server EXIT INT TERM
+    while :; do
+        ./build/enginea_noise_probe_server -listen "$active_a_endpoint" \
+            -mode smux-echo -stream-timeout 5s -max-streams 2 \
+            -fail-after-streams &
+        child=$!
+        wait "$child" || true
+        child=
+        sleep 0.1
+    done
+) >"$expiry_a_log" 2>&1 &
+expiry_a_loop_pid=$!
+
+(
+    child=
+    stop_active_server() {
+        trap - EXIT INT TERM
+        if [ -n "$child" ]; then
+            kill -TERM "$child" 2>/dev/null || true
+            wait "$child" 2>/dev/null || true
+        fi
+        exit 0
+    }
+    trap stop_active_server EXIT INT TERM
+    while :; do
+        ./build/enginea_noise_probe_server -listen "$active_b_endpoint" \
+            -mode smux-echo -stream-timeout 5s -max-streams 2 \
+            -fail-after-streams &
+        child=$!
+        wait "$child" || true
+        child=
+        sleep 0.1
+    done
+) >"$expiry_b_log" 2>&1 &
+expiry_b_loop_pid=$!
+
+for log in "$expiry_a_log" "$expiry_b_log"; do
+    tries=0
+    while [ "$tries" -lt 100 ]; do
+        grep -q '^READY ' "$log" && break
+        sleep 0.1
+        tries=$((tries + 1))
+    done
+    grep -q '^READY ' "$log" || { cat "$log"; exit 1; }
+done
+
+./build/test_enginea_cache --seed-resolver-score-ttl "$expiry_a_cache" \
+    "$active_a_endpoint" 15000 "$pubkey" 800 5
+./build/test_enginea_cache --seed-resolver-score-ttl "$expiry_b_cache" \
+    "$active_b_endpoint" 15000 "$pubkey" 48 900
+
+./build/slowdns \
+    -resolver-cache "$active_a_endpoint" "$expiry_a_cache" \
+    -resolver-cache "$active_b_endpoint" "$expiry_b_cache" \
+    -pubkey "$pubkey" -noise-timeout 15s \
+    ns.test.example.com "127.0.0.1:$active_tcp_port" >"$expiry_client_log" 2>&1 &
+expiry_client_pid=$!
+
+tries=0
+while [ "$tries" -lt 1200 ]; do
+    if grep -q "Noise NK and smux v2 session ready: resolver=$active_a_endpoint" "$expiry_client_log"; then
+        break
+    fi
+    if ! kill -0 "$expiry_client_pid" 2>/dev/null; then
+        cat "$expiry_client_log"
+        cat "$expiry_a_log"
+        cat "$expiry_b_log"
+        exit 1
+    fi
+    sleep 0.1
+    tries=$((tries + 1))
+done
+grep -q "resolver order 1: $active_a_endpoint " "$expiry_client_log" || {
+    cat "$expiry_client_log"
+    echo "short-lived cache resolver A was not ranked first initially" >&2
+    exit 1
+}
+grep -q "Noise NK and smux v2 session ready: resolver=$active_a_endpoint" "$expiry_client_log" || {
+    cat "$expiry_client_log"
+    echo "initial short-lived cache session did not establish on resolver A" >&2
+    exit 1
+}
+
+send_active_echo "runtime-cache-before-expiry"
+sleep 6
+send_active_echo "runtime-cache-expired-active-session"
+grep -q '^SMUX_ECHO_OK stream=2 ' "$expiry_a_log" || {
+    cat "$expiry_a_log"
+    cat "$expiry_client_log"
+    echo "active A session did not carry stream 2 after its cache TTL elapsed" >&2
+    exit 1
+}
+grep -q '^SMUX_TEST_SESSION_END_SENT$' "$expiry_a_log" || {
+    cat "$expiry_a_log"
+    echo "short-TTL resolver A fixture did not close the test session" >&2
+    exit 1
+}
+kill -TERM "$expiry_a_loop_pid" 2>/dev/null || true
+wait "$expiry_a_loop_pid" 2>/dev/null || true
+expiry_a_loop_pid=
+
+tries=0
+while [ "$tries" -lt 1200 ]; do
+    if grep -q 'no fresh equivalent resolver cache set' "$expiry_client_log"; then
+        break
+    fi
+    if ! kill -0 "$expiry_client_pid" 2>/dev/null; then
+        cat "$expiry_client_log"
+        exit 1
+    fi
+    sleep 0.1
+    tries=$((tries + 1))
+done
+grep -q 'no fresh equivalent resolver cache set' "$expiry_client_log" || {
+    cat "$expiry_client_log"
+    echo "runtime did not reject the one-cache set after resolver A expired" >&2
+    exit 1
+}
+grep -q "resolver candidate excluded: $active_a_endpoint " "$expiry_client_log" || {
+    cat "$expiry_client_log"
+    echo "runtime did not exclude expired resolver A cache" >&2
+    exit 1
+}
+grep -q "resolver cache loaded: $active_b_endpoint " "$expiry_client_log" || {
+    cat "$expiry_client_log"
+    echo "runtime did not retain fresh resolver B cache while rejecting the set" >&2
+    exit 1
+}
+if grep -F "resolver preflight PASS: $active_b_endpoint" "$expiry_client_log" >/dev/null ||
+   grep -F "Noise NK and smux v2 session ready: resolver=$active_b_endpoint" "$expiry_client_log" >/dev/null; then
+    cat "$expiry_client_log"
+    echo "runtime incorrectly downgraded to the single remaining fresh resolver B" >&2
+    exit 1
+fi
+kill -0 "$expiry_client_pid" 2>/dev/null || {
+    cat "$expiry_client_log"
+    echo "supervisor exited instead of remaining alive while fewer than two fresh caches exist" >&2
+    exit 1
+}
+
+# Refresh A with a deliberately lower score. The next cache reload must rank B
+# first, reject the offline A, and establish a new bidirectional session on B.
+./build/test_enginea_cache --seed-resolver-score-ttl "$expiry_a_cache" \
+    "$active_a_endpoint" 15000 "$pubkey" 48 900
+tries=0
+while [ "$tries" -lt 1500 ]; do
+    if grep -q "Noise NK and smux v2 session ready: resolver=$active_b_endpoint" "$expiry_client_log"; then
+        break
+    fi
+    if ! kill -0 "$expiry_client_pid" 2>/dev/null; then
+        cat "$expiry_client_log"
+        cat "$expiry_b_log"
+        exit 1
+    fi
+    sleep 0.1
+    tries=$((tries + 1))
+done
+grep -q "resolver order 1: $active_b_endpoint " "$expiry_client_log" || {
+    cat "$expiry_client_log"
+    echo "refreshed cache scores did not rank resolver B first" >&2
+    exit 1
+}
+grep -q "resolver preflight FAIL: $active_a_endpoint " "$expiry_client_log" || {
+    cat "$expiry_client_log"
+    echo "refreshed next-session selection did not reject offline resolver A" >&2
+    exit 1
+}
+grep -q "resolver preflight PASS: $active_b_endpoint " "$expiry_client_log" || {
+    cat "$expiry_client_log"
+    cat "$expiry_b_log"
+    echo "refreshed next-session selection did not authenticate resolver B" >&2
+    exit 1
+}
+grep -q "Noise NK and smux v2 session ready: resolver=$active_b_endpoint" "$expiry_client_log" || {
+    cat "$expiry_client_log"
+    cat "$expiry_b_log"
+    echo "refreshed runtime cache did not establish the next smux session on B" >&2
+    exit 1
+}
+send_active_echo "runtime-cache-recovered-on-B"
+grep -q '^SMUX_ECHO_OK stream=1 ' "$expiry_b_log" || {
+    cat "$expiry_b_log"
+    cat "$expiry_client_log"
+    echo "recovered resolver B did not verify the TCP payload" >&2
+    exit 1
+}
+
+kill -TERM "$expiry_client_pid" 2>/dev/null || true
+wait "$expiry_client_pid" 2>/dev/null || true
+expiry_client_pid=
+grep -q 'SlowDNS C stopped' "$expiry_client_log" || {
+    cat "$expiry_client_log"
+    echo "runtime cache expiry supervisor did not stop cleanly" >&2
+    exit 1
+}
+kill -TERM "$expiry_a_loop_pid" 2>/dev/null || true
+wait "$expiry_a_loop_pid" 2>/dev/null || true
+expiry_a_loop_pid=
+kill -TERM "$expiry_b_loop_pid" 2>/dev/null || true
+wait "$expiry_b_loop_pid" 2>/dev/null || true
+expiry_b_loop_pid=
 
 cat "$client_log"
 cat "$all_failed_log"
