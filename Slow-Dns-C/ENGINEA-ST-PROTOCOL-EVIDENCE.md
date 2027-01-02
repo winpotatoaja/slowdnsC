@@ -1025,3 +1025,14 @@ Therefore, on this standard resolver-selected startup path, String parameter #18
 **C implementation boundary:** the current C `-udp ENDPOINT` form accepts one endpoint and resolves a hostname itself. It does not yet represent the APK wrapper's distinct `endpoint + authoritative bare IP` inputs. Do not claim resolver-selected API parity from the current one-argument endpoint parser, and do not remove generic hostname support merely because this specific wrapper pins an IP.
 
 This is static call-path evidence for HTTP Custom 8.1.22 (955). It does not establish how the app UI obtains the two input strings; DEX call-site tracing remains necessary before deciding how C should expose the two-input form.
+
+### 3.48 JNI bridge exists, but no direct DEX caller was recovered (8.1.22 build 955)
+
+The resolver-selected wrapper is exposed through JNI, but its application-side caller has not been identified:
+
+- The DEX declaration `Slowdns.startResolverSelectedSessionsWithSocketProtector` is a static native method (method index **4016** in the supplied `classes4.dex`) with the 18-parameter descriptor recorded in §3.46.
+- The arm64 library exports `Java_dev_epro_slowdns_Slowdns_startResolverSelectedSessionsWithSocketProtector` at **0x22b0c68**. This JNI trampoline converts the Java String arguments into Go string values and calls `proxyslowdns__StartResolverSelectedSessionsWithSocketProtector` at **0x22b0ed8**. The native bridge confirms that the DEX parameter sequence is forwarded into the Go wrapper; it does not identify which app screen or configuration supplies those values.
+- A scan of all five DEX files in the supplied base APK found **no direct `invoke-*` instruction whose method reference targets this native method**. The method-name string appears as its declaration in `classes4.dex`; no corresponding declaration-name string or direct invoke reference was found in the other four DEX files. The DEX files also contain no call-site IDs for `invoke-custom`.
+- This absence does **not** prove the native entrypoint is dead or never called. Reflection, dynamically loaded code, an external module, or a caller outside the supplied base APK could still invoke it. No such caller has yet been demonstrated.
+
+**Current evidence boundary:** the native argument positions and resolver behavior are decoded, but the app-side source of String #4 and String #18 remains unknown. Do not infer a user-facing setting, default value, or C CLI mapping from the existence of the JNI method alone.

@@ -237,7 +237,7 @@ UDP-only implementation scope for the first slice:
 
 Remaining APK-alignment work before EA-5 can pass:
 
-1. Trace the DEX call sites that populate String #4 and String #18, so the UI/config source and intended relationship of the scheme endpoint and authoritative IP are proven. The native `dialAddress` behavior itself is now mapped in Evidence §§3.46–3.47; C's single `-udp ENDPOINT` argument does not yet model this two-input wrapper API.
+1. Investigate the remaining dynamic/reflection/external invocation possibility for the native wrapper. No direct DEX invoke reference exists in the supplied five-Dex base APK (Evidence §3.48), so the UI/config source of String #4 and String #18 remains unproven. Do not add a second C resolver argument or change `-udp` semantics until an actual caller/default is recovered.
 2. Compare the APK's first result from its Android Go resolver with the first `getaddrinfo(AF_UNSPEC)` result on supported C targets; the broad dual-stack/first-answer shape is now mapped, but platform-specific ordering is not claimed equivalent.
 3. Keep the standard resolver-selected UDP path on one primary socket, matching the verified fallback-disable bit. Audit any separate startup entrypoint before considering the dormant fallback helper.
 4. Preserve the exact public-resolver predicate: NAT64 `64:ff9b::/96` extraction followed by `IsGlobalUnicast() && !IsPrivate()`.
