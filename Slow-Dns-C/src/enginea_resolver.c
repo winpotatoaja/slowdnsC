@@ -243,7 +243,7 @@ int ea_resolver_rank(const ea_resolver_batch *batches,
     for (i = 0u; i < batch_count; ++i) {
         const resolver_totals *t = &totals[i];
         ea_ranked_resolver row;
-        uint64_t dns_valid, goodput, latency_score;
+        uint64_t dns_valid;
         uint32_t goodput_score, latency, reachability, dns_quality;
         uint32_t reliability, query_efficiency;
         uint64_t weighted;
@@ -278,8 +278,9 @@ int ea_resolver_rank(const ea_resolver_batch *batches,
         reliability = ratio_permille(t->matched, t->attempts);
         goodput_score = ratio_permille(row.goodput_bytes_per_sec,
                                        max_goodput);
-        latency_score = (uint64_t)policy->target_p95_ms * 1000u /
-            (policy->target_p95_ms + row.p95_latency_ms);
+        latency = (uint32_t)(((long double)policy->target_p95_ms * 1000.0L) /
+            ((long double)policy->target_p95_ms +
+             (long double)row.p95_latency_ms));
         latency = latency_score > 1000u ? 1000u : (uint32_t)latency_score;
         query_efficiency = ratio_permille(
             t->queries - t->retransmissions, t->queries);
