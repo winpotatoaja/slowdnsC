@@ -1162,7 +1162,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "local TCP listener ready at %s\n", local_addr);
     fprintf(stderr,
             "starting SlowDNS supervisor: mode=%s resolver=%s qtype=%s mtu=%d "
-            "edns=%u qname_budget=%u reconnect_backoff=1-30s\\n",
+            "edns=%u qname_budget=%u reconnect_backoff=1-30s\n",
             multi_resolver_mode ? "resolver-failover" : "fixed",
             resolver, hc_qtype_name(qtype_code), mtu,
             (unsigned)edns_udp_size, (unsigned)qname_wire_budget);
@@ -1183,9 +1183,9 @@ int main(int argc, char **argv) {
                                       EA_RESOLVER_MAX_ENDPOINTS,
                                       &refreshed_count) != 0) {
                 fprintf(stderr,
-                        "no fresh equivalent resolver cache set; refusing stale resolver choices\\n");
+                        "no fresh equivalent resolver cache set; refusing stale resolver choices\n");
                 if (wait_reconnect_delay(reconnect_delay) < 0) {
-                    fprintf(stderr, "resolver cache retry delay failed: %s\\n",
+                    fprintf(stderr, "resolver cache retry delay failed: %s\n",
                             strerror(errno));
                     exit_status = 1;
                     break;
