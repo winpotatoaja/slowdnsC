@@ -28,6 +28,11 @@ jobs:
           cache-dependency-path: Slow-Dns/go.sum
       - name: Run C protocol tests
         run: make -C Slow-Dns-C clean test
+      - name: Build and test Engine A runtime, calibrator and resolver ranking
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -C Slow-Dns-C enginea-test enginea-calibrate enginea-resolver-rank
       - name: Run C tests with ASan and UBSan
         run: make -C Slow-Dns-C clean test CFLAGS="-O1 -g -std=c11 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer"
 
