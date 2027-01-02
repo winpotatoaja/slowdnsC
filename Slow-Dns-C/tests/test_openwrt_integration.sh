@@ -14,6 +14,8 @@ for source in enginea_selector enginea_resolver enginea_cache enginea_calibratio
     grep -Fq "\$(PKG_BUILD_DIR)/src/$source.c" "$OPENWRT_PACKAGE"
 done
 grep -Fq 'PKG_RELEASE:=3' "$OPENWRT_PACKAGE"
+test -s 'Slow-Dns-C/tests/run_enginea_resolver_failover.sh'
+grep -Fq 'enginea-resolver-failover-test' 'Slow-Dns-C/Makefile'
 ! grep -Fq 'slowdns-c' "$OPENWRT_PACKAGE"
 grep -Fq 'HC_QTYPE_AUTO' 'Slow-Dns-C/include/httpcustom.h'
 grep -Fq 'HC_QTYPE_TXT' 'Slow-Dns-C/include/httpcustom.h'
