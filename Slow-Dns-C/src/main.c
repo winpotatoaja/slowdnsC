@@ -609,20 +609,20 @@ static int parse_options(int argc, char **argv, const char **resolver,
     {
         uint16_t parsed_qtype;
         if (hc_parse_qtype(*qtype, &parsed_qtype) != 0) {
-            fprintf(stderr, "unsupported -qtype %s (choose auto, ns, cname, null, mx, txt, or srv)\\n",
+            fprintf(stderr, "unsupported -qtype %s (choose auto, ns, cname, null, mx, txt, or srv)\n",
                     *qtype);
             return -1;
         }
         if (*adaptive_cache_file && parsed_qtype != HC_QTYPE_AUTO) {
-            fprintf(stderr, "-adaptive-cache requires -qtype auto\\n");
+            fprintf(stderr, "-adaptive-cache requires -qtype auto\n");
             return -1;
         }
         if (*resolver_count && parsed_qtype != HC_QTYPE_AUTO) {
-            fprintf(stderr, "-resolver-cache requires -qtype auto\\n");
+            fprintf(stderr, "-resolver-cache requires -qtype auto\n");
             return -1;
         }
         if (*resolver_count && *adaptive_cache_file) {
-            fprintf(stderr, "-resolver-cache and -adaptive-cache are mutually exclusive\\n");
+            fprintf(stderr, "-resolver-cache and -adaptive-cache are mutually exclusive\n");
             return -1;
         }
     }
@@ -1047,7 +1047,7 @@ int main(int argc, char **argv) {
                                   noise_timeout_ms, resolver_choices,
                                   EA_RESOLVER_MAX_ENDPOINTS,
                                   &resolver_choice_count) != 0) {
-            fprintf(stderr, "cannot build an equivalent authenticated resolver failover order\\n");
+            fprintf(stderr, "cannot build an equivalent authenticated resolver failover order\n");
             memset(pubkey, 0, sizeof(pubkey));
             return 2;
         }
@@ -1057,7 +1057,7 @@ int main(int argc, char **argv) {
         edns_udp_size = resolver_choices[0].profile.spec.edns_udp_size;
         qname_wire_budget = resolver_choices[0].profile.spec.qname_wire_budget;
         fprintf(stderr,
-                "Engine A resolver failover enabled: %zu ranked candidates; each reconnect requires fresh Noise NK + matching KCP PUSH\\n",
+                "Engine A resolver failover enabled: %zu ranked candidates; each reconnect requires fresh Noise NK + matching KCP PUSH\n",
                 resolver_choice_count);
     }
 
@@ -1150,8 +1150,9 @@ int main(int argc, char **argv) {
     }
     fprintf(stderr, "local TCP listener ready at %s\n", local_addr);
     fprintf(stderr,
-            "starting SlowDNS supervisor: resolver=%s qtype=%s mtu=%d "
-            "edns=%u qname_budget=%u reconnect_backoff=1-30s\n",
+            "starting SlowDNS supervisor: mode=%s resolver=%s qtype=%s mtu=%d "
+            "edns=%u qname_budget=%u reconnect_backoff=1-30s\\n",
+            multi_resolver_mode ? "resolver-failover" : "fixed",
             resolver, hc_qtype_name(qtype_code), mtu,
             (unsigned)edns_udp_size, (unsigned)qname_wire_budget);
 
