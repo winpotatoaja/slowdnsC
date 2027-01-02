@@ -134,31 +134,31 @@ static int wait_reconnect_delay(unsigned seconds) {
 
 static void usage(FILE *out, const char *program) {
     fprintf(out,
-        "Usage:\n"
-        "  %s (-udp IPv4[:PORT] | -resolver-cache ENDPOINT CACHE -resolver-cache ENDPOINT CACHE ...) "
-        "(-pubkey HEX|-pubkey-file FILE) "
+        "Usage:\\n"
+        "  %s -udp IPv4[:PORT] (-pubkey HEX|-pubkey-file FILE) "
         "[-qtype auto|ns|cname|null|mx|txt|srv] "
         "[-edns-size 0|512..4096] [-qname-budget 128..255] "
         "[-kcp-window 1..4096] [-noise-timeout DURATION] "
-        "[-adaptive-cache FILE] [-status-file FILE] DOMAIN LOCALADDR\n\n"
-        "Example:\n"
+        "[-adaptive-cache FILE] [-status-file FILE] DOMAIN LOCALADDR\\n"
+        "  %s -resolver-cache ENDPOINT CACHE -resolver-cache ENDPOINT CACHE [...] "
+        "(-pubkey HEX|-pubkey-file FILE) [-kcp-window 1..4096] "
+        "[-noise-timeout DURATION] [-status-file FILE] DOMAIN LOCALADDR\\n\\n"
+        "Example (single resolver):\\n"
         "  %s -udp 1.1.1.1:53 -qtype auto -pubkey-file server.pub "
-        "-status-file /var/run/slowdns.connected "
-        "t.example.com 127.0.0.1:7000\n\n"
+        "t.example.com 127.0.0.1:7000\\n\\n"
         "DNSTT AUTO probes TXT, NS, CNAME, SRV, MX and NULL, then "
-        "locks to the carrier that returns a matching KCP PUSH.\n"
-        "Fixed DNS profile defaults: -edns-size 4096, -qname-budget 255.\n"
-        "QNAME budget includes label-length octets and the root terminator.\n"
-        "Use -adaptive-cache FILE with one -udp endpoint to lock a measured profile.\n"
-        "For failover, repeat -resolver-cache ENDPOINT CACHE at least twice; use caches from equivalent enginea-calibrate runs.\n"
-        "Each reconnect preflights Noise NK plus matching KCP PUSH before opening a new session.\n"
-        "A live session is never rotated; failover happens only after it closes.\n"
-        "Resolver-cache mode selects EDNS/QNAME from the calibration cache.\n"
-        "Cache matching also requires the same -noise-timeout used during calibration.\n"
-        "A selected profile stays fixed across reconnects; there is no timer-based rotation.\n"
-        "Service-compatible defaults: -kcp-window 512, -noise-timeout 60s.\n"
-        "DOMAIN is the tunnel DNS zone. LOCALADDR is the local TCP listener.\n",
-        program, program);
+        "locks to the carrier that returns a matching KCP PUSH.\\n"
+        "Fixed DNS profile defaults: -edns-size 4096, -qname-budget 255.\\n"
+        "QNAME budget includes label-length octets and the root terminator.\\n"
+        "Use -adaptive-cache FILE with one -udp endpoint to lock a measured profile.\\n"
+        "For failover, repeat -resolver-cache ENDPOINT CACHE at least twice; use caches from equivalent enginea-calibrate runs.\\n"
+        "Each reconnect preflights Noise NK plus matching KCP PUSH before opening a new session.\\n"
+        "A live session is never rotated; failover happens only after it closes.\\n"
+        "Resolver-cache mode selects EDNS/QNAME from the calibration cache.\\n"
+        "Cache matching also requires the same -noise-timeout used during calibration.\\n"
+        "Service-compatible defaults: -kcp-window 512, -noise-timeout 60s.\\n"
+        "DOMAIN is the tunnel DNS zone. LOCALADDR is the local TCP listener.\\n",
+        program, program, program);
 }
 
 static int hex_value(char ch) {
