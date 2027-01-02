@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"encoding/base32"
 	"encoding/binary"
 	"errors"
@@ -305,7 +306,10 @@ func main() {
 	}
 	publicKey := dnoise.PubkeyFromPrivkey(privateKey)
 
-	addr, err := net.ResolveUDPAddr("udp4", "127.0.0.1:0")
+	listenAddress := flag.String("listen", "127.0.0.1:0", "UDP address for the DNS/KCP test responder")
+	flag.Parse()
+
+	addr, err := net.ResolveUDPAddr("udp4", *listenAddress)
 	if err != nil {
 		panic(err)
 	}
