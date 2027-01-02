@@ -135,7 +135,7 @@ static int wait_reconnect_delay(unsigned seconds) {
 static void usage(FILE *out, const char *program) {
     fprintf(out,
         "Usage:\n"
-        "  %s -udp IPv4[:PORT] (-pubkey HEX|-pubkey-file FILE) "
+        "  %s -udp UDP_ENDPOINT (-pubkey HEX|-pubkey-file FILE) "
         "[-qtype auto|ns|cname|null|mx|txt|srv] "
         "[-edns-size 0|512..4096] [-qname-budget 128..255] "
         "[-kcp-window 1..4096] [-noise-timeout DURATION] "
@@ -144,11 +144,13 @@ static void usage(FILE *out, const char *program) {
         "(-pubkey HEX|-pubkey-file FILE) [-kcp-window 1..4096] "
         "[-noise-timeout DURATION] [-status-file FILE] DOMAIN LOCALADDR\n\n"
         "Example (single resolver):\n"
-        "  %s -udp 1.1.1.1:53 -qtype auto -pubkey-file server.pub "
+        "  %s -udp udp://1.1.1.1:53 -qtype auto -pubkey-file server.pub "
         "t.example.com 127.0.0.1:7000\n\n"
         "DNSTT AUTO probes TXT, NS, CNAME, SRV, MX and NULL, then "
         "locks to the carrier that returns a matching KCP PUSH.\n"
         "Fixed DNS profile defaults: -edns-size 4096, -qname-budget 255.\n"
+"        "UDP_ENDPOINT accepts udp://, IPv4, hostname, or bracketed IPv6.\n"
+        "TLS, DoT and HTTPS resolver transports are not supported.\n"
         "QNAME budget includes label-length octets and the root terminator.\n"
         "Use -adaptive-cache FILE with one -udp endpoint to lock a measured profile.\n"
         "For failover, repeat -resolver-cache ENDPOINT CACHE at least twice; use caches from equivalent enginea-calibrate runs.\n"

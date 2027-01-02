@@ -20,9 +20,27 @@ int main(int argc, char **argv) {
     uint8_t echoed[128];
     size_t echoed_len = 0;
     uint32_t conv = 0x12345678u;
+    char udp_endpoint[512];
+    sd_hc_dns *ipv6_dns;
     int rc;
 
     assert(argc == 2);
+    assert(strlen(argv[1]) + sizeof("udp://") <= sizeof(udp_endpoint));
+    snprintf(udp_endpoint, sizeof(udp_endpoint), "udp://%s", argv[1]);
+
+    /* This Engine A slice supports UDP endpoints only. */
+    assert(sd_hc_dns_open_profile("tls://127.0.0.1:853", test_zone,
+                                  HC_QTYPE_NS, conv, 1232u, 128u) == NULL);
+    assert(sd_hc_dns_open_profile("dot://127.0.0.1:853", test_zone,
+                                  HC_QTYPE_NS, conv, 1232u, 128u) == NULL);
+    assert(sd_hc_dns_open_profile("https://127.0.0.1:443", test_zone,
+                                  HC_QTYPE_NS, conv, 1232u, 128u) == NULL);
+
+    /* IPv6 literal endpoint handling is independent of DNS carrier selection. */
+    ipv6_dns = sd_hc_dns_open_profile("udp://[::1]:53", test_zone,
+                                      HC_QTYPE_NS, conv, 1232u, 128u);
+    assert(ipv6_dns != NULL);
+    sd_hc_dns_close(ipv6_dns);
     assert(hc_transport_mtu(test_zone, HC_QTYPE_AUTO) == 130);
     assert(hc_transport_mtu_ex(test_zone, HC_QTYPE_AUTO, 128u) > 0);
 
@@ -38,7 +56,7 @@ int main(int argc, char **argv) {
     memcpy(packet + 24, "udp-echo!!", 11);
     assert(hc_has_matching_kcp_push(packet, sizeof(packet), conv));
 
-    dns = sd_hc_dns_open_profile(argv[1], test_zone, HC_QTYPE_AUTO, conv,
+    dns = sd_hc_dns_open_profile(udp_endpoint, test_zone, HC_QTYPE_AUTO, conv,
                                   1232u, 128u);
     assert(dns != NULL);
     assert(sd_hc_dns_set_edns_udp_size(dns, HC_EDNS_DISABLED_UDP_SIZE) == 0);
@@ -62,6 +80,6 @@ int main(int argc, char **argv) {
     /* A 131-byte packet cannot fit the test zone's 130-byte AUTO MTU. */
     assert(sd_hc_dns_send(dns, packet, 131) != 0);
     sd_hc_dns_close(dns);
-    puts("DNSTT AUTO QTYPE selection and C/Go NS interoperability: PASS");
+    puts("DNSTT UDP endpoint parsing, IPv6 literal and AUTO QTYPE interoperability: PASS");
     return 0;
 }

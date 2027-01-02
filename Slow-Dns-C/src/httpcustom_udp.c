@@ -2,6 +2,7 @@
 #include "httpcustom_udp.h"
 #include "httpcustom.h"
 
+#include <arpa/inet.h>
 #include <errno.h>
 #include <netdb.h>
 #include <poll.h>
@@ -126,24 +127,83 @@ static int random_bytes(uint8_t *out, size_t len) {
 }
 
 static int split_resolver(const char *resolver, char *host, size_t host_cap,
-                          char *port, size_t port_cap) {
+                          char *port, size_t port_cap, int *family) {
+    const char *endpoint;
+    const char *service = NULL;
+    const char *close_bracket;
     const char *colon;
     size_t host_len;
+    unsigned long port_number;
+    char *port_end = NULL;
+    struct in_addr ipv4;
+    struct in6_addr ipv6;
+    int selected_family = AF_INET;
 
-    if (!resolver || !*resolver || !host || !port) return -1;
-    colon = strrchr(resolver, ':');
-    if (!colon) {
-        host_len = strlen(resolver);
-        if (strlen(HC_DNS_DEFAULT_PORT) + 1u > port_cap) return -1;
-        strcpy(port, HC_DNS_DEFAULT_PORT);
-    } else {
-        host_len = (size_t)(colon - resolver);
-        if (!colon[1] || strlen(colon + 1) + 1u > port_cap) return -1;
-        strcpy(port, colon + 1);
+    if (!resolver || !*resolver || !host || !port || !family) return -1;
+
+    endpoint = resolver;
+    if (strncmp(endpoint, "udp://", 6u) == 0) {
+        endpoint += 6u;
+    } else if (strstr(endpoint, "://") != NULL) {
+        /* The Engine A first slice intentionally supports UDP only. */
+        return -1;
     }
-    if (!host_len || host_len + 1u > host_cap) return -1;
-    memcpy(host, resolver, host_len);
+    if (!*endpoint) return -1;
+
+    if (endpoint[0] == '[') {
+        close_bracket = strchr(endpoint, ']');
+        if (!close_bracket || close_bracket == endpoint + 1u) return -1;
+        host_len = (size_t)(close_bracket - endpoint - 1u);
+        if (close_bracket[1] == '\0') {
+            service = HC_DNS_DEFAULT_PORT;
+        } else if (close_bracket[1] == ':' && close_bracket[2] != '\0') {
+            service = close_bracket + 2u;
+        } else {
+            return -1;
+        }
+    } else {
+        colon = strchr(endpoint, ':');
+        if (colon && colon != strrchr(endpoint, ':')) {
+            /* Multiple colons mean a bare IPv6 literal; its port is 53. */
+            host_len = strlen(endpoint);
+            service = HC_DNS_DEFAULT_PORT;
+        } else if (colon) {
+            host_len = (size_t)(colon - endpoint);
+            service = colon + 1u;
+            if (!*service) return -1;
+        } else {
+            host_len = strlen(endpoint);
+            service = HC_DNS_DEFAULT_PORT;
+        }
+    }
+
+    if (!host_len || host_len + 1u > host_cap ||
+        !service || strlen(service) + 1u > port_cap)
+        return -1;
+    memcpy(host, endpoint + (endpoint[0] == '[' ? 1u : 0u), host_len);
     host[host_len] = '\0';
+
+    if (inet_pton(AF_INET, host, &ipv4) == 1) {
+        selected_family = AF_INET;
+    } else if (inet_pton(AF_INET6, host, &ipv6) == 1) {
+        selected_family = AF_INET6;
+    } else if (endpoint[0] == '[' || strchr(host, ':') != NULL) {
+        /* Bracketed and unbracketed IPv6 forms must be valid literals. */
+        return -1;
+    } else {
+        /* Preserve the existing hostname behavior: resolve A records only. */
+        selected_family = AF_INET;
+    }
+
+    errno = 0;
+    port_number = strtoul(service, &port_end, 10);
+    if (errno || port_end == service || *port_end != '\0' ||
+        port_number > 65535u)
+        return -1;
+    if (snprintf(port, port_cap, "%lu", port_number) < 0)
+        return -1;
+
+    *family = selected_family;
     return 0;
 }
 
@@ -249,6 +309,7 @@ sd_hc_dns *sd_hc_dns_open_profile(const char *resolver, const char *domain,
     char host[256], port[16];
     sd_hc_dns *dns = NULL;
     int fd = -1;
+    int resolver_family = AF_INET;
     int rc;
 
     if (!domain || !*domain || !hc_edns_udp_size_is_valid(edns_udp_size) ||
@@ -256,11 +317,12 @@ sd_hc_dns *sd_hc_dns_open_profile(const char *resolver, const char *domain,
         qname_wire_budget > HC_QNAME_MAX_WIRE_BUDGET ||
         (qtype != HC_QTYPE_AUTO && !hc_is_supported_qtype(qtype)) ||
         !hc_transport_mtu_ex(domain, qtype, qname_wire_budget) ||
-        split_resolver(resolver, host, sizeof(host), port, sizeof(port)))
+        split_resolver(resolver, host, sizeof(host), port, sizeof(port),
+                       &resolver_family))
         return NULL;
 
     memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_INET;
+    hints.ai_family = resolver_family;
     hints.ai_socktype = SOCK_DGRAM;
     hints.ai_protocol = IPPROTO_UDP;
     if (getaddrinfo(host, port, &hints, &result) != 0 || !result)

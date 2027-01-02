@@ -2,7 +2,7 @@
 
 ## 1. Objective and scope
 
-Build an Engine A-inspired adaptive DNS tunnel in the existing C implementation under `Slow-Dns-C/`. The target is a clean-room, independently testable implementation of observable capabilities: carrier measurement, EDNS/QNAME calibration, resolver selection, and controlled session orchestration.
+Build an Engine A-inspired DNS tunnel in the existing C implementation under `Slow-Dns-C/`, with the first runtime deliberately limited to DNS-over-UDP as in the current `slowdns` client. Reuse the six established carrier formats and current KCP/Noise layers. The initial scope is UDP endpoint handling, EDNS/QNAME calibration, and single-session operation; TLS, DoT, HTTPS/DoH, multi-transport dispatch and unverified private Short-TXT/FF10 framing are out of scope.
 
 This roadmap does **not** assume that the inspected Android package's private record modes are standard DNS QTYPEs. It does not copy APK code, keys, certificates, or proprietary assets. It keeps unrelated experimental protocol tracks out of this implementation.
 
@@ -13,7 +13,7 @@ The APK evidence is static evidence of code paths and exported entry points. It 
 ### Production path already present
 
 - `src/httpcustom.c` implements the existing legacy DNSTT DNS query frame and response decoder.
-- `src/httpcustom_udp.c` implements the UDP DNS transport and legacy AUTO selection.
+- `src/httpcustom_udp.c` implements the UDP DNS transport and legacy AUTO selection. Resolver endpoints accept an explicit `udp://` prefix, raw IPv4/hostname endpoints, and IPv6 literals (bracketed when a port is supplied); existing raw endpoint syntax remains compatible. Hostnames retain the current IPv4-only resolution behavior until the APK's A/AAAA selection path is decoded.
 - `src/carrier_registry.c` is the source of truth for the six production carrier codecs: TXT (16), NS (2), CNAME (5), NULL (10), MX (15), and SRV (33).
 - The legacy AUTO order is TXT, NS, CNAME, SRV, MX, NULL. It cycles probes and locks only after receiving a matching KCP PUSH for the expected conversation.
 - `hc_transport_mtu()` derives the legacy/default payload limit. The new `hc_transport_mtu_ex()` applies a bounded complete-QNAME wire budget, which is propagated into query construction, KCP MTU, Noise NK and SMUX startup.
@@ -226,13 +226,21 @@ What the original HTTP Custom 8.1.22 (955) APK actually shows:
 - When both connections exist, `switchingPacketConn` uses a one-time **1.2 s** timer after the first successful write. A received response cancels it. A timer expiry or UDP timeout switches to the fallback, closes the primary, and clears the fallback slot. This is not resolver ranking, cache rotation, or a list of interchangeable candidates.
 - See [ENGINEA-ST-PROTOCOL-EVIDENCE.md](ENGINEA-ST-PROTOCOL-EVIDENCE.md), §§3.20–3.21 and §§3.42–3.43 for the call chain, address admission, exact fallback table, switch state and transport-scheme dispatch.
 
-Required work before further EA-5 implementation:
+UDP-only implementation scope for the first slice:
 
-1. Finish the resolver-selected wrapper's full argument mapping and the exact conditions around its bare-IP admission check.
+- The production client remains `-udp` only. Both existing raw endpoints and explicit `udp://` endpoints are accepted; `tls://`, `dot://` and `https://` are rejected.
+- Literal IPv4 and IPv6 endpoints are connected directly through their address family. IPv6 accepts `[IPv6]:PORT` and bare `IPv6` (default port 53). Hostnames retain the existing IPv4-only resolution behavior; no A/AAAA answer selection policy has been invented.
+- The six existing DNS carrier wire formats, EDNS profile propagation, KCP and Noise layers remain unchanged. This is endpoint/transport scope, not a new carrier protocol.
+- The six-address IPv6-to-IPv4 fallback table and 1.2 s switching behavior are documented from the APK, but are **not yet enabled in C**. The mode byte's public-input mapping and exact resolver admission predicate still need to be established before enabling fallback.
+- TLS/DoT internals are deferred completely; they are not acceptance requirements for this UDP-only slice.
+
+Remaining APK-alignment work before EA-5 can pass:
+
+1. Finish the resolver-selected wrapper's full argument mapping and exact conditions around its bare-IP admission check.
 2. Complete the `resolveUDPContext` resolver-interface audit, including the identity of the dynamic method and how multiple A/AAAA answers are selected.
-3. Decode the TLS/DoT branch through `resolverSelection.dotDialer`, including TLS configuration, handshake and timeout/fallback behavior. Keep it distinct from the proven UDP fallback branch.
-4. Compare the exact primary/fallback semantics with the C network path. The existing C ranked-cache supervisor is a separate prototype; do not retrofit guessed cache/cursor/cooldown behavior into the APK path.
-5. Only then change C code and derive integration tests from the observed APK behavior. Keep the six legacy carrier wire formats unchanged. Keep the private Short-TXT/FF10 codec blocked until an independent response vector or compatible server exists.
+3. Establish the call-site value of the fallback-disable mode bit; then integrate and test the six exact IPv6-to-IPv4 mappings and one-time fallback lifecycle.
+4. Compare the resulting UDP path with the APK while keeping the existing C ranked-cache supervisor separate; do not retrofit guessed cache/cursor/cooldown behavior.
+5. Keep the six legacy carrier wire formats unchanged. Keep the private Short-TXT/FF10 codec blocked until an independent response vector or compatible server exists.
 
 The latest harness-only correction is [commit c89e2bfd](https://github.com/winpotatoaja/slowdnsC/commit/c89e2bfd4f598457b3d6d9e5f6fe74a3b566ca9c). It makes the KCP loopback responder expect the caller's explicit EDNS profile (1232 for the UDP-profile test, 4096 for the default KCP wrapper). It changes no production protocol code and is not an APK compatibility result. Its push-triggered CI run [#53289633004](https://github.com/winpotatoaja/slowdnsC/actions/runs/53289633004) was cancelled by the following documentation push; the latest run must be checked separately. No test outcome is claimed.
 

@@ -1,11 +1,10 @@
 # SlowDNS C implementation
 
-> **Current Engine B objective:** complete a native C Engine B XQ tunnel (DNS carrier → XQ reliability → Noise → smux → SSH) and verify bidirectional SSH traffic against the real Engine B server. The current repository contains both the legacy DNSTT/KCP implementation and ongoing Engine B XQ work; they are separate protocol paths. Engine B XQ must not be treated as classic DNSTT/KCP.
+> **Current target: Engine A, UDP only.** The first Engine A runtime is built on the existing C `slowdns` DNS-over-UDP path. It retains the six established DNS carrier formats and the current KCP/Noise tunnel layers. TLS, DoT, HTTPS/DoH, and unverified private Short-TXT framing are outside this slice.
 
-**Execution plan:** [Engine B XQ Roadmap](ENGINEB-XQ-ROADMAP.md). This is the source of truth for milestones, acceptance gates, scope boundaries and the next implementation action. The [QTYPE implementation roadmap](QTYPE-IMPLEMENTATION-ROADMAP.md) is a separate research/implementation track and does not replace the Engine B XQ roadmap.
+**Execution plan:** [Engine A Compatibility Roadmap](ENGINEA-ROADMAP.md). This is the source of truth for UDP scope, APK evidence, compatibility gates, and the next implementation action.
 
-
-The feature, CLI and build notes below describe the **existing legacy DNSTT/KCP path**. They are not the Engine B XQ implementation and must not be used as its completion criteria. The Go client under `../Slow-Dns` is not a development target; consult it only as a narrow reference/oracle when a specific protocol question requires it.
+The C client remains a UDP DNS tunnel. Its resolver endpoint accepts the existing raw endpoint syntax and an explicit `udp://` prefix. IPv6 literals are accepted directly; use bracket notation when specifying a port. The Go client under `../Slow-Dns` is not a development target and is consulted only as a narrow reference when a specific legacy wire-compatibility question requires it.
 
 ## Existing legacy DNSTT/KCP path
 
@@ -27,13 +26,13 @@ The standalone build and OpenWrt package both produce the same executable name, 
 
 ```sh
 make -C Slow-Dns-C
-Slow-Dns-C/build/slowdns -udp 1.1.1.1:53 -pubkey-file server.pub -qtype auto \
+Slow-Dns-C/build/slowdns -udp udp://1.1.1.1:53 -pubkey-file server.pub -qtype auto \
   YOUR_DNS_ZONE 127.0.0.1:7000
 ```
 
 QTYPE can be `auto`, `ns`, `cname`, `null`, `mx`, `txt` or `srv`. AUTO is the default. The CLI accepts `-kcp-window` (default `512`, range `1..4096`) and `-noise-timeout` (default `60s`; `0` disables the deadline) from the existing Passwall-SSH service. `-pubkey` accepts a 64-digit hexadecimal server public key; `-pubkey-file` accepts the same key on one line.
 
-The OpenWrt package defined in this directory installs `/usr/bin/slowdns`. No LuCI, init, supervisor or `package/passwall-ssh` files are changed by the C implementation work.
+The OpenWrt package defined in this directory installs `/usr/bin/slowdns`. The `-udp` endpoint accepts `udp://1.1.1.1:53`, raw IPv4/hostname endpoints, and bracketed IPv6 such as `[2001:4860:4860::8888]:53`; the port defaults to 53 when omitted. TLS, DoT and HTTPS resolver schemes are rejected. No LuCI, init, supervisor or `package/passwall-ssh` files are changed by the C implementation work.
 
 ### Legacy operational behavior
 
