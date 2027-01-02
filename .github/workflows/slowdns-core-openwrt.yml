@@ -25,14 +25,16 @@ jobs:
         with:
           go-version: "1.24.4"
           cache: true
-          cache-dependency-path: Slow-Dns/go.sum
+          cache-dependency-path: |
+            Slow-Dns/go.sum
+            Slow-Dns-C/tests/go.sum
       - name: Run C protocol tests
         run: make -C Slow-Dns-C clean test
       - name: Build and test Engine A runtime, calibrator and resolver ranking
         shell: bash
         run: |
           set -euo pipefail
-          make -C Slow-Dns-C enginea-test enginea-calibrate enginea-resolver-rank
+          make -C Slow-Dns-C enginea-test enginea-calibrate enginea-resolver-rank enginea-resolver-failover-test
       - name: Verify Engine A Noise NK preflight against independent Go responder
         shell: bash
         run: |
