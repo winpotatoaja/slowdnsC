@@ -1009,3 +1009,19 @@ Parameter names are not present in the native DEX declaration; the positional la
 **Implementation consequence:** the current C `-udp ENDPOINT` argument remains an endpoint parser, not an implementation of the APK's two-input resolver-selected API. Do not impose String #18's bare-IP requirement on every C `-udp` endpoint, and do not silently treat String #4 as the admission IP.
 
 This is static evidence for the HTTP Custom 8.1.22 (955) arm64 library. It does not establish behavior for other APK versions or startup entrypoints.
+
+### 3.47 Standard resolver-selected startup pins the destination IP before resolveUDPContext (8.1.22 build 955)
+
+The call through `resolverSelection.dialAddress` now establishes how the two arguments from §3.46 converge:
+
+- `dialAddress` receives the parsed three-word `netip.Addr` from String parameter #18 and the scheme-derived `host:port` value from String parameter #4.
+- It calls `net.SplitHostPort` on the endpoint at **0x1c990c8**, then calls `netip.ParseAddr` on the split host at **0x1c990e0**.
+- If the endpoint host parses as an IP literal, the parsed address is compared with the separately supplied `netip.Addr`. A mismatch takes the error return at **0x1c99240**; a matching literal is accepted.
+- If the endpoint host does not parse as an IP literal, the function stringifies the supplied `netip.Addr` through `netip.Addr.String` at **0x1c991ac** and uses that IP as the destination host. It checks whether the canonical IP string contains a colon at **0x1c991b8** so the IPv6 form can be bracketed when rebuilding the host-and-port string. The port comes from the original `net.SplitHostPort` result.
+- The normalized IP-and-port string is then passed by the configured closure into `resolveUDPContext` at **0x1c88358**. `resolveUDPContext` immediately applies `net.SplitHostPort` to that string; because `dialAddress` has supplied an IP literal, this standard resolver-selected path takes the literal-IP construction branch, not the hostname `lookupIPAddr(ctx, "ip", host)` branch described in §3.45.
+
+Therefore, on this standard resolver-selected startup path, String parameter #18 is the **authoritative destination IP**. String parameter #4 supplies the scheme-bearing endpoint and port; a literal host in it must match the authoritative IP, while a non-literal host is replaced with that IP before UDP dialing. The hostname lookup behavior in §3.45 remains a real helper branch, but it is not exercised after this wrapper's `dialAddress` normalization.
+
+**C implementation boundary:** the current C `-udp ENDPOINT` form accepts one endpoint and resolves a hostname itself. It does not yet represent the APK wrapper's distinct `endpoint + authoritative bare IP` inputs. Do not claim resolver-selected API parity from the current one-argument endpoint parser, and do not remove generic hostname support merely because this specific wrapper pins an IP.
+
+This is static call-path evidence for HTTP Custom 8.1.22 (955). It does not establish how the app UI obtains the two input strings; DEX call-site tracing remains necessary before deciding how C should expose the two-input form.

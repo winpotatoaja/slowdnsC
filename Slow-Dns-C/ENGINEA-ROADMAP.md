@@ -220,11 +220,11 @@ What is currently implemented in C:
 
 What the original HTTP Custom 8.1.22 (955) APK actually shows:
 
-- `StartResolverSelectedSessionsWithSocketProtector` parses and validates a bare resolver-IP argument, then calls `startConfiguredSessionsOptions`; the launched automatic path enters `runAutomatic`, then `selectAuthenticatedRecord` and `acceptLocalStreams`. The recovered chain does not directly enter `runSessionPool`.
+- `StartResolverSelectedSessionsWithSocketProtector` receives separate resolver inputs: String #4 is the scheme-bearing endpoint, while String #18 is parsed and admitted as a bare IP. `dialAddress` uses String #18 as the authoritative destination IP, rejects a different literal host in String #4, and substitutes String #18 when String #4's host is not an IP literal. It passes the normalized IP:port to `resolveUDPContext`, bypassing that helper's hostname lookup branch on this route. The launched automatic path then enters `runAutomatic`, `selectAuthenticatedRecord` and `acceptLocalStreams`; the recovered chain does not directly enter `runSessionPool`.
 - `resolvePublicUDPResolver` resolves a UDP address and applies `isPublicResolverIP`. When the address is within the initialized NAT64 prefix `64:ff9b::/96`, the predicate classifies the embedded final 32 bits as IPv4; otherwise it classifies the original address. Admission requires `Addr.IsGlobalUnicast() && !Addr.IsPrivate()`. Do not replace this with a broad “not RFC1918” or “public IP” heuristic.
 - The observed UDP transport can create one primary connection and at most one mapped IPv4 fallback. The fallback mapping is limited to six exact IPv6 literals, preserves the original port (or uses 53 when zero), and can be disabled by a mode bit. The standard resolver-selected startup sets that disable bit, as detailed below.
 - When both connections exist, `switchingPacketConn` uses a one-time **1.2 s** timer after the first successful write. A received response cancels it. A timer expiry or UDP timeout switches to the fallback, closes the primary, and clears the fallback slot. This is not resolver ranking, cache rotation, or a list of interchangeable candidates.
-- `resolveUDPContext` calls Go `lookupIPAddr(ctx, "ip", host)` for hostnames and constructs its UDP address from only the first returned `net.IPAddr`; it does not try later answers. The underlying Android resolver's exact answer ordering is not established.
+- `resolveUDPContext` has a hostname helper branch that calls Go `lookupIPAddr(ctx, "ip", host)` and uses only the first returned `net.IPAddr`; however, the standard resolver-selected wrapper normalizes the endpoint to the separately supplied bare IP before calling it, so that wrapper does not exercise the hostname branch. The underlying Android resolver's exact answer ordering remains unestablished for other entrypoints.
 - See [ENGINEA-ST-PROTOCOL-EVIDENCE.md](ENGINEA-ST-PROTOCOL-EVIDENCE.md), §§3.20–3.21 and §§3.42–3.43 for the call chain, address admission, exact fallback table, switch state and transport-scheme dispatch.
 
 UDP-only implementation scope for the first slice:
@@ -237,7 +237,7 @@ UDP-only implementation scope for the first slice:
 
 Remaining APK-alignment work before EA-5 can pass:
 
-1. Decode the remaining branch semantics inside `resolverSelection.dialAddress`: String #4 is now mapped to the scheme-bearing endpoint that yields `host:port`, and String #18 is mapped to the separately parsed/admitted `netip.Addr` passed alongside it. Determine exactly how that address constrains literal-IP and hostname resolution before adding resolver-selected API parity in C (Evidence §3.46).
+1. Trace the DEX call sites that populate String #4 and String #18, so the UI/config source and intended relationship of the scheme endpoint and authoritative IP are proven. The native `dialAddress` behavior itself is now mapped in Evidence §§3.46–3.47; C's single `-udp ENDPOINT` argument does not yet model this two-input wrapper API.
 2. Compare the APK's first result from its Android Go resolver with the first `getaddrinfo(AF_UNSPEC)` result on supported C targets; the broad dual-stack/first-answer shape is now mapped, but platform-specific ordering is not claimed equivalent.
 3. Keep the standard resolver-selected UDP path on one primary socket, matching the verified fallback-disable bit. Audit any separate startup entrypoint before considering the dormant fallback helper.
 4. Preserve the exact public-resolver predicate: NAT64 `64:ff9b::/96` extraction followed by `IsGlobalUnicast() && !IsPrivate()`.
