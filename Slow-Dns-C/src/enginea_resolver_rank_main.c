@@ -144,7 +144,7 @@ int main(int argc, char **argv) {
                 goto bad_args;
         } else if (!strcmp(arg, "-min-samples")) {
             if (++argi >= argc ||
-                parse_unsigned(argv[argi], 1u, EA_CAL_MAX_SAMPLES,
+                parse_unsigned(argv[argi], 3u, EA_CAL_MAX_SAMPLES,
                                &min_samples))
                 goto bad_args;
         } else if (!strcmp(arg, "-max-cache-skew-sec")) {
