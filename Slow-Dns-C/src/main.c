@@ -1175,6 +1175,32 @@ int main(int argc, char **argv) {
         size_t active_choice = 0u;
 
         if (multi_resolver_mode) {
+            resolver_choice refreshed[EA_RESOLVER_MAX_ENDPOINTS];
+            size_t refreshed_count = 0u;
+            if (load_resolver_choices(resolver_inputs, resolver_input_count,
+                                      domain, pubkey, kcp_window,
+                                      noise_timeout_ms, refreshed,
+                                      EA_RESOLVER_MAX_ENDPOINTS,
+                                      &refreshed_count) != 0) {
+                fprintf(stderr,
+                        "no fresh equivalent resolver cache set; refusing stale resolver choices\\n");
+                if (wait_reconnect_delay(reconnect_delay) < 0) {
+                    fprintf(stderr, "resolver cache retry delay failed: %s\\n",
+                            strerror(errno));
+                    exit_status = 1;
+                    break;
+                }
+                reconnect_delay = next_reconnect_delay(reconnect_delay);
+                continue;
+            }
+            memcpy(resolver_choices, refreshed,
+                   refreshed_count * sizeof(resolver_choices[0]));
+            resolver_choice_count = refreshed_count;
+            if (resolver_choice_cursor >= resolver_choice_count)
+                resolver_choice_cursor = 0u;
+        }
+
+        if (multi_resolver_mode) {
             size_t offset;
             size_t start_choice = resolver_choice_cursor;
             for (offset = 0u; offset < resolver_choice_count && !stop_requested;
