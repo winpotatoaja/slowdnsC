@@ -91,7 +91,7 @@ static int seed_resolver_cache_args(const char *path, const char *resolver,
     if (!timeout_text || !*timeout_text) return -1;
     errno = 0;
     timeout_ms = strtoull(timeout_text, &end, 10);
-    if (errno != 0 || end == timeout_text || *end != '\\0') return -1;
+    if (errno != 0 || end == timeout_text || *end != '\0') return -1;
     return seed_resolver_cache(path, resolver, (uint64_t)timeout_ms);
 }
 
