@@ -386,7 +386,7 @@ This confirms that short-TXT data writes and short-TXT polls share the base-vers
 
 ### 3.14 Short-TXT poll window, retry interval and receive bookkeeping
 
-The separate `shortTXTWindow` object is used around the short-TXT send/reply path. Its methods are `wait`, `expire`, `sentPoll`, `sentPacket` and `receive`; `handleShortTXTReply` invokes `expire` before decoding/queueing the received packet bundle.
+The separate `shortTXTWindow` object is used around the short-TXT send/reply path. `pollShortTXT` calls `shortTXTWindow.wait` before preparing each poll; `wait` invokes `expire` for pending-map maintenance and then consults `shortTXTEDNS.probeWait`. The structured-reply handler is a separate path: after a matched tuple/tier it queues decoded packet bodies and calls `shortTXTWindow.receive` to update response timing and the EDNS eligibility deadline.
 
 Directly observed from the ARM64 disassembly:
 
@@ -508,10 +508,10 @@ These are different measurement/session paths; the bit-set calibration branch mu
 The receive dispatcher currently has three documented outcomes:
 
 1. **Successful tier-0 ordinary TXT answer:** `dns.DecodeAnswers` succeeds, then the path calls `observeSTQueryReply` and directly queues the decoded packet bodies.
-2. **Successful nonzero-tier ordinary TXT answer:** the decoded stream is checked as consecutive two-byte BigEndian segments (each body at least 24 bytes), then a structured event is sent to config channel `+0x08`. The loop routes it through `handleShortTXTReply`; a matched pending-poll tuple enters the handler's accepted response path. The handler's direct call sites do not establish a call to `shortTXTWindow.receive`.
+2. **Successful nonzero-tier ordinary TXT answer:** the decoded stream is checked as consecutive two-byte BigEndian segments (each body at least 24 bytes), then a structured event is sent to config channel `+0x08`. The loop routes it through `handleShortTXTReply`; a matched pending-poll tuple enters the handler's accepted response path, which calls `queueShortTXTPackets` and `shortTXTWindow.receive`. The latter updates the duration EWMA and temporary EDNS deadline.
 3. **Decode error at a nonzero tier:** a structured error event is sent to config channel `+0x08`, without using the successful-decode segment validator. A tier-0 decode error does not take this event route.
 
-The temporary nonzero-EDNS deadline at `shortTXTWindow+0x38` is now connected to its event-path caller: after a structured nonzero-tier reply has been matched to a pending poll, `handleShortTXTReply` calls `shortTXTWindow.receive` directly at PC `0x1c9f520`. The successful tier-zero ordinary-answer path still goes straight through `observeSTQueryReply` and `queueShortTXTPackets`, so it does not use this call. The corrected control-flow therefore proves that accepted structured events refresh the deadline; it does not yet explain how the standard `+0x62=0` path obtains its **first** nonzero-tier event when `pollShortTXT` initially requires either an unexpired deadline or a non-nil evidence object. That bootstrap condition remains the next specific question, not a missing caller for `receive`.
+The successful tier-zero ordinary-answer path still goes straight through `observeSTQueryReply` and `queueShortTXTPackets`, so it does not use `shortTXTWindow.receive`. The nonzero-tier structured-event path does call `receive`, and that accepted event refreshes the deadline. This still leaves the initial bootstrap question for the standard `+0x62=0` path: how can it obtain its first nonzero-tier event when `pollShortTXT` initially requires either an unexpired `+0x38` deadline or a non-nil evidence object? That bootstrap condition remains open; the caller itself is no longer missing.
 
 This leaves a specific unresolved edge for the standard `+0x62=0` path: after authentication, `pollShortTXT` can send tier-0 polls, but the available evidence does not yet show exactly how a tier-0 exchange first makes `now < shortTXTWindow+0x38` true and thereby permits a nonzero tier. Do not assert that tier-0 replies refresh this deadline until the exact 8.1.22 call site is located. This is a static-analysis gap, not evidence that the runtime is broken.
 
