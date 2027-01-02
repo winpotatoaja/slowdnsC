@@ -503,7 +503,7 @@ This section combines the already mapped call paths to keep similarly named sign
 
 These are different measurement/session paths; the bit-set calibration branch must not be used as evidence that the ordinary configured long-lived path skips smux.
 
-#### Receive-path split and an unresolved EDNS bootstrap edge
+#### Receive-path split and EDNS bootstrap cycle
 
 The receive dispatcher currently has three documented outcomes:
 
@@ -513,7 +513,7 @@ The receive dispatcher currently has three documented outcomes:
 
 The successful tier-zero ordinary-answer path still goes straight through `observeSTQueryReply` and `queueShortTXTPackets`, so it does not use `shortTXTWindow.receive`. The nonzero-tier structured-event path does call `receive`, and accepted events refresh the deadline. The startup state and the closed event condition are examined in §3.30; within the recovered standard `+0x62=0` control-flow, no initial event or deadline writer is identified.
 
-This leaves a specific unresolved edge for the standard `+0x62=0` path: after authentication, `pollShortTXT` can send tier-0 polls, but the available evidence does not yet show exactly how a tier-0 exchange first makes `now < shortTXTWindow+0x38` true and thereby permits a nonzero tier. Do not assert that tier-0 replies refresh this deadline until the exact 8.1.22 call site is located. This is a static-analysis gap, not evidence that the runtime is broken.
+The remaining question is now framed as a state-machine contradiction rather than an unidentified caller: §3.30 shows that the recovered standard startup begins with a zero deadline and nil evidence pointer, while tier-0 replies bypass the only confirmed deadline writer. The first nonzero tier therefore has no seed in the inspected standard call graph.
 
 Version boundary: this combined auth/EDNS state map comes from HTTP Custom 8.1.22 (955). The exact 8.0.22 Patch 2 (934) library is now available and has been compared: its function table and native strings do not contain the corresponding `shortTXT`/`internal/shorttxt` subsystem names. This is a bounded symbol/string-level version difference, not proof that 934 has no differently named or inlined equivalent behavior.
 
