@@ -2,6 +2,7 @@
 #include "enginea_cache.h"
 
 #include <assert.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,6 +47,52 @@ static int seed_cache_file(const char *path) {
     return ea_calibration_cache_save(path, &key, (uint64_t)now,
                                      EA_CACHE_DEFAULT_TTL_SECONDS,
                                      &stats, 1u);
+}
+
+
+static int seed_resolver_cache(const char *path, const char *resolver,
+                               uint64_t handshake_timeout_ms) {
+    uint8_t pubkey[32];
+    ea_cache_key key;
+    ea_probe_spec spec;
+    ea_candidate_stats stats;
+    time_t now;
+    size_t i;
+
+    if (!path || !*path || !resolver || !*resolver ||
+        handshake_timeout_ms < 100u || handshake_timeout_ms > 120000u)
+        return -1;
+    for (i = 0; i < sizeof(pubkey); ++i)
+        pubkey[i] = (uint8_t)(i + 1u);
+    key.resolver = resolver;
+    key.domain = "ns.test.example.com";
+    key.server_pubkey = pubkey;
+    key.client_profile_version = EA_CACHE_PROFILE_VERSION;
+    key.kcp_window = 512u;
+    key.handshake_timeout_ms = handshake_timeout_ms;
+    spec.qtype = HC_QTYPE_NS;
+    spec.edns_udp_size = 1232u;
+    spec.qname_wire_budget = 128u;
+    if (ea_candidate_init(&stats, &spec) != 0) return -1;
+    record_match(&stats, 100u, 48u);
+    record_match(&stats, 110u, 48u);
+    record_match(&stats, 105u, 48u);
+    now = time(NULL);
+    if (now < 1) return -1;
+    return ea_calibration_cache_save(path, &key, (uint64_t)now,
+                                     EA_CACHE_DEFAULT_TTL_SECONDS,
+                                     &stats, 1u);
+}
+
+static int seed_resolver_cache_args(const char *path, const char *resolver,
+                                    const char *timeout_text) {
+    char *end = NULL;
+    unsigned long long timeout_ms;
+    if (!timeout_text || !*timeout_text) return -1;
+    errno = 0;
+    timeout_ms = strtoull(timeout_text, &end, 10);
+    if (errno != 0 || end == timeout_text || *end != '\\0') return -1;
+    return seed_resolver_cache(path, resolver, (uint64_t)timeout_ms);
 }
 
 static int seed_main_cache_file(const char *path) {
@@ -97,6 +144,8 @@ int main(int argc, char **argv) {
         return seed_cache_file(argv[2]) == 0 ? 0 : 1;
     if (argc == 3 && strcmp(argv[1], "--seed-main") == 0)
         return seed_main_cache_file(argv[2]) == 0 ? 0 : 1;
+    if (argc == 5 && strcmp(argv[1], "--seed-resolver") == 0)
+        return seed_resolver_cache_args(argv[2], argv[3], argv[4]) == 0 ? 0 : 1;
     assert(argc == 1);
     assert(mkdtemp(directory) != NULL);
     assert(snprintf(path, sizeof(path), "%s/profile.cache", directory) > 0);
