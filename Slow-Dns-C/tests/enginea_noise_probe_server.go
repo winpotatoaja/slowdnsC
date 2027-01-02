@@ -300,7 +300,7 @@ func newDNSKCPPacketConn(conn *net.UDPConn) *dnsKCPPacketConn {
 	return packetConn
 }
 
-func serveSMUXEcho(rw io.ReadWriteCloser, streamTimeout time.Duration) error {
+func serveSMUXEcho(rw io.ReadWriteCloser, streamTimeout time.Duration, maxStreams int) error {
     config := smux.DefaultConfig()
     config.Version = 2
     config.MaxStreamBuffer = 1 << 20
@@ -310,46 +310,56 @@ func serveSMUXEcho(rw io.ReadWriteCloser, streamTimeout time.Duration) error {
     }
     defer multiplexer.Close()
 
-    var timer *time.Timer
+    var firstStreamTimer *time.Timer
     if streamTimeout > 0 {
-        timer = time.AfterFunc(streamTimeout, func() {
+        firstStreamTimer = time.AfterFunc(streamTimeout, func() {
             _ = multiplexer.Close()
         })
-        defer timer.Stop()
     }
-    stream, err := multiplexer.AcceptStream()
-    if err != nil {
-        return fmt.Errorf("wait for client smux stream: %w", err)
-    }
-    if timer != nil && !timer.Stop() {
-        return errors.New("smux stream accept timed out")
-    }
-    defer stream.Close()
 
-    request, err := io.ReadAll(stream)
-    if err != nil {
-        return fmt.Errorf("read client smux stream: %w", err)
-    }
-    response := append([]byte("ENGINEA-ECHO:"), request...)
-    for offset := 0; offset < len(response); {
-        n, writeErr := stream.Write(response[offset:])
-        if writeErr != nil {
-            return fmt.Errorf("write smux echo: %w", writeErr)
+    for streamNumber := 1; maxStreams == 0 || streamNumber <= maxStreams; streamNumber++ {
+        stream, acceptErr := multiplexer.AcceptStream()
+        if acceptErr != nil {
+            if firstStreamTimer != nil {
+                firstStreamTimer.Stop()
+            }
+            return fmt.Errorf("wait for client smux stream %d: %w", streamNumber, acceptErr)
         }
-        if n <= 0 {
-            return io.ErrShortWrite
+        if firstStreamTimer != nil {
+            firstStreamTimer.Stop()
+            firstStreamTimer = nil
         }
-        offset += n
+
+        request, readErr := io.ReadAll(stream)
+        if readErr != nil {
+            _ = stream.Close()
+            return fmt.Errorf("read client smux stream %d: %w", streamNumber, readErr)
+        }
+        response := append([]byte("ENGINEA-ECHO:"), request...)
+        for offset := 0; offset < len(response); {
+            n, writeErr := stream.Write(response[offset:])
+            if writeErr != nil {
+                _ = stream.Close()
+                return fmt.Errorf("write smux echo stream %d: %w", streamNumber, writeErr)
+            }
+            if n <= 0 {
+                _ = stream.Close()
+                return io.ErrShortWrite
+            }
+            offset += n
+        }
+        if closeErr := stream.CloseWrite(); closeErr != nil {
+            _ = stream.Close()
+            return fmt.Errorf("close smux echo stream %d write side: %w", streamNumber, closeErr)
+        }
+        if _, drainErr := io.Copy(io.Discard, stream); drainErr != nil {
+            _ = stream.Close()
+            return fmt.Errorf("wait for client smux stream %d FIN: %w", streamNumber, drainErr)
+        }
+        _ = stream.Close()
+        fmt.Printf("SMUX_ECHO_OK stream=%d request_bytes=%d response_bytes=%d\n",
+            streamNumber, len(request), len(response))
     }
-    if err := stream.CloseWrite(); err != nil {
-        return fmt.Errorf("close smux echo write side: %w", err)
-    }
-    if _, err := io.Copy(io.Discard, stream); err != nil {
-        return fmt.Errorf("wait for client smux FIN: %w", err)
-    }
-    time.Sleep(150 * time.Millisecond)
-    fmt.Printf("SMUX_ECHO_OK request_bytes=%d response_bytes=%d\n",
-        len(request), len(response))
     return nil
 }
 
@@ -363,6 +373,7 @@ func main() {
     listenAddress := flag.String("listen", "127.0.0.1:0", "UDP address for the DNS/KCP test responder")
     mode := flag.String("mode", "probe", "probe, exit-after-handshake, or smux-echo")
     streamTimeout := flag.Duration("stream-timeout", 2*time.Second, "maximum wait for an incoming smux stream")
+maxStreams := flag.Int("max-streams", 1, "number of smux streams to echo before closing the reference session; zero is unlimited")
     flag.Parse()
 
     addr, err := net.ResolveUDPAddr("udp4", *listenAddress)
@@ -407,7 +418,10 @@ func main() {
         return
     case "smux-echo":
         fmt.Println("SMUX_WAITING_FOR_STREAM")
-        if err := serveSMUXEcho(rw, *streamTimeout); err != nil {
+        if *maxStreams < 0 {
+            panic("max-streams cannot be negative")
+        }
+        if err := serveSMUXEcho(rw, *streamTimeout, *maxStreams); err != nil {
             fmt.Printf("SMUX_ECHO_ERROR: %v\n", err)
         }
         return
