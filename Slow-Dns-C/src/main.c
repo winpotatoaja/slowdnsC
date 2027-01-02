@@ -3,6 +3,8 @@
 #include "smux_session.h"
 #include "enginea_cache.h"
 #include "enginea_selector.h"
+#include "enginea_resolver.h"
+#include "noise_kcp.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -30,6 +32,17 @@
 
 typedef struct app_state app_state;
 typedef struct client_worker client_worker;
+
+typedef struct resolver_input {
+    const char *endpoint;
+    const char *cache_path;
+} resolver_input;
+
+typedef struct resolver_choice {
+    const char *endpoint;
+    ea_ranked_candidate profile;
+    uint32_t resolver_score_basis_points;
+} resolver_choice;
 
 struct client_worker {
     app_state *app;
@@ -122,7 +135,8 @@ static int wait_reconnect_delay(unsigned seconds) {
 static void usage(FILE *out, const char *program) {
     fprintf(out,
         "Usage:\n"
-        "  %s -udp IPv4[:PORT] (-pubkey HEX|-pubkey-file FILE) "
+        "  %s (-udp IPv4[:PORT] | -resolver-cache ENDPOINT CACHE -resolver-cache ENDPOINT CACHE ...) "
+        "(-pubkey HEX|-pubkey-file FILE) "
         "[-qtype auto|ns|cname|null|mx|txt|srv] "
         "[-edns-size 0|512..4096] [-qname-budget 128..255] "
         "[-kcp-window 1..4096] [-noise-timeout DURATION] "
@@ -288,7 +302,197 @@ static int parse_noise_timeout_ms(const char *text, uint64_t *timeout_ms) {
     return 0;
 }
 
+
+static int load_resolver_choices(
+    const resolver_input *inputs, size_t input_count,
+    const char *domain, const uint8_t server_pubkey[32],
+    int kcp_window, uint64_t noise_timeout_ms,
+    resolver_choice *choices, size_t choice_capacity,
+    size_t *choice_count) {
+    ea_candidate_stats *matrix = NULL;
+    ea_resolver_batch batches[EA_RESOLVER_MAX_ENDPOINTS];
+    ea_ranked_resolver ranked[EA_RESOLVER_MAX_ENDPOINTS];
+    ea_resolver_score_policy resolver_policy;
+    ea_score_policy profile_policy;
+    size_t valid_count = 0u, ranked_count = 0u, produced = 0u, i;
+    time_t now;
+    int rc = -1;
+
+    if (!inputs || input_count < 2u ||
+        input_count > EA_RESOLVER_MAX_ENDPOINTS ||
+        !domain || !server_pubkey || !choices || !choice_count ||
+        choice_capacity < input_count || kcp_window < 1 ||
+        kcp_window > 4096 || noise_timeout_ms == 0u)
+        return -1;
+    *choice_count = 0u;
+    now = time(NULL);
+    if (now < 1) {
+        errno = EINVAL;
+        return -1;
+    }
+    matrix = (ea_candidate_stats *)calloc(
+        EA_RESOLVER_MAX_ENDPOINTS * EA_CAL_MAX_PROBES,
+        sizeof(*matrix));
+    if (!matrix) return -1;
+
+    for (i = 0u; i < input_count; ++i) {
+        ea_cache_key key;
+        ea_candidate_stats *rows =
+            matrix + valid_count * EA_CAL_MAX_PROBES;
+        size_t count = 0u;
+        uint64_t created_at = 0u;
+        uint32_t ttl = 0u;
+        int load_rc;
+
+        memset(&key, 0, sizeof(key));
+        key.resolver = inputs[i].endpoint;
+        key.domain = domain;
+        key.server_pubkey = server_pubkey;
+        key.client_profile_version = EA_CACHE_PROFILE_VERSION;
+        key.kcp_window = (uint32_t)kcp_window;
+        key.handshake_timeout_ms = noise_timeout_ms;
+        load_rc = ea_calibration_cache_load(
+            inputs[i].cache_path, &key, (uint64_t)now,
+            rows, EA_CAL_MAX_PROBES, &count, &created_at, &ttl);
+        if (load_rc != 1) {
+            fprintf(stderr,
+                    "resolver candidate excluded: %s cache=%s (%s)\n",
+                    inputs[i].endpoint, inputs[i].cache_path,
+                    load_rc < 0 ? strerror(errno) : "missing/stale/exact-key mismatch");
+            continue;
+        }
+        batches[valid_count].resolver = inputs[i].endpoint;
+        batches[valid_count].created_at = created_at;
+        batches[valid_count].candidates = rows;
+        batches[valid_count].candidate_count = count;
+        fprintf(stderr,
+                "resolver cache loaded: %s profiles=%zu age=%llus ttl=%us\n",
+                inputs[i].endpoint, count,
+                (unsigned long long)((uint64_t)now - created_at), ttl);
+        ++valid_count;
+    }
+
+    if (valid_count < 2u) {
+        fprintf(stderr,
+                "resolver failover requires at least two fresh exact-key caches\n");
+        goto done;
+    }
+    ea_resolver_score_policy_default(&resolver_policy);
+    if (ea_resolver_rank(batches, valid_count, &resolver_policy,
+                         ranked, EA_RESOLVER_MAX_ENDPOINTS,
+                         &ranked_count) != 0) {
+        fprintf(stderr,
+                "resolver caches are not comparable: profile matrix, sample count, or creation-time skew differs\n");
+        goto done;
+    }
+
+    ea_score_policy_default(&profile_policy);
+    for (i = 0u; i < ranked_count; ++i) {
+        size_t batch_index;
+        ea_ranked_candidate selected;
+        int selected_rc;
+        for (batch_index = 0u; batch_index < valid_count; ++batch_index)
+            if (strcmp(ranked[i].resolver, batches[batch_index].resolver) == 0)
+                break;
+        if (batch_index == valid_count) {
+            fprintf(stderr, "internal resolver rank mapping failed\n");
+            goto done;
+        }
+        selected_rc = ea_select_single_session(
+            batches[batch_index].candidates,
+            batches[batch_index].candidate_count,
+            &profile_policy, &selected);
+        if (selected_rc != 1) {
+            fprintf(stderr,
+                    "resolver excluded: %s has no profile meeting authenticated Noise/KCP reliability policy\n",
+                    ranked[i].resolver);
+            continue;
+        }
+        if (hc_transport_mtu_ex(domain, selected.spec.qtype,
+                                selected.spec.qname_wire_budget) < 80) {
+            fprintf(stderr,
+                    "resolver excluded: %s selected profile leaves insufficient runtime MTU\n",
+                    ranked[i].resolver);
+            continue;
+        }
+        if (produced >= choice_capacity) goto done;
+        choices[produced].endpoint = batches[batch_index].resolver;
+        choices[produced].profile = selected;
+        choices[produced].resolver_score_basis_points =
+            ranked[i].score_basis_points;
+        fprintf(stderr,
+                "resolver order %zu: %s score=%u/10000 profile=%s edns=%u qname=%u\n",
+                produced + 1u, ranked[i].resolver,
+                ranked[i].score_basis_points,
+                hc_qtype_name(selected.spec.qtype),
+                (unsigned)selected.spec.edns_udp_size,
+                (unsigned)selected.spec.qname_wire_budget);
+        ++produced;
+    }
+    if (produced == 0u) {
+        fprintf(stderr, "no resolver has a cache-qualified tunnel profile\n");
+        goto done;
+    }
+    *choice_count = produced;
+    rc = 0;
+
+done:
+    if (matrix) {
+        memset(matrix, 0,
+               EA_RESOLVER_MAX_ENDPOINTS * EA_CAL_MAX_PROBES *
+                   sizeof(*matrix));
+        free(matrix);
+    }
+    return rc;
+}
+
+static int resolver_choice_preflight(
+    const resolver_choice *choice, const char *domain,
+    const uint8_t server_pubkey[32], int kcp_window,
+    uint64_t noise_timeout_ms, const volatile sig_atomic_t *stop_flag) {
+    sd_noise_kcp_probe_metrics metrics;
+    uint32_t conv;
+    int probe_rc;
+
+    if (!choice || !choice->endpoint || !domain || !server_pubkey ||
+        !stop_flag)
+        return -1;
+    if (random_conv(&conv) != 0) {
+        fprintf(stderr, "cannot generate preflight KCP conversation ID: %s\n",
+                strerror(errno));
+        return -1;
+    }
+    probe_rc = sd_noise_kcp_probe_cancellable_profile(
+        choice->endpoint, domain, server_pubkey, conv,
+        choice->profile.spec.qtype,
+        choice->profile.spec.edns_udp_size,
+        choice->profile.spec.qname_wire_budget,
+        kcp_window, noise_timeout_ms, stop_flag, &metrics);
+    if (*stop_flag) return -1;
+    if (probe_rc == 0 && metrics.noise_handshake_succeeded &&
+        metrics.tunnel.dns.matching_kcp_pushes > 0u &&
+        metrics.tunnel.dns.decoded_payload_bytes > 0u) {
+        fprintf(stderr,
+                "resolver preflight PASS: %s profile=%s matched_pushes=%llu payload=%llu\n",
+                choice->endpoint,
+                hc_qtype_name(choice->profile.spec.qtype),
+                (unsigned long long)metrics.tunnel.dns.matching_kcp_pushes,
+                (unsigned long long)metrics.tunnel.dns.decoded_payload_bytes);
+        return 1;
+    }
+    fprintf(stderr,
+            "resolver preflight FAIL: %s profile=%s noise=%d matched_pushes=%llu dns_errors=%llu\n",
+            choice->endpoint,
+            hc_qtype_name(choice->profile.spec.qtype),
+            metrics.noise_handshake_succeeded,
+            (unsigned long long)metrics.tunnel.dns.matching_kcp_pushes,
+            (unsigned long long)metrics.tunnel.dns.dns_errors);
+    return 0;
+}
+
 static int parse_options(int argc, char **argv, const char **resolver,
+                         resolver_input *resolver_inputs,
+                         size_t resolver_capacity, size_t *resolver_count,
                          const char **pubkey_hex, const char **pubkey_file,
                          const char **qtype, const char **domain,
                          const char **local_addr, const char **status_file,
@@ -298,6 +502,10 @@ static int parse_options(int argc, char **argv, const char **resolver,
                          uint16_t *qname_wire_budget) {
     int i;
     *resolver = NULL;
+    if (!resolver_inputs || !resolver_count || resolver_capacity == 0u)
+        return -1;
+    *resolver_count = 0u;
+    memset(resolver_inputs, 0, resolver_capacity * sizeof(*resolver_inputs));
     *pubkey_hex = NULL;
     *pubkey_file = NULL;
     *qtype = "auto";
@@ -320,8 +528,21 @@ static int parse_options(int argc, char **argv, const char **resolver,
             return 1;
         }
         if (!strcmp(arg, "-udp") || !strcmp(arg, "--udp")) {
-            if (++i >= argc) return -1;
+            if (++i >= argc || *resolver || *resolver_count != 0u)
+                return -1;
             *resolver = argv[i];
+        } else if (!strcmp(arg, "-resolver-cache") ||
+                   !strcmp(arg, "--resolver-cache")) {
+            size_t j;
+            if (*resolver || *resolver_count >= resolver_capacity ||
+                i + 2 >= argc || !argv[i + 1][0] || !argv[i + 2][0])
+                return -1;
+            for (j = 0u; j < *resolver_count; ++j)
+                if (strcmp(resolver_inputs[j].endpoint, argv[i + 1]) == 0)
+                    return -1;
+            resolver_inputs[*resolver_count].endpoint = argv[++i];
+            resolver_inputs[*resolver_count].cache_path = argv[++i];
+            ++*resolver_count;
         } else if (!strcmp(arg, "-pubkey") || !strcmp(arg, "--pubkey")) {
             if (++i >= argc) return -1;
             *pubkey_hex = argv[i];
@@ -381,17 +602,27 @@ static int parse_options(int argc, char **argv, const char **resolver,
         }
         (void)value;
     }
-    if (!*resolver || !*domain || !*local_addr) return -1;
+    if ((!*resolver && *resolver_count < 2u) ||
+        (*resolver && *resolver_count != 0u) || !*domain || !*local_addr)
+        return -1;
     if (!!*pubkey_hex == !!*pubkey_file) return -1;
     {
         uint16_t parsed_qtype;
         if (hc_parse_qtype(*qtype, &parsed_qtype) != 0) {
-            fprintf(stderr, "unsupported -qtype %s (choose auto, ns, cname, null, mx, txt, or srv)\n",
+            fprintf(stderr, "unsupported -qtype %s (choose auto, ns, cname, null, mx, txt, or srv)\\n",
                     *qtype);
             return -1;
         }
         if (*adaptive_cache_file && parsed_qtype != HC_QTYPE_AUTO) {
-            fprintf(stderr, "-adaptive-cache requires -qtype auto\n");
+            fprintf(stderr, "-adaptive-cache requires -qtype auto\\n");
+            return -1;
+        }
+        if (*resolver_count && parsed_qtype != HC_QTYPE_AUTO) {
+            fprintf(stderr, "-resolver-cache requires -qtype auto\\n");
+            return -1;
+        }
+        if (*resolver_count && *adaptive_cache_file) {
+            fprintf(stderr, "-resolver-cache and -adaptive-cache are mutually exclusive\\n");
             return -1;
         }
     }
@@ -763,6 +994,11 @@ static int run_session(sd_smux_session *session, int listener) {
 int main(int argc, char **argv) {
     const char *resolver, *pubkey_hex, *pubkey_file, *qtype, *domain, *local_addr;
     const char *status_file, *adaptive_cache_file;
+    resolver_input resolver_inputs[EA_RESOLVER_MAX_ENDPOINTS];
+    resolver_choice resolver_choices[EA_RESOLVER_MAX_ENDPOINTS];
+    size_t resolver_input_count = 0u, resolver_choice_count = 0u;
+    size_t resolver_choice_cursor = 0u;
+    int multi_resolver_mode = 0;
     uint8_t pubkey[32];
     uint32_t conv;
     unsigned reconnect_delay = RECONNECT_INITIAL_DELAY_SEC;
@@ -772,7 +1008,10 @@ int main(int argc, char **argv) {
     uint16_t qtype_code, edns_udp_size, qname_wire_budget;
     struct sigaction action;
 
-    parse_rc = parse_options(argc, argv, &resolver, &pubkey_hex, &pubkey_file,
+    parse_rc = parse_options(argc, argv, &resolver,
+                             resolver_inputs, EA_RESOLVER_MAX_ENDPOINTS,
+                             &resolver_input_count,
+                             &pubkey_hex, &pubkey_file,
                              &qtype, &domain, &local_addr, &status_file,
                              &adaptive_cache_file,
                              &kcp_window, &noise_timeout_ms,
@@ -800,6 +1039,26 @@ int main(int argc, char **argv) {
         fprintf(stderr, "cannot read -pubkey-file %s as a 64-digit hexadecimal key: %s\n",
                 pubkey_file, strerror(errno));
         return 2;
+    }
+
+    if (resolver_input_count > 0u) {
+        if (load_resolver_choices(resolver_inputs, resolver_input_count,
+                                  domain, pubkey, kcp_window,
+                                  noise_timeout_ms, resolver_choices,
+                                  EA_RESOLVER_MAX_ENDPOINTS,
+                                  &resolver_choice_count) != 0) {
+            fprintf(stderr, "cannot build an equivalent authenticated resolver failover order\\n");
+            memset(pubkey, 0, sizeof(pubkey));
+            return 2;
+        }
+        multi_resolver_mode = 1;
+        resolver = resolver_choices[0].endpoint;
+        qtype_code = resolver_choices[0].profile.spec.qtype;
+        edns_udp_size = resolver_choices[0].profile.spec.edns_udp_size;
+        qname_wire_budget = resolver_choices[0].profile.spec.qname_wire_budget;
+        fprintf(stderr,
+                "Engine A resolver failover enabled: %zu ranked candidates; each reconnect requires fresh Noise NK + matching KCP PUSH\\n",
+                resolver_choice_count);
     }
 
     if (adaptive_cache_file) {
@@ -896,21 +1155,73 @@ int main(int argc, char **argv) {
             resolver, hc_qtype_name(qtype_code), mtu,
             (unsigned)edns_udp_size, (unsigned)qname_wire_budget);
 
+
     while (!stop_requested) {
-        sd_smux_session *session;
+        sd_smux_session *session = NULL;
         uint64_t session_started = 0;
         int session_rc;
+        size_t active_choice = 0u;
 
-        if (random_conv(&conv)) {
-            fprintf(stderr, "cannot generate random KCP conversation ID\n");
-            session = NULL;
+        if (multi_resolver_mode) {
+            size_t offset;
+            size_t start_choice = resolver_choice_cursor;
+            for (offset = 0u; offset < resolver_choice_count && !stop_requested;
+                 ++offset) {
+                size_t index = (start_choice + offset) % resolver_choice_count;
+                const resolver_choice *choice = &resolver_choices[index];
+                int preflight_rc;
+
+                resolver = choice->endpoint;
+                qtype_code = choice->profile.spec.qtype;
+                edns_udp_size = choice->profile.spec.edns_udp_size;
+                qname_wire_budget = choice->profile.spec.qname_wire_budget;
+                fprintf(stderr,
+                        "trying resolver candidate %s qtype=%s edns=%u qname=%u score=%u/10000\n",
+                        resolver, hc_qtype_name(qtype_code),
+                        (unsigned)edns_udp_size, (unsigned)qname_wire_budget,
+                        choice->resolver_score_basis_points);
+                preflight_rc = resolver_choice_preflight(
+                    choice, domain, pubkey, kcp_window,
+                    noise_timeout_ms, &stop_requested);
+                if (stop_requested) break;
+                if (preflight_rc != 1) continue;
+
+                if (random_conv(&conv)) {
+                    fprintf(stderr,
+                            "cannot generate session KCP conversation ID for %s: %s\n",
+                            resolver, strerror(errno));
+                    continue;
+                }
+                fprintf(stderr,
+                        "opening new smux session on preflight-qualified resolver=%s conv=%08x\n",
+                        resolver, conv);
+                session = sd_smux_session_open_cancellable_profile(
+                    resolver, domain, pubkey, conv, qtype_code,
+                    edns_udp_size, qname_wire_budget, kcp_window,
+                    noise_timeout_ms, &stop_requested);
+                if (stop_requested) break;
+                if (session) {
+                    active_choice = index;
+                    break;
+                }
+                fprintf(stderr,
+                        "session open failed after successful preflight: resolver=%s; trying next ranked endpoint\n",
+                        resolver);
+            }
+            if (!session && !stop_requested)
+                resolver_choice_cursor =
+                    (start_choice + 1u) % resolver_choice_count;
         } else {
-            fprintf(stderr, "connecting: new KCP conv=%08x\n", conv);
-            fprintf(stderr, "starting Noise NK handshake\n");
-            session = sd_smux_session_open_cancellable_profile(
-                resolver, domain, pubkey, conv, qtype_code,
-                edns_udp_size, qname_wire_budget, kcp_window,
-                noise_timeout_ms, &stop_requested);
+            if (random_conv(&conv)) {
+                fprintf(stderr, "cannot generate random KCP conversation ID\n");
+            } else {
+                fprintf(stderr, "connecting: new KCP conv=%08x\n", conv);
+                fprintf(stderr, "starting Noise NK handshake\n");
+                session = sd_smux_session_open_cancellable_profile(
+                    resolver, domain, pubkey, conv, qtype_code,
+                    edns_udp_size, qname_wire_budget, kcp_window,
+                    noise_timeout_ms, &stop_requested);
+            }
         }
 
         if (stop_requested) {
@@ -920,11 +1231,13 @@ int main(int argc, char **argv) {
 
         if (!session) {
             fprintf(stderr,
-                    "DNSTT %s / KCP / Noise NK connection attempt failed\n",
+                    "DNSTT %s / KCP / Noise NK connection attempt failed for all eligible endpoints\n",
                     hc_qtype_name(qtype_code));
         } else {
             session_started = monotonic_ms();
-            fprintf(stderr, "Noise NK and smux v2 session ready (conv=%08x)\n",
+            fprintf(stderr,
+                    "Noise NK and smux v2 session ready: resolver=%s qtype=%s conv=%08x\n",
+                    resolver, hc_qtype_name(qtype_code),
                     sd_smux_session_conv(session));
             if (write_connected_status(status_file,
                                        sd_smux_session_conv(session)) != 0) {
@@ -945,8 +1258,13 @@ int main(int argc, char **argv) {
                 break;
             }
 
-            if (monotonic_ms() - session_started >= SESSION_STABLE_RESET_MS)
+            if (monotonic_ms() - session_started >= SESSION_STABLE_RESET_MS) {
                 reconnect_delay = RECONNECT_INITIAL_DELAY_SEC;
+                if (multi_resolver_mode) resolver_choice_cursor = 0u;
+            } else if (multi_resolver_mode) {
+                resolver_choice_cursor =
+                    (active_choice + 1u) % resolver_choice_count;
+            }
         }
 
         if (!stop_requested) {
