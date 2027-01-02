@@ -6,7 +6,7 @@ mkdir -p build
   cd tests
   go build -mod=mod -trimpath -o ../build/httpcustom_dns_echo_server ./httpcustom_dns_echo_server.go
 )
-./build/httpcustom_dns_echo_server > build/httpcustom_dns_echo_server.log 2>&1 &
+./build/httpcustom_dns_echo_server -edns-size=4096 > build/httpcustom_dns_echo_server.log 2>&1 &
 server_pid=$!
 cleanup() {
     kill "$server_pid" 2>/dev/null || true

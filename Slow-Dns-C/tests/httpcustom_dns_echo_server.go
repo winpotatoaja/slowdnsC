@@ -4,6 +4,7 @@ import (
 	"encoding/base32"
 	"encoding/binary"
 	"errors"
+	"flag"
 	"fmt"
 	"net"
 	"strings"
@@ -54,7 +55,7 @@ func readQuestionName(wire []byte, offset int) ([]string, int, error) {
 	}
 }
 
-func handleQuery(wire []byte) ([]byte, bool) {
+func handleQuery(wire []byte, expectedEDNSSize uint16) ([]byte, bool) {
 	if len(wire) < 12 || binary.BigEndian.Uint16(wire[4:6]) != 1 {
 		return nil, false
 	}
@@ -76,7 +77,7 @@ func handleQuery(wire []byte) ([]byte, bool) {
 	optOwner, optEnd, err := readQuestionName(wire, questionEnd+4)
 	if err != nil || len(optOwner) != 0 || optEnd+10 > len(wire) ||
 		binary.BigEndian.Uint16(wire[optEnd:optEnd+2]) != 41 ||
-		binary.BigEndian.Uint16(wire[optEnd+2:optEnd+4]) != 1232 {
+		binary.BigEndian.Uint16(wire[optEnd+2:optEnd+4]) != expectedEDNSSize {
 		return nil, false
 	}
 	optRdataLen := int(binary.BigEndian.Uint16(wire[optEnd+8:optEnd+10]))
@@ -139,6 +140,13 @@ func handleQuery(wire []byte) ([]byte, bool) {
 }
 
 func main() {
+	expectedEDNSSize := flag.Uint("edns-size", 1232,
+		"expected EDNS(0) UDP payload size from the loopback client")
+	flag.Parse()
+	if *expectedEDNSSize < 512 || *expectedEDNSSize > 4096 {
+		panic("edns-size must be between 512 and 4096")
+	}
+
 	addr, err := net.ResolveUDPAddr("udp4", "127.0.0.1:0")
 	if err != nil {
 		panic(err)
@@ -156,7 +164,7 @@ func main() {
 		if err != nil {
 			panic(err)
 		}
-		response, ok := handleQuery(buf[:n])
+		response, ok := handleQuery(buf[:n], uint16(*expectedEDNSSize))
 		if !ok {
 			continue
 		}

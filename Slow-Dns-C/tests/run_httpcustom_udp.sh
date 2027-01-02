@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")/.."
 mkdir -p build
 go build -trimpath -o build/httpcustom_dns_echo_server tests/httpcustom_dns_echo_server.go
-./build/httpcustom_dns_echo_server > build/httpcustom_dns_echo_server.log 2>&1 &
+./build/httpcustom_dns_echo_server -edns-size=1232 > build/httpcustom_dns_echo_server.log 2>&1 &
 server_pid=$!
 cleanup() {
     kill "$server_pid" 2>/dev/null || true
