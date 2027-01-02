@@ -231,6 +231,8 @@ Status: **EA-5 runtime failover implementation landed; verification and failure-
 - DNS-over-TLS and DNS-over-HTTPS remain deferred until transport requirements, dependencies and equivalent fixtures are established.
 
 Still required before EA-5 PASS:
+- The OpenWrt package link list now includes `enginea_selector.c`, `enginea_resolver.c`, `enginea_cache.c` and `enginea_calibration.c`; package release is bumped to 3 so the resolver-enabled binary is not shipped under the previous release identifier.
+- The manual `.github/workflows/slowdns-core-openwrt.yml` now additionally builds/runs `enginea-test`, `enginea-calibrate` and `enginea-resolver-rank`. This is validation infrastructure only; EA-5 remains unverified until that workflow completes and controlled failover evidence is reviewed.
 - Compile the production `build/slowdns`, the offline ranking CLI and the resolver test target under the repository's `-Werror` build flags.
 - Run a controlled integration test where the highest-ranked resolver fails fresh preflight or session open and the next resolver succeeds; verify timeout, cancellation and all-endpoints-failed paths.
 - Verify cache expiry/replacement while the daemon remains alive, failure/backoff behaviour, and that an active session is never disturbed by a cache refresh.
