@@ -2,6 +2,12 @@ name: Build SlowDNS - OpenWrt 25 x86_64 only
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - 'enginea/**'
+    paths:
+      - 'Slow-Dns-C/**'
+      - '.github/workflows/slowdns-core-openwrt.yml'
 
 concurrency:
   group: slowdns-openwrt25-x86_64-${{ github.ref }}
@@ -23,7 +29,7 @@ jobs:
       - name: Set up Go for C/Go interoperability tests
         uses: actions/setup-go@v5
         with:
-          go-version: "1.24.4"
+          go-version: "1.26.2"
           cache: true
           cache-dependency-path: |
             Slow-Dns/go.sum
