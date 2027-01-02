@@ -988,16 +988,24 @@ The hostname branch of `resolveUDPContext` was traced through the call to Go's r
 
 This is static client evidence for the inspected 8.1.22 (955) arm64 library. It does not establish the DNS implementation's A/AAAA ordering on every Android device or external resolver.
 
-### 3.46 Resolver-selected wrapper validates two separate string inputs (8.1.22 build 955)
+### 3.46 Resolver-selected wrapper argument positions and endpoint handoff (8.1.22 build 955)
 
-The public wrapper's admission check and the configured UDP transport address are not the same parsed value in the recovered call chain:
+The relevant public-wrapper inputs are now mapped by their exact DEX parameter positions. The native method on `dev.epro.slowdns.Slowdns` has 18 explicit parameters and this descriptor:
 
-- `StartResolverSelectedSessionsWithSocketProtector` is the Go-exported wrapper body **0x1c87690**. Its DEX declaration is a static native method on `dev.epro.slowdns.Slowdns` with multiple `String` parameters plus observer/socket-protector object parameters; the DEX prototype has 18 explicit parameters. Parameter names are not present in the native method's DEX declaration, so the parameters must not be assigned guessed semantic names.
-- The wrapper loads a string pair from its incoming stack argument area and passes that pair to `netip.ParseAddr` at PCs **0x1c87728–0x1c87730**. On parse success it calls `isPublicResolverIP` at **0x1c877ac** and returns an error when the predicate returns false (**0x1c877b0** branch to the error return at **0x1c878ec**). Thus this entrypoint requires a bare IP literal for this admission argument; it is not a `host:port` string.
-- Separately, the wrapper loads another string pair from the register-save slots for `x6/x7` and checks whether its first eight bytes equal `https://` at PCs **0x1c877b8–0x1c877e0**. This prefix check is not performed on the string passed to `netip.ParseAddr`; they are distinct input slots. The wrapper then forwards the parsed `netip.Addr` result and its remaining arguments into `startConfiguredSessionsOptions` at **0x1c878dc**.
-- Later in that configured-options path, the code calls `resolverSelection.dialAddress` at **0x1c88348**, then `resolveUDPContext` at **0x1c88358**. `dialAddress` applies `net.SplitHostPort` to its address input; `resolveUDPContext` again splits the resulting `host:port` and constructs/resolves the UDP destination. This is a different parsing stage from the wrapper's bare-IP admission check.
-- The complete parameter-to-field forwarding map from the static native wrapper through the configured-options record into `dialAddress` is not fully named by the DEX metadata and has not yet been established. In particular, do not assume that the bare IP admission argument is the resolver's final `host:port` transport endpoint, and do not add a C equality check or substitute one value for the other without further caller evidence.
+```text
+(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JZLjava/lang/String;Ldev/epro/slowdns/DestinationObserver;Ldev/epro/slowdns/SocketProtector;Ljava/lang/String;Ljava/lang/String;JZJJZLjava/lang/String;)V
+```
 
-**Implementation consequence:** the current C `-udp ENDPOINT` parser remains an endpoint parser, not an implementation of this public resolver-selected wrapper's admission API. The C UDP transport should not copy the wrapper's bare-IP restriction onto all `-udp` inputs until the argument mapping and intended API boundary are complete.
+Parameter names are not present in the native DEX declaration; the positional labels below are therefore deliberate and do not assign guessed source-level names.
 
-This is static evidence for the HTTP Custom 8.1.22 (955) arm64 library. It does not establish behavior for other APK versions or other startup entrypoints.
+- **String parameter #4** is passed in the Go string register pair `x6/x7`. The wrapper checks the length is at least eight and compares the first eight bytes with the literal `https://` at PCs **0x1c877b8–0x1c877e0**. This is the URL/scheme input, not the bare IP parsed below.
+- **String parameter #18** is the final string pair in the incoming stack argument area: data pointer at wrapper `SP+0x190`, length at `SP+0x198`. The wrapper passes this pair to `netip.ParseAddr` at PCs **0x1c87728–0x1c87730**. On parse success, it calls `isPublicResolverIP` at **0x1c877ac**; a false result returns an error through **0x1c878ec**. This parameter must therefore be a bare IP literal, not a `host:port` endpoint.
+- The successful `netip.ParseAddr` result is a three-word `netip.Addr` value. The wrapper forwards those three words to `startConfiguredSessionsOptions` at stack offsets **+0x68, +0x70, +0x78**, and writes mode byte **1** at **+0x60** immediately before the call at **0x1c878dc**. The mode byte's bit 0 disables the IPv4 fallback, as already traced in §3.44.
+- Within `startConfiguredSessionsOptions`, String parameter #4 is captured by the configured-options closure. The closure splits the scheme-bearing value at the `://` delimiter; the resulting resolver `host:port` value is passed into `resolverSelection.dialAddress` at **0x1c88348**, then into `resolveUDPContext` at **0x1c88358**.
+- The same `dialAddress` call receives the three-word `netip.Addr` created from String parameter #18, alongside the String #4-derived endpoint. Therefore the wrapper's public-IP admission value and its scheme/host-port endpoint are **two distinct caller inputs that converge in resolver selection**. They are not interchangeable and must not be collapsed into one C string or compared for equality by assumption.
+
+**What remains unresolved:** the full semantic use of the supplied `netip.Addr` inside `resolverSelection.dialAddress`—in particular, the precise branch that relates it to a literal endpoint versus a hostname's later `lookupIPAddr` result—still needs to be decoded before implementing resolver-selected API parity. The remaining DEX parameters also have not all been assigned source-level names.
+
+**Implementation consequence:** the current C `-udp ENDPOINT` argument remains an endpoint parser, not an implementation of the APK's two-input resolver-selected API. Do not impose String #18's bare-IP requirement on every C `-udp` endpoint, and do not silently treat String #4 as the admission IP.
+
+This is static evidence for the HTTP Custom 8.1.22 (955) arm64 library. It does not establish behavior for other APK versions or startup entrypoints.
