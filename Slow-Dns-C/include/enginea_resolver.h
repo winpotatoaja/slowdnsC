@@ -49,7 +49,7 @@ typedef struct ea_ranked_resolver {
 } ea_ranked_resolver;
 
 /* Default comparison requires at least three samples per identical profile,
- * cache creation timestamps within 15 minutes, and weights totalling 10000. */
+ * cache creation timestamps within one hour, and weights totalling 10000. */
 void ea_resolver_score_policy_default(ea_resolver_score_policy *policy);
 
 /* Compare only complete equivalent candidate matrices. Every resolver must
