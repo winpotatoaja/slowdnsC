@@ -1070,3 +1070,14 @@ This follow-up checked whether the resolver-selected native entrypoint is reache
 **Conclusion and limit**
 
 No static caller was recovered in the supplied 8.1.22 (955) base APK. The JNI export makes the native method callable through JNI, but the base package does not show which app component, external module, or runtime-reflection path (if any) invokes it. Do not assign String #4 or String #18 to a user-visible field, do not add a second C CLI argument, and do not claim the resolver-selected wrapper is used during the observed app flow without a runtime trace or another package containing its caller.
+
+
+### 3.50 Broader DEX cross-reference of all Slowdns methods (8.1.22 build 955)
+
+A final pass broadened the call-site scan from the resolver-selected wrapper to every method owned by `Ldev/epro/slowdns/Slowdns;` across all five DEX files in the supplied base APK.
+
+- The scan found exactly four direct DEX method-reference call sites targeting any `Slowdns` method: `Slowdns.touch` is invoked from the class initializers (`<clinit>`) of `DNSPacketConn`, `HTTPPacketConn`, and `TLSPacketConn`; `Slowdns._init` is invoked once from `Slowdns.<clinit>`.
+- No direct DEX `invoke-*` call site targets a native network-start method on `Slowdns`. This includes the resolver-selected entrypoint and the other `start...` startup methods declared by the class. The previously observed `touch` and `_init` calls are initialization hooks, not demonstrated network-session startup calls.
+- This expands the negative static result beyond the single wrapper in §3.49: the supplied base APK contains no statically visible Java/DEX call to a `Slowdns.start...` entrypoint. It still does **not** prove that those methods are dead or never called. Runtime-assembled reflection names, JNI/native callers, code loaded from outside the APK, or a different app package remain outside this static DEX call-site result.
+
+**Consequence:** there is still no evidence-based way to assign String #4 or String #18 to a user-visible control or configuration field. Keep EA-5 blocked for APK call-path alignment until a runtime invocation trace or another package containing the caller is available.
