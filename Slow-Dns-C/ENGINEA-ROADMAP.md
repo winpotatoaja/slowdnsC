@@ -210,12 +210,27 @@ Next evidence required:
 Acceptance: a byte-level request **and response** specification, independent golden vectors, malformed/duplicate/reordered/truncated tests, and a successful authenticated bidirectional exchange against an independently implemented compatible reference server.
 ### EA-5 — Resolver selection
 
-- Start with UDP resolvers and explicit configured endpoints.
-- Compare only equivalent probe batches; include reachability, DNS response quality, payload goodput and tail latency.
-- Add DNS-over-TLS or DNS-over-HTTPS only when transport requirements, dependencies and test fixtures are established.
-- Keep resolver results scoped to the exact domain and protocol profile.
+Status: **EA-5 foundation implemented; runtime resolver failover remains active work.** The first offline comparison path is now present in `src/enginea_resolver.c` and `src/enginea_resolver_rank_main.c`. It ranks explicitly configured UDP endpoints from their completed exact-key calibration caches; it does not change the production runtime's resolver.
 
-Acceptance: deterministic resolver ranking and fallback; no resolver is selected from a single DNS success.
+- Calibrate each explicitly configured UDP endpoint with `enginea-calibrate`, using the exact same domain, server public key, QTYPE/EDNS/QNAME matrix, attempts, KCP window and Noise handshake timeout. Save each run to its own cache file.
+- Compare those caches with `make enginea-resolver-rank` / `build/slowdns-enginea-resolver-rank`. Example:
+  ```sh
+  ./build/slowdns-enginea-resolver-rank -domain ns.example.test -pubkey HEX_PUBLIC_KEY \\
+    -resolver 1.1.1.1:53 /tmp/enginea-1.cache \\
+    -resolver 8.8.8.8:53 /tmp/enginea-2.cache
+  ```
+- The comparator verifies the cache exact key (resolver, domain, public key, client profile version, KCP window and timeout), identical candidate-profile sets, equal attempts for every profile, at least three samples per profile by default, and cache creation timestamps within one hour by default. An incomparable or stale/mismatched cache set is rejected rather than partially ranked.
+- The score includes UDP response reachability (12%), valid DNS-response quality (15%), authenticated Noise NK plus matching KCP PUSH reliability (40%), matched-payload goodput (25%), p95 latency of matched attempts (5%), and query efficiency after KCP retransmissions (3%). Goodput is normalized against the best resolver in the compared set. Timeouts, DNS errors, truncation and malformed answers affect the corresponding reliability/quality terms.
+- A resolver with no authenticated Noise NK + matching KCP PUSH is excluded, even when it returns DNS answers or KCP ACK-only traffic. This prevents selecting on NOERROR, DNS reachability or ACK-only evidence.
+- Cache data stays per resolver because the resolver endpoint is part of the exact cache key. Do not merge cache rows from different endpoints or domains.
+- DNS-over-TLS and DNS-over-HTTPS remain deferred until their transport requirements, dependencies and equivalent fixtures are established.
+
+Still required before EA-5 PASS:
+- An orchestration path that runs equivalent calibration batches across a configured resolver list without relying on manual cache-file naming.
+- Runtime selection/fallback that tries the ranked resolver candidates with a fresh authenticated probe and locks only a resolver/profile that succeeds. Do not rotate an already locked live session periodically.
+- Failure isolation, fallback order, cooldown and stale-cache handling under resolver outage, plus loopback/controlled tests that show a failed preferred resolver falls back cleanly without cross-contaminating profile caches.
+
+Acceptance: deterministic ranking of equivalent fresh batches; no DNS-only/ACK-only resolver qualifies; runtime performs a fresh authenticated check before locking the best resolver and falls back deterministically when it fails.
 
 ### EA-6 — Limited and bonded sessions
 
@@ -252,11 +267,12 @@ Acceptance: OpenWrt package cross-builds and installed runtime tests pass; exist
 - Engine A live probe executor: `src/enginea_probe.c`, `include/enginea_probe.h`
 - Engine A persistent cache: `src/enginea_cache.c`, `include/enginea_cache.h`
 - Engine A single-session selector: `src/enginea_selector.c`, `include/enginea_selector.h`
+- Engine A resolver comparison: `src/enginea_resolver.c`, `include/enginea_resolver.h`; cache-ranking CLI: `src/enginea_resolver_rank_main.c`; build with `make enginea-resolver-rank`
 - KCP/Noise profile and probe path: `src/kcp_tunnel.c`, `src/noise_kcp.c`, `include/kcp_tunnel.h`, `include/noise_kcp.h`
 - Standalone calibration CLI: `src/enginea_calibrate_main.c`; build with `make enginea-calibrate`
 - Production opt-in selector: `src/main.c`; enable with `-qtype auto -adaptive-cache FILE`
 - Existing carrier metadata: `src/carrier_registry.c`, `include/carrier_registry.h`
-- Compatibility tests: `tests/test_httpcustom.c`, `tests/test_httpcustom_udp.c`, `tests/test_enginea_probe.c`, `tests/test_enginea_cache.c`, `tests/test_enginea_selector.c`
+- Compatibility tests: `tests/test_httpcustom.c`, `tests/test_httpcustom_udp.c`, `tests/test_enginea_probe.c`, `tests/test_enginea_cache.c`, `tests/test_enginea_selector.c`, `tests/test_enginea_resolver.c`; run focused comparison checks with `make enginea-resolver-test`
 - Runtime integration tests: `tests/run_enginea_cache_cli.sh`, `tests/run_enginea_selector_cli.sh`
 - EA-4 ST evidence ledger: `ENGINEA-ST-PROTOCOL-EVIDENCE.md`
 - Live UDP reference fixture: `tests/httpcustom_dns_echo_server.go`
