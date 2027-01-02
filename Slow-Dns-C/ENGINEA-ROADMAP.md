@@ -252,6 +252,8 @@ Latest observed CI: [Run #53306110457](https://github.com/winpotatoaja/slowdnsC/
 
 Acceptance: a source-backed mapping from the APK resolver-selected entrypoint to C runtime behavior; tests for the exact observed address admission, primary/fallback creation and one-time switch lifecycle; and a successful authenticated bidirectional exchange against an independently implemented compatible server. Until those gates are met, EA-5 remains BLOCKED for APK alignment.
 
+The next CI run [#53309848759](https://github.com/winpotatoaja/slowdnsC/actions/runs/53309848759), on commit `bde1704`, passed the complete `make clean test` suite, including the previously failing OpenWrt packaging guard. Engine A calibration planner/scorer, exact-key/expiry/checksum cache, single-session selector, and equivalent-batch resolver ranking tests all passed; the standalone calibration and resolver-ranking binaries also compiled. The resolver-failover integration fixture then exited during setup because its expected responder public key was incorrectly set to the raw private-key bytes (`01..20`). The Go responder calls dnstt Noise `PubkeyFromPrivkey`, so the fixture must compare against the derived Curve25519 public key. This update fixes the deterministic expected key and emits the expected/actual values on mismatch. The run's OpenWrt cross-compile job was still in progress when inspected; the preceding run #53306110457 had already passed that target. No production code was changed and no APK compatibility claim is made.
+
 ### EA-6 — Limited and bonded sessions
 
 - Defer multiple sessions until one calibrated session is stable and bidirectional.

@@ -145,8 +145,13 @@ set -- $ready
 reported_endpoint=$1
 pubkey=$2
 [ "$reported_endpoint" = "$good_endpoint" ]
-expected_pubkey=0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20
-[ "$pubkey" = "$expected_pubkey" ]
+# X25519 public key corresponding to the deterministic private key bytes 0x01..0x20.
+expected_pubkey=07a37cbc142093c8b755dc1b10e86cb426374ad16aa853ed0bdfc0b2b86d1c7c
+if [ "$pubkey" != "$expected_pubkey" ]; then
+    echo "independent responder public key mismatch: expected=$expected_pubkey actual=$pubkey" >&2
+    cat "$good_log" >&2
+    exit 1
+fi
 
 # The same exact-key profile evidence gives all endpoints the same score.
 # Resolver-string tie-breaking puts the blackhole endpoint ahead of the
