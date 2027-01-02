@@ -169,6 +169,10 @@ jobs:
           for source in \
             Slow-Dns-C/openwrt/Makefile \
             Slow-Dns-C/src/main.c \
+            Slow-Dns-C/src/enginea_selector.c \
+            Slow-Dns-C/src/enginea_resolver.c \
+            Slow-Dns-C/src/enginea_cache.c \
+            Slow-Dns-C/src/enginea_calibration.c \
             Slow-Dns-C/src/httpcustom.c \
             Slow-Dns-C/src/httpcustom_udp.c \
             Slow-Dns-C/src/kcp_tunnel.c \
@@ -177,6 +181,10 @@ jobs:
             Slow-Dns-C/src/noise_kcp.c \
             Slow-Dns-C/src/smux_session.c \
             Slow-Dns-C/src/smux_v2.c \
+            Slow-Dns-C/include/enginea_selector.h \
+            Slow-Dns-C/include/enginea_resolver.h \
+            Slow-Dns-C/include/enginea_cache.h \
+            Slow-Dns-C/include/enginea_calibration.h \
             Slow-Dns-C/include/httpcustom.h \
             Slow-Dns-C/include/httpcustom_udp.h \
             Slow-Dns-C/include/kcp_tunnel.h \
