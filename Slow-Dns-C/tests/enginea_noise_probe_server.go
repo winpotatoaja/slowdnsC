@@ -300,7 +300,7 @@ func newDNSKCPPacketConn(conn *net.UDPConn) *dnsKCPPacketConn {
 	return packetConn
 }
 
-func serveSMUXEcho(rw io.ReadWriteCloser, streamTimeout time.Duration, maxStreams int) error {
+func serveSMUXEcho(rw io.ReadWriteCloser, streamTimeout time.Duration, maxStreams int, failAfterStreams bool) error {
     config := smux.DefaultConfig()
     config.Version = 2
     config.MaxStreamBuffer = 1 << 20
@@ -359,6 +359,13 @@ func serveSMUXEcho(rw io.ReadWriteCloser, streamTimeout time.Duration, maxStream
         _ = stream.Close()
         fmt.Printf("SMUX_ECHO_OK stream=%d request_bytes=%d response_bytes=%d\n",
             streamNumber, len(request), len(response))
+    }
+    if failAfterStreams && maxStreams > 0 {
+        invalidHeader := []byte{0xff, 0, 0, 0, 0, 0, 0, 0}
+        if n, writeErr := rw.Write(invalidHeader); writeErr != nil || n != len(invalidHeader) {
+            return fmt.Errorf("send test-only smux session end marker: bytes=%d err=%v", n, writeErr)
+        }
+        fmt.Println("SMUX_TEST_SESSION_END_SENT")
     }
     return nil
 }
@@ -422,17 +429,9 @@ func main() {
         if *maxStreams < 0 {
             panic("max-streams cannot be negative")
         }
-        serveErr := serveSMUXEcho(rw, *streamTimeout, *maxStreams)
+        serveErr := serveSMUXEcho(rw, *streamTimeout, *maxStreams, *failAfterStreams)
         if serveErr != nil {
             fmt.Printf("SMUX_ECHO_ERROR: %v\n", serveErr)
-        }
-        if serveErr == nil && *failAfterStreams && *maxStreams > 0 {
-            invalidHeader := []byte{0xff, 0, 0, 0, 0, 0, 0, 0}
-            if n, writeErr := rw.Write(invalidHeader); writeErr != nil || n != len(invalidHeader) {
-                fmt.Printf("SMUX_TEST_SESSION_END_ERROR: bytes=%d err=%v\n", n, writeErr)
-            } else {
-                fmt.Println("SMUX_TEST_SESSION_END_SENT")
-            }
         }
         return
     default:
