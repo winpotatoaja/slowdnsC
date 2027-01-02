@@ -373,8 +373,8 @@ func main() {
     listenAddress := flag.String("listen", "127.0.0.1:0", "UDP address for the DNS/KCP test responder")
     mode := flag.String("mode", "probe", "probe, exit-after-handshake, or smux-echo")
     streamTimeout := flag.Duration("stream-timeout", 2*time.Second, "maximum wait for an incoming smux stream")
-maxStreams := flag.Int("max-streams", 1, "number of smux streams to echo before closing the reference session; zero is unlimited")
-failAfterStreams := flag.Bool("fail-after-streams", false, "send an invalid smux frame after the configured echo count to end the test session promptly")
+	maxStreams := flag.Int("max-streams", 1, "number of smux streams to echo before closing the reference session; zero is unlimited")
+	failAfterStreams := flag.Bool("fail-after-streams", false, "send an invalid smux frame after the configured echo count to end the test session promptly")
     flag.Parse()
 
     addr, err := net.ResolveUDPAddr("udp4", *listenAddress)
@@ -422,10 +422,11 @@ failAfterStreams := flag.Bool("fail-after-streams", false, "send an invalid smux
         if *maxStreams < 0 {
             panic("max-streams cannot be negative")
         }
-        if err := serveSMUXEcho(rw, *streamTimeout, *maxStreams); err != nil {
-            fmt.Printf("SMUX_ECHO_ERROR: %v\n", err)
+        serveErr := serveSMUXEcho(rw, *streamTimeout, *maxStreams)
+        if serveErr != nil {
+            fmt.Printf("SMUX_ECHO_ERROR: %v\n", serveErr)
         }
-        if *failAfterStreams && *maxStreams > 0 {
+        if serveErr == nil && *failAfterStreams && *maxStreams > 0 {
             invalidHeader := []byte{0xff, 0, 0, 0, 0, 0, 0, 0}
             if n, writeErr := rw.Write(invalidHeader); writeErr != nil || n != len(invalidHeader) {
                 fmt.Printf("SMUX_TEST_SESSION_END_ERROR: bytes=%d err=%v\n", n, writeErr)
