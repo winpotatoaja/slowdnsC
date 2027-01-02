@@ -114,6 +114,7 @@ expected_pubkey=0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20
 # working endpoint, so the production supervisor must fall through to it.
 ./build/test_enginea_cache --seed-resolver "$bad_cache" "$bad_endpoint" 5000
 ./build/test_enginea_cache --seed-resolver "$good_cache" "$good_endpoint" 5000
+./build/test_enginea_cache --seed-resolver "$bad2_cache" "$bad2_endpoint" 5000
 
 ./build/slowdns \
     -resolver-cache "$bad_endpoint" "$bad_cache" \
@@ -172,7 +173,7 @@ good_line="$(grep -n "resolver preflight PASS: $good_endpoint " "$client_log" | 
 ./build/test_enginea_cache --seed-resolver "$bad2_short_cache" "$bad2_endpoint" 1000
 
 ./build/slowdns \
-    -resolver-cache "$bad_short_cache" "$bad_short_cache" \
+    -resolver-cache "$bad_endpoint" "$bad_short_cache" \
     -resolver-cache "$bad2_endpoint" "$bad2_short_cache" \
     -pubkey "$pubkey" -noise-timeout 1s \
     ns.test.example.com 127.0.0.1:0 >"$all_failed_log" 2>&1 &
