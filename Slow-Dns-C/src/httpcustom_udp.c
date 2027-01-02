@@ -137,7 +137,7 @@ static int split_resolver(const char *resolver, char *host, size_t host_cap,
     char *port_end = NULL;
     struct in_addr ipv4;
     struct in6_addr ipv6;
-    int selected_family = AF_INET;
+    int selected_family = AF_UNSPEC;
 
     if (!resolver || !*resolver || !host || !port || !family) return -1;
 
@@ -191,8 +191,8 @@ static int split_resolver(const char *resolver, char *host, size_t host_cap,
         /* Bracketed and unbracketed IPv6 forms must be valid literals. */
         return -1;
     } else {
-        /* Preserve the existing hostname behavior: resolve A records only. */
-        selected_family = AF_INET;
+        /* APK uses LookupIPAddr(ctx, "ip", host): allow both IP families. */
+        selected_family = AF_UNSPEC;
     }
 
     errno = 0;

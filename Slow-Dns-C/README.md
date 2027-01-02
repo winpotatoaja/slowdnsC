@@ -4,7 +4,7 @@
 
 **Execution plan:** [Engine A Compatibility Roadmap](ENGINEA-ROADMAP.md). This is the source of truth for UDP scope, APK evidence, compatibility gates, and the next implementation action.
 
-The C client remains a UDP DNS tunnel. Its resolver endpoint accepts the existing raw endpoint syntax and an explicit `udp://` prefix. IPv6 literals are accepted directly; use bracket notation when specifying a port. The Go client under `../Slow-Dns` is not a development target and is consulted only as a narrow reference when a specific legacy wire-compatibility question requires it.
+The C client remains a UDP DNS tunnel. Its resolver endpoint accepts the existing raw endpoint syntax and an explicit `udp://` prefix. IPv6 literals are accepted directly; use bracket notation when specifying a port. Hostnames use dual-stack lookup and the first system-resolver result. The Go client under `../Slow-Dns` is not a development target and is consulted only as a narrow reference when a specific legacy wire-compatibility question requires it.
 
 ## Existing legacy DNSTT/KCP path
 
@@ -44,4 +44,4 @@ The OpenWrt package defined in this directory installs `/usr/bin/slowdns`. The `
 
 ### Legacy validation status
 
-The repository tests cover QTYPE parsing, probe order, MTU calculation, the C/Go DNS echo transport, KCP, Noise, smux and the local TCP tunnel for the legacy path. These results do not establish Engine B XQ interoperability. Engine B acceptance criteria and current evidence are tracked only in [ENGINEB-XQ-ROADMAP.md](ENGINEB-XQ-ROADMAP.md).
+The repository tests cover QTYPE parsing, probe order, MTU calculation, the C/Go DNS echo transport, KCP, Noise, smux and the local TCP tunnel for the legacy path. These results do not establish interoperability with HTTP Custom Engine A's private Short-TXT/FF10 flow; Engine A's evidence and acceptance gates are tracked in [ENGINEA-ROADMAP.md](ENGINEA-ROADMAP.md).

@@ -221,25 +221,26 @@ What is currently implemented in C:
 What the original HTTP Custom 8.1.22 (955) APK actually shows:
 
 - `StartResolverSelectedSessionsWithSocketProtector` parses and validates a bare resolver-IP argument, then calls `startConfiguredSessionsOptions`; the launched automatic path enters `runAutomatic`, then `selectAuthenticatedRecord` and `acceptLocalStreams`. The recovered chain does not directly enter `runSessionPool`.
-- `resolvePublicUDPResolver` resolves a UDP address and applies `isPublicResolverIP`. The predicate references the initialized prefix `64:ff9b::/96` and Go `netip` global-unicast/private classification helpers. The exact predicate must be retained; do not replace it with a broad “public IP” heuristic.
-- The observed UDP transport can create one primary connection and at most one mapped IPv4 fallback. The fallback mapping is limited to six exact IPv6 literals, preserves the original port (or uses 53 when zero), and can be disabled by a mode bit.
+- `resolvePublicUDPResolver` resolves a UDP address and applies `isPublicResolverIP`. When the address is within the initialized NAT64 prefix `64:ff9b::/96`, the predicate classifies the embedded final 32 bits as IPv4; otherwise it classifies the original address. Admission requires `Addr.IsGlobalUnicast() && !Addr.IsPrivate()`. Do not replace this with a broad “not RFC1918” or “public IP” heuristic.
+- The observed UDP transport can create one primary connection and at most one mapped IPv4 fallback. The fallback mapping is limited to six exact IPv6 literals, preserves the original port (or uses 53 when zero), and can be disabled by a mode bit. The standard resolver-selected startup sets that disable bit, as detailed below.
 - When both connections exist, `switchingPacketConn` uses a one-time **1.2 s** timer after the first successful write. A received response cancels it. A timer expiry or UDP timeout switches to the fallback, closes the primary, and clears the fallback slot. This is not resolver ranking, cache rotation, or a list of interchangeable candidates.
+- `resolveUDPContext` calls Go `lookupIPAddr(ctx, "ip", host)` for hostnames and constructs its UDP address from only the first returned `net.IPAddr`; it does not try later answers. The underlying Android resolver's exact answer ordering is not established.
 - See [ENGINEA-ST-PROTOCOL-EVIDENCE.md](ENGINEA-ST-PROTOCOL-EVIDENCE.md), §§3.20–3.21 and §§3.42–3.43 for the call chain, address admission, exact fallback table, switch state and transport-scheme dispatch.
 
 UDP-only implementation scope for the first slice:
 
 - The production client remains `-udp` only. Both existing raw endpoints and explicit `udp://` endpoints are accepted; `tls://`, `dot://` and `https://` are rejected.
-- Literal IPv4 and IPv6 endpoints are connected directly through their address family. IPv6 accepts `[IPv6]:PORT` and bare `IPv6` (default port 53). Hostnames retain the existing IPv4-only resolution behavior; no A/AAAA answer selection policy has been invented.
+- Literal IPv4 and IPv6 endpoints are connected directly through their address family. IPv6 accepts `[IPv6]:PORT` and bare `IPv6` (default port 53). Hostnames use `getaddrinfo(AF_UNSPEC)` and the first returned address only, reflecting the APK's combined `"ip"` lookup plus first-answer behavior. The host libc's A/AAAA ordering is not claimed to match the APK's Android Go resolver ordering.
 - The six existing DNS carrier wire formats, EDNS profile propagation, KCP and Noise layers remain unchanged. This is endpoint/transport scope, not a new carrier protocol.
 - The APK's standard `StartResolverSelectedSessionsWithSocketProtector` path passes mode byte `1`; bit 0 disables the IPv6-to-IPv4 fallback helper. Thus this selected UDP path uses only its primary socket. The six-entry mapper and 1.2 s switching wrapper exist in the binary, but are not used on this path; C should not add them to the initial Engine A UDP route. See protocol evidence §3.44.
 - TLS/DoT internals are deferred completely; they are not acceptance requirements for this UDP-only slice.
 
 Remaining APK-alignment work before EA-5 can pass:
 
-1. Finish the resolver-selected wrapper's full argument mapping and exact conditions around its bare-IP admission check.
-2. Complete the `resolveUDPContext` resolver-interface audit, including the identity of the dynamic method and how multiple A/AAAA answers are selected.
-3. Keep the standard resolver-selected UDP path on one primary socket, matching the verified disable bit. Audit any separate startup entrypoint before considering the dormant fallback helper.
-4. Complete the exact resolver-IP admission predicate and hostname A/AAAA method/answer selection before broadening resolver inputs.
+1. Finish the resolver-selected wrapper's full argument mapping and the relationship between its bare-IP validation argument and the later configured `host:port` resolver address.
+2. Compare the APK's first result from its Android Go resolver with the first `getaddrinfo(AF_UNSPEC)` result on supported C targets; the broad dual-stack/first-answer shape is now mapped, but platform-specific ordering is not claimed equivalent.
+3. Keep the standard resolver-selected UDP path on one primary socket, matching the verified fallback-disable bit. Audit any separate startup entrypoint before considering the dormant fallback helper.
+4. Preserve the exact public-resolver predicate: NAT64 `64:ff9b::/96` extraction followed by `IsGlobalUnicast() && !IsPrivate()`.
 5. Keep the six legacy carrier wire formats unchanged. Keep the private Short-TXT/FF10 codec blocked until an independent response vector or compatible server exists.
 
 The latest harness-only correction is [commit c89e2bfd](https://github.com/winpotatoaja/slowdnsC/commit/c89e2bfd4f598457b3d6d9e5f6fe74a3b566ca9c). It makes the KCP loopback responder expect the caller's explicit EDNS profile (1232 for the UDP-profile test, 4096 for the default KCP wrapper). It changes no production protocol code and is not an APK compatibility result. Its push-triggered CI run [#53289633004](https://github.com/winpotatoaja/slowdnsC/actions/runs/53289633004) was cancelled by the following documentation push; the latest run must be checked separately. No test outcome is claimed.

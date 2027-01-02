@@ -22,6 +22,7 @@ int main(int argc, char **argv) {
     uint32_t conv = 0x12345678u;
     char udp_endpoint[512];
     sd_hc_dns *ipv6_dns;
+    sd_hc_dns *hostname_dns;
     int rc;
 
     assert(argc == 2);
@@ -41,6 +42,12 @@ int main(int argc, char **argv) {
                                       HC_QTYPE_NS, conv, 1232u, 128u);
     assert(ipv6_dns != NULL);
     sd_hc_dns_close(ipv6_dns);
+
+    /* Hostnames use dual-stack lookup; the first system-resolver result wins. */
+    hostname_dns = sd_hc_dns_open_profile("udp://localhost:53", test_zone,
+                                          HC_QTYPE_NS, conv, 1232u, 128u);
+    assert(hostname_dns != NULL);
+    sd_hc_dns_close(hostname_dns);
     assert(hc_transport_mtu(test_zone, HC_QTYPE_AUTO) == 130);
     assert(hc_transport_mtu_ex(test_zone, HC_QTYPE_AUTO, 128u) > 0);
 
