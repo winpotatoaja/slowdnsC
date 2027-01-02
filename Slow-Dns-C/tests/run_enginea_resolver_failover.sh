@@ -596,6 +596,12 @@ grep -q '^SMUX_TEST_SESSION_END_SENT$' "$active_a_log" || {
     echo "resolver A fixture did not trigger controlled session close after two streams" >&2
     exit 1
 }
+# The server A fixture has closed the active smux session. Keep endpoint A
+# offline so the existing round-robin cursor cannot accidentally reconnect
+# to the old endpoint after the cache ordering is refreshed.
+kill -TERM "$active_a_loop_pid" 2>/dev/null || true
+wait "$active_a_loop_pid" 2>/dev/null || true
+active_a_loop_pid=
 
 tries=0
 while [ "$tries" -lt 1200 ]; do
@@ -615,7 +621,18 @@ grep -q "resolver order 1: $active_b_endpoint " "$active_client_log" || {
     cat "$active_client_log"
     cat "$active_a_log"
     cat "$active_b_log"
-    echo "next reconnect did not reload the reversed cache ranking and choose resolver B" >&2
+    echo "next reconnect did not reload the reversed cache ranking and rank resolver B first" >&2
+    exit 1
+}
+grep -q "resolver preflight FAIL: $active_a_endpoint " "$active_client_log" || {
+    cat "$active_client_log"
+    echo "the next reconnect did not reject the now-offline resolver A" >&2
+    exit 1
+}
+grep -q "resolver preflight PASS: $active_b_endpoint " "$active_client_log" || {
+    cat "$active_client_log"
+    cat "$active_b_log"
+    echo "the next reconnect did not fall through to resolver B after cache refresh" >&2
     exit 1
 }
 grep -q "Noise NK and smux v2 session ready: resolver=$active_b_endpoint" "$active_client_log" || {
