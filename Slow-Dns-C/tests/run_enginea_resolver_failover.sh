@@ -10,6 +10,8 @@ bad_short_cache="$(mktemp /tmp/enginea-failover-bad-short.XXXXXX)"
 bad2_short_cache="$(mktemp /tmp/enginea-failover-bad2-short.XXXXXX)"
 session_fail_cache="$(mktemp /tmp/enginea-failover-session-fail.XXXXXX)"
 session_good_cache="$(mktemp /tmp/enginea-failover-session-good.XXXXXX)"
+active_a_cache="$(mktemp /tmp/enginea-cache-active-a.XXXXXX)"
+active_b_cache="$(mktemp /tmp/enginea-cache-active-b.XXXXXX)"
 bad_log=build/enginea-failover-blackhole.log
 bad2_log=build/enginea-failover-blackhole2.log
 good_log=build/enginea-failover-responder.log
@@ -19,6 +21,9 @@ cancel_log=build/enginea-failover-cancel.log
 session_fail_log=build/enginea-failover-session-fail.log
 session_good_log=build/enginea-failover-session-good.log
 session_client_log=build/enginea-failover-session-client.log
+active_a_log=build/enginea-cache-active-a.log
+active_b_log=build/enginea-cache-active-b.log
+active_client_log=build/enginea-cache-active-client.log
 bad_pid=
 bad2_pid=
 good_pid=
@@ -28,9 +33,12 @@ cancel_pid=
 session_fail_pid=
 session_good_loop_pid=
 session_client_pid=
+active_a_loop_pid=
+active_b_loop_pid=
+active_client_pid=
 
 cleanup() {
-    for pid in "$session_client_pid" "$session_good_loop_pid" "$session_fail_pid" "$client_pid" "$all_failed_pid" "$cancel_pid" "$good_pid" "$bad2_pid" "$bad_pid"; do
+    for pid in "$active_client_pid" "$active_a_loop_pid" "$active_b_loop_pid" "$session_client_pid" "$session_good_loop_pid" "$session_fail_pid" "$client_pid" "$all_failed_pid" "$cancel_pid" "$good_pid" "$bad2_pid" "$bad_pid"; do
         if [ -n "$pid" ]; then
             kill -TERM "$pid" 2>/dev/null || true
             wait "$pid" 2>/dev/null || true
@@ -38,36 +46,43 @@ cleanup() {
     done
     rm -f "$bad_cache" "$bad2_cache" "$good_cache" \
         "$bad_short_cache" "$bad2_short_cache" \
-        "$session_fail_cache" "$session_good_cache"
+        "$session_fail_cache" "$session_good_cache" \
+        "$active_a_cache" "$active_b_cache"
 }
 trap cleanup EXIT INT TERM
 
 ports="$(python3 - <<'PY'
 import socket
-sockets = []
-tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+udp_sockets = []
+tcp_sockets = []
 try:
-    for _ in range(5):
+    for _ in range(7):
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.bind(("127.0.0.1", 0))
-        sockets.append(sock)
-    tcp.bind(("127.0.0.1", 0))
-    values = sorted(sock.getsockname()[1] for sock in sockets)
-    print(*(values + [tcp.getsockname()[1]]))
+        udp_sockets.append(sock)
+    for _ in range(2):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))
+        tcp_sockets.append(sock)
+    values = sorted(sock.getsockname()[1] for sock in udp_sockets)
+    values += [sock.getsockname()[1] for sock in tcp_sockets]
+    print(*values)
 finally:
-    for sock in sockets:
+    for sock in udp_sockets + tcp_sockets:
         sock.close()
-    tcp.close()
 PY
 )"
 set -- $ports
-[ "$#" -eq 6 ]
+[ "$#" -eq 9 ]
 bad_endpoint="127.0.0.1:$1"
 bad2_endpoint="127.0.0.1:$2"
 good_endpoint="127.0.0.1:$3"
 session_fail_endpoint="127.0.0.1:$4"
 session_good_endpoint="127.0.0.1:$5"
-local_tcp_port=$6
+active_a_endpoint="127.0.0.1:$6"
+active_b_endpoint="127.0.0.1:$7"
+local_tcp_port=$8
+active_tcp_port=$9
 
 # The first two resolvers receive DNS packets but never answer.
 python3 - "$1" >"$bad_log" 2>&1 <<'PY' &
@@ -423,6 +438,218 @@ kill -TERM "$session_good_loop_pid" 2>/dev/null || true
 wait "$session_good_loop_pid" 2>/dev/null || true
 session_good_loop_pid=
 
+# Cache refresh is allowed to affect the next session only. The active
+# resolver A is initially ranked above B. Both caches are then atomically
+# replaced while a two-stream smux session is live, reversing the ranking.
+# The second stream must still use A; after the fixture explicitly ends that
+# session, the supervisor must reload the new scores and reconnect via B.
+(
+    child=
+    stop_active_server() {
+        trap - EXIT INT TERM
+        if [ -n "$child" ]; then
+            kill -TERM "$child" 2>/dev/null || true
+            wait "$child" 2>/dev/null || true
+        fi
+        exit 0
+    }
+    trap stop_active_server EXIT INT TERM
+    while :; do
+        ./build/enginea_noise_probe_server -listen "$active_a_endpoint" \
+            -mode smux-echo -stream-timeout 2s -max-streams 2 \
+            -fail-after-streams &
+        child=$!
+        wait "$child" || true
+        child=
+        sleep 0.1
+    done
+) >"$active_a_log" 2>&1 &
+active_a_loop_pid=$!
+
+(
+    child=
+    stop_active_server() {
+        trap - EXIT INT TERM
+        if [ -n "$child" ]; then
+            kill -TERM "$child" 2>/dev/null || true
+            wait "$child" 2>/dev/null || true
+        fi
+        exit 0
+    }
+    trap stop_active_server EXIT INT TERM
+    while :; do
+        ./build/enginea_noise_probe_server -listen "$active_b_endpoint" \
+            -mode smux-echo -stream-timeout 2s -max-streams 2 \
+            -fail-after-streams &
+        child=$!
+        wait "$child" || true
+        child=
+        sleep 0.1
+    done
+) >"$active_b_log" 2>&1 &
+active_b_loop_pid=$!
+
+for log in "$active_a_log" "$active_b_log"; do
+    tries=0
+    while [ "$tries" -lt 100 ]; do
+        grep -q '^READY ' "$log" && break
+        sleep 0.1
+        tries=$((tries + 1))
+    done
+    grep -q '^READY ' "$log" || { cat "$log"; exit 1; }
+done
+
+./build/test_enginea_cache --seed-resolver-score "$active_a_cache" \
+    "$active_a_endpoint" 10000 "$pubkey" 800
+./build/test_enginea_cache --seed-resolver-score "$active_b_cache" \
+    "$active_b_endpoint" 10000 "$pubkey" 48
+
+./build/slowdns \
+    -resolver-cache "$active_a_endpoint" "$active_a_cache" \
+    -resolver-cache "$active_b_endpoint" "$active_b_cache" \
+    -pubkey "$pubkey" -noise-timeout 10s \
+    ns.test.example.com "127.0.0.1:$active_tcp_port" >"$active_client_log" 2>&1 &
+active_client_pid=$!
+
+tries=0
+while [ "$tries" -lt 1200 ]; do
+    if grep -q "Noise NK and smux v2 session ready: resolver=$active_a_endpoint" "$active_client_log"; then
+        break
+    fi
+    if ! kill -0 "$active_client_pid" 2>/dev/null; then
+        cat "$active_client_log"
+        cat "$active_a_log"
+        cat "$active_b_log"
+        exit 1
+    fi
+    sleep 0.1
+    tries=$((tries + 1))
+done
+grep -q "resolver order 1: $active_a_endpoint " "$active_client_log" || {
+    cat "$active_client_log"
+    echo "initial high-score resolver A was not ranked first" >&2
+    exit 1
+}
+grep -q "Noise NK and smux v2 session ready: resolver=$active_a_endpoint" "$active_client_log" || {
+    cat "$active_client_log"
+    cat "$active_a_log"
+    echo "initial active smux session did not use resolver A" >&2
+    exit 1
+}
+
+send_active_echo() {
+    python3 - "$active_tcp_port" "$1" <<'PY'
+import socket
+import sys
+port = int(sys.argv[1])
+payload = sys.argv[2].encode()
+expected = b"ENGINEA-ECHO:" + payload
+sock = socket.create_connection(("127.0.0.1", port), timeout=10)
+try:
+    sock.settimeout(20)
+    sock.sendall(payload)
+    sock.shutdown(socket.SHUT_WR)
+    chunks = []
+    while True:
+        block = sock.recv(4096)
+        if not block:
+            break
+        chunks.append(block)
+    received = b"".join(chunks)
+    if received != expected:
+        raise SystemExit(
+            f"active-cache echo mismatch: expected={expected!r} received={received!r}"
+        )
+finally:
+    sock.close()
+print(f"active-cache TCP echo {payload.decode()}: PASS")
+PY
+}
+
+send_active_echo "active-session-before-cache-replace"
+client_lines_before="$(wc -l <"$active_client_log" | tr -d ' ')"
+
+# Reverse the scores only after the first active stream has proved A works.
+./build/test_enginea_cache --seed-resolver-score "$active_a_cache" \
+    "$active_a_endpoint" 10000 "$pubkey" 48
+./build/test_enginea_cache --seed-resolver-score "$active_b_cache" \
+    "$active_b_endpoint" 10000 "$pubkey" 800
+
+send_active_echo "active-session-after-cache-replace"
+grep -q '^SMUX_ECHO_OK stream=2 ' "$active_a_log" || {
+    cat "$active_a_log"
+    cat "$active_client_log"
+    echo "the existing session did not carry its second stream on resolver A after cache replacement" >&2
+    exit 1
+}
+if grep -q '^SMUX_ECHO_OK ' "$active_b_log"; then
+    cat "$active_b_log"
+    echo "resolver B carried traffic before the active resolver A session ended" >&2
+    exit 1
+fi
+if tail -n "+$((client_lines_before + 1))" "$active_client_log" |
+    grep -F "trying resolver candidate $active_b_endpoint" >/dev/null; then
+    cat "$active_client_log"
+    echo "cache replacement caused resolver selection to run during an active session" >&2
+    exit 1
+fi
+grep -q '^SMUX_TEST_SESSION_END_SENT$' "$active_a_log" || {
+    cat "$active_a_log"
+    echo "resolver A fixture did not trigger controlled session close after two streams" >&2
+    exit 1
+}
+
+tries=0
+while [ "$tries" -lt 1200 ]; do
+    if grep -q "Noise NK and smux v2 session ready: resolver=$active_b_endpoint" "$active_client_log"; then
+        break
+    fi
+    if ! kill -0 "$active_client_pid" 2>/dev/null; then
+        cat "$active_client_log"
+        cat "$active_a_log"
+        cat "$active_b_log"
+        exit 1
+    fi
+    sleep 0.1
+    tries=$((tries + 1))
+done
+grep -q "resolver order 1: $active_b_endpoint " "$active_client_log" || {
+    cat "$active_client_log"
+    cat "$active_a_log"
+    cat "$active_b_log"
+    echo "next reconnect did not reload the reversed cache ranking and choose resolver B" >&2
+    exit 1
+}
+grep -q "Noise NK and smux v2 session ready: resolver=$active_b_endpoint" "$active_client_log" || {
+    cat "$active_client_log"
+    cat "$active_b_log"
+    echo "the next real smux session did not establish on resolver B" >&2
+    exit 1
+}
+
+send_active_echo "next-session-uses-replaced-cache"
+grep -q '^SMUX_ECHO_OK stream=1 ' "$active_b_log" || {
+    cat "$active_b_log"
+    cat "$active_client_log"
+    echo "the new session payload was not verified by resolver B" >&2
+    exit 1
+}
+
+kill -TERM "$active_client_pid" 2>/dev/null || true
+wait "$active_client_pid" 2>/dev/null || true
+active_client_pid=
+grep -q 'SlowDNS C stopped' "$active_client_log" || {
+    cat "$active_client_log"
+    echo "cache refresh supervisor did not stop cleanly" >&2
+    exit 1
+}
+kill -TERM "$active_a_loop_pid" 2>/dev/null || true
+wait "$active_a_loop_pid" 2>/dev/null || true
+active_a_loop_pid=
+kill -TERM "$active_b_loop_pid" 2>/dev/null || true
+wait "$active_b_loop_pid" 2>/dev/null || true
+active_b_loop_pid=
+
 cat "$client_log"
 cat "$all_failed_log"
 cat "$cancel_log"
@@ -430,4 +657,7 @@ cat "$good_log"
 cat "$session_fail_log"
 cat "$session_good_log"
 cat "$session_client_log"
-echo "Engine A resolver failover integration: PASS (preflight fallback, real session-open fallback, smux TCP echo, all-endpoints-failed, in-flight cancellation)"
+cat "$active_a_log"
+cat "$active_b_log"
+cat "$active_client_log"
+echo "Engine A resolver failover integration: PASS (preflight fallback, real session-open fallback, smux TCP echo, active-cache replacement isolation, next-session reranking, all-endpoints-failed, in-flight cancellation)"
