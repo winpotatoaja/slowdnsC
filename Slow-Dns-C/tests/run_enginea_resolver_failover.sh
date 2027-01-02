@@ -8,51 +8,66 @@ bad2_cache="$(mktemp /tmp/enginea-failover-bad2.XXXXXX)"
 good_cache="$(mktemp /tmp/enginea-failover-good.XXXXXX)"
 bad_short_cache="$(mktemp /tmp/enginea-failover-bad-short.XXXXXX)"
 bad2_short_cache="$(mktemp /tmp/enginea-failover-bad2-short.XXXXXX)"
+session_fail_cache="$(mktemp /tmp/enginea-failover-session-fail.XXXXXX)"
+session_good_cache="$(mktemp /tmp/enginea-failover-session-good.XXXXXX)"
 bad_log=build/enginea-failover-blackhole.log
 bad2_log=build/enginea-failover-blackhole2.log
 good_log=build/enginea-failover-responder.log
 client_log=build/enginea-failover-client.log
 all_failed_log=build/enginea-failover-all-failed.log
 cancel_log=build/enginea-failover-cancel.log
+session_fail_log=build/enginea-failover-session-fail.log
+session_good_log=build/enginea-failover-session-good.log
+session_client_log=build/enginea-failover-session-client.log
 bad_pid=
 bad2_pid=
 good_pid=
 client_pid=
 all_failed_pid=
 cancel_pid=
+session_fail_pid=
+session_good_loop_pid=
+session_client_pid=
 
 cleanup() {
-    for pid in "$client_pid" "$all_failed_pid" "$cancel_pid" "$good_pid" "$bad2_pid" "$bad_pid"; do
+    for pid in "$session_client_pid" "$session_good_loop_pid" "$session_fail_pid" "$client_pid" "$all_failed_pid" "$cancel_pid" "$good_pid" "$bad2_pid" "$bad_pid"; do
         if [ -n "$pid" ]; then
             kill -TERM "$pid" 2>/dev/null || true
             wait "$pid" 2>/dev/null || true
         fi
     done
     rm -f "$bad_cache" "$bad2_cache" "$good_cache" \
-        "$bad_short_cache" "$bad2_short_cache"
+        "$bad_short_cache" "$bad2_short_cache" \
+        "$session_fail_cache" "$session_good_cache"
 }
 trap cleanup EXIT INT TERM
 
 ports="$(python3 - <<'PY'
 import socket
 sockets = []
+tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 try:
-    for _ in range(3):
+    for _ in range(5):
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.bind(("127.0.0.1", 0))
         sockets.append(sock)
+    tcp.bind(("127.0.0.1", 0))
     values = sorted(sock.getsockname()[1] for sock in sockets)
-    print(values[0], values[1], values[2])
+    print(*(values + [tcp.getsockname()[1]]))
 finally:
     for sock in sockets:
         sock.close()
+    tcp.close()
 PY
 )"
 set -- $ports
-[ "$#" -eq 3 ]
+[ "$#" -eq 6 ]
 bad_endpoint="127.0.0.1:$1"
 bad2_endpoint="127.0.0.1:$2"
 good_endpoint="127.0.0.1:$3"
+session_fail_endpoint="127.0.0.1:$4"
+session_good_endpoint="127.0.0.1:$5"
+local_tcp_port=$6
 
 # The first two resolvers receive DNS packets but never answer.
 python3 - "$1" >"$bad_log" 2>&1 <<'PY' &
@@ -256,8 +271,163 @@ grep -q 'SlowDNS C stopped' "$cancel_log" || {
     exit 1
 }
 
+# A one-shot resolver proves that a fresh NK preflight can succeed while
+# the subsequent real session open fails. The next resolver is restarted
+# after its probe-only KCP conversation, then completes smux v2 and a TCP echo.
+./build/enginea_noise_probe_server -listen "$session_fail_endpoint" \
+    -mode exit-after-handshake >"$session_fail_log" 2>&1 &
+session_fail_pid=$!
+
+(
+    child=
+    stop_servers() {
+        trap - EXIT INT TERM
+        if [ -n "$child" ]; then
+            kill -TERM "$child" 2>/dev/null || true
+            wait "$child" 2>/dev/null || true
+        fi
+        exit 0
+    }
+    trap stop_servers EXIT INT TERM
+    while :; do
+        ./build/enginea_noise_probe_server -listen "$session_good_endpoint" \
+            -mode smux-echo -stream-timeout 2s &
+        child=$!
+        wait "$child" || true
+        child=
+        sleep 0.1
+    done
+) >"$session_good_log" 2>&1 &
+session_good_loop_pid=$!
+
+for log in "$session_fail_log" "$session_good_log"; do
+    tries=0
+    while [ "$tries" -lt 100 ]; do
+        grep -q '^READY ' "$log" && break
+        sleep 0.1
+        tries=$((tries + 1))
+    done
+    grep -q '^READY ' "$log" || { cat "$log"; exit 1; }
+done
+
+./build/test_enginea_cache --seed-resolver "$session_fail_cache" \
+    "$session_fail_endpoint" 10000 "$pubkey"
+./build/test_enginea_cache --seed-resolver "$session_good_cache" \
+    "$session_good_endpoint" 10000 "$pubkey"
+
+./build/slowdns \
+    -resolver-cache "$session_fail_endpoint" "$session_fail_cache" \
+    -resolver-cache "$session_good_endpoint" "$session_good_cache" \
+    -pubkey "$pubkey" -noise-timeout 10s \
+    ns.test.example.com "127.0.0.1:$local_tcp_port" >"$session_client_log" 2>&1 &
+session_client_pid=$!
+
+tries=0
+while [ "$tries" -lt 900 ]; do
+    if grep -q "Noise NK and smux v2 session ready: resolver=$session_good_endpoint" "$session_client_log"; then
+        break
+    fi
+    if ! kill -0 "$session_client_pid" 2>/dev/null; then
+        cat "$session_client_log"
+        cat "$session_fail_log"
+        cat "$session_good_log"
+        exit 1
+    fi
+    sleep 0.1
+    tries=$((tries + 1))
+done
+
+grep -q "resolver order 1: $session_fail_endpoint " "$session_client_log" || {
+    cat "$session_client_log"
+    echo "single-shot resolver was not ranked first" >&2
+    exit 1
+}
+grep -q "resolver preflight PASS: $session_fail_endpoint " "$session_client_log" || {
+    cat "$session_client_log"
+    cat "$session_fail_log"
+    echo "first resolver did not complete its authenticated preflight" >&2
+    exit 1
+}
+grep -q "EXIT_AFTER_HANDSHAKE" "$session_fail_log" || {
+    cat "$session_fail_log"
+    echo "first resolver did not close after its successful preflight" >&2
+    exit 1
+}
+grep -q "session open failed after successful preflight: resolver=$session_fail_endpoint" "$session_client_log" || {
+    cat "$session_client_log"
+    echo "production supervisor did not fall through after real session open failed" >&2
+    exit 1
+}
+grep -q "resolver preflight PASS: $session_good_endpoint " "$session_client_log" || {
+    cat "$session_client_log"
+    cat "$session_good_log"
+    echo "second resolver did not pass authenticated NK + KCP PUSH preflight" >&2
+    exit 1
+}
+grep -q "Noise NK and smux v2 session ready: resolver=$session_good_endpoint" "$session_client_log" || {
+    cat "$session_client_log"
+    cat "$session_good_log"
+    echo "second resolver did not establish the production smux session" >&2
+    exit 1
+}
+
+python3 - "$local_tcp_port" <<'PY'
+import socket
+import sys
+port = int(sys.argv[1])
+payload = b"enginea-resolver-failover-smux-e2e"
+expected = b"ENGINEA-ECHO:" + payload
+sock = socket.create_connection(("127.0.0.1", port), timeout=10)
+try:
+    sock.settimeout(15)
+    sock.sendall(payload)
+    sock.shutdown(socket.SHUT_WR)
+    chunks = []
+    while True:
+        block = sock.recv(4096)
+        if not block:
+            break
+        chunks.append(block)
+    received = b"".join(chunks)
+    if received != expected:
+        raise SystemExit(
+            f"local TCP bridge echo mismatch: expected={expected!r} received={received!r}"
+        )
+finally:
+    sock.close()
+print("local TCP -> DNS/KCP/Noise NK/smux v2 -> local TCP echo: PASS")
+PY
+
+tries=0
+while [ "$tries" -lt 100 ]; do
+    grep -q '^SMUX_ECHO_OK ' "$session_good_log" && break
+    sleep 0.1
+    tries=$((tries + 1))
+done
+grep -q '^SMUX_ECHO_OK ' "$session_good_log" || {
+    cat "$session_good_log"
+    echo "independent Go smux server did not verify the TCP payload" >&2
+    exit 1
+}
+
+kill -TERM "$session_client_pid" 2>/dev/null || true
+wait "$session_client_pid" 2>/dev/null || true
+session_client_pid=
+grep -q 'SlowDNS C stopped' "$session_client_log" || {
+    cat "$session_client_log"
+    echo "production supervisor did not stop cleanly after smux echo" >&2
+    exit 1
+}
+
+kill -TERM "$session_good_loop_pid" 2>/dev/null || true
+wait "$session_good_loop_pid" 2>/dev/null || true
+session_good_loop_pid=
+
 cat "$client_log"
 cat "$all_failed_log"
 cat "$cancel_log"
 cat "$good_log"
-echo "Engine A resolver failover integration: PASS (preflight fallback, all-endpoints-failed, in-flight cancellation)"
+cat "$session_fail_log"
+cat "$session_good_log"
+cat "$session_client_log"
+echo "Engine A resolver failover integration: PASS (preflight fallback, real session-open fallback, smux TCP echo, all-endpoints-failed, in-flight cancellation)"
